@@ -105,6 +105,7 @@ NRN_DLLSYM int nrn_rangevar_get_nothrow(Symbol* sym,
                                         char* error_msg,
                                         size_t error_msg_size);
 NRN_DLLSYM double nrn_rangevar_get_or_nan(Symbol* sym, Section* sec, double x);
+NRN_DLLSYM size_t nrn_kschan_symbol_changes(void);
 NRN_DLLSYM int nrn_rangevar_set_nothrow(Symbol* sym,
                                         Section* sec,
                                         double x,
