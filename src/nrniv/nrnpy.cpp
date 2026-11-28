@@ -2,8 +2,7 @@
 #include <../../nrnconf.h>
 // For Linux and Max OS X,
 // Solve the problem of not knowing what version of Python the user has by
-// possibly deferring linking to libnrnpython.so to run time using the proper
-// Python interface
+// possibly deferring linking to libpython to run time (nrnpy_launch.cpp)
 #include <stdio.h>
 #include <stdlib.h>
 #include <InterViews/resource.h>
@@ -231,9 +230,7 @@ static void ensure_gil_build(std::string const& pyexe) {
  * @brief Figure out which Python to load.
  *
  * When dynamic Python support is enabled, NEURON needs to figure out which
- * libpythonX.Y to load, and then load it followed by libnrnpython.abi3 (limited
- * API) or libnrnpythonX.Y. This can
- * be steered both using commandline options and by
+ * libpythonX.Y to load. This can be steered both using commandline options and by
  * using environment variables. The logic is as follows:
  *
  * * the -pyexe argument to nrniv (special) takes precedence over NRN_PYTHONEXE

@@ -226,7 +226,7 @@ if(NRN_ENABLE_PYTHON)
     PRELOAD_SANITIZER
     SCRIPT_PATTERNS "test/unit_tests/hoc_python/*.py")
 
-  # Under nrniv -python the legacy module converts Python values for HOC.
+  # Under nrniv -python the interface converts Python values for HOC.
   nrn_add_test(
     GROUP unit_tests
     NAME embedded_interface_objects

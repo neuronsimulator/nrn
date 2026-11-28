@@ -1,8 +1,7 @@
 """Run with nrniv -python (ctest: embedded_interface_objects).
 
-There the legacy hoc module still converts Python values for HOC (nrnpy_po2ho),
-but the objects `h` makes come from the pure-Python interface. HOC must get the
-HOC object such a wrapper holds, not a PythonObject around the wrapper, or a
+There the interface converts Python values for HOC, as under python. HOC must
+get the HOC object a wrapper holds, not a PythonObject around the wrapper, or a
 NetCon target, MUSIC's index2target and the like reject it.
 """
 

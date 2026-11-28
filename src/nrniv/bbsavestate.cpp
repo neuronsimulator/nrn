@@ -1747,8 +1747,7 @@ static void pycell_name2sec_maps_clear() {
 extern Symbol* nrnpy_pyobj_sym_;  // hoc_oop.cpp
 
 // The Python object of a cell that is a PythonObject, or nullptr. Only a
-// PythonObject goes to the provider: NEURON's Python module asserts on
-// anything else (nrnpy_p2h.cpp opaque_obj2pyobj).
+// PythonObject goes to the provider.
 static void* pycell_of(Object* ho) {
     if (ho && nrnpy_pyobj_sym_ && ho->ctemplate->sym == nrnpy_pyobj_sym_) {
         return nrn_opaque_obj2pyobj(ho);

@@ -94,8 +94,7 @@ Sections
 
     Install the hooks NEURON uses for sections owned by an object of the calling
     interface (see :c:func:`nrn_section_new_owned`), such as a Python or MATLAB
-    ``Section``. NEURON's own Python module installs the same hooks for its
-    sections; this lets an interface built on the C API provide them instead.
+    ``Section``. NEURON's Python interface installs them for its sections.
     Only one set of hooks can be installed at a time. Each hook gets the
     ``Section*``; :c:func:`nrn_section_owner_get` gives its owner.
 
@@ -106,7 +105,7 @@ Sections
         section's name must not change while it is owned (the ``_pysec`` lookup
         is keyed by it). Keep it under 190 characters: core copies it into fixed
         buffers. A section without a name must be named
-        ``__nrnsec_0x<address>``, as NEURON's Python module names it; such
+        ``__nrnsec_0x<address>``; such
         sections are left out of the ``_pysec`` lookup.
     :param cell: Returns the owning cell with a new reference, or ``NULL``. Called
         for any section, so it must return ``NULL`` for sections it does not own.
@@ -114,32 +113,21 @@ Sections
     :param error_msg: Buffer for a diagnostic if installation fails.
     :param error_msg_size: Size of ``error_msg``.
     :returns: ``true`` on success. ``false`` if a hook is ``NULL``, if different
-        hooks are already installed (for example by NEURON's Python module; see
-        :c:func:`nrn_section_owner_hooks_clear`).
+        hooks are already installed (see :c:func:`nrn_section_owner_hooks_clear`).
 
     The hooks are used by :func:`secname`, :func:`section_owner`,
     :meth:`ParallelContext.gid2cell`, :meth:`NetCon.precell` and
     ``precelllist``, :meth:`CVode.statename`, the ``_pysec`` name lookup and
     :class:`BBSaveState`. They must not raise HOC errors. :class:`BBSaveState`
-    saves an owned section's cell only if it is a ``PythonObject`` known to an
-    installed Python provider; for any other cell the save stops with a HOC
-    error. It drops a reference to what the cell hook returned, so the hook
+    saves an owned section's cell only if it is a ``PythonObject``; for any other
+    cell the save stops with a HOC error. It drops a reference to what the cell hook returned, so the hook
     must return a new wrapper each time (a cell that is a long-lived HOC object
     loses a reference).
-
-    In a Python-enabled build, :c:func:`nrn_init` starts NEURON's Python module
-    unless given ``-nopython``, and the module's hooks are then installed.
-    While hooks from this function are installed, importing NEURON's Python
-    module fails with ``ImportError``.
 
 .. c:function:: bool nrn_section_owner_hooks_clear(char* error_msg, size_t error_msg_size)
 
     Remove the installed section owner hooks, whoever installed them, so that
-    :c:func:`nrn_section_owner_hooks_set` can install others. An interface that
-    replaces NEURON's Python module in a running ``nrniv -python`` takes over
-    its hooks this way. While other hooks are installed, the still-loaded
-    module raises ``RuntimeError`` instead of creating a Python section or
-    wrapping an owned one (``h.allsec()``, ``h.cas()``).
+    :c:func:`nrn_section_owner_hooks_set` can install others.
 
     :param error_msg: Buffer for a diagnostic if the hooks are not removed.
     :param error_msg_size: Size of ``error_msg``.
@@ -148,14 +136,13 @@ Sections
 
 .. c:function:: Section* nrn_section_new_owned(void* owner)
 
-    Create a section owned by an object of the calling interface, as NEURON's
-    Python module creates its sections: it has no HOC name of its own; its name and cell come from the hooks installed
-    with :c:func:`nrn_section_owner_hooks_set`.
+    Create a section owned by an object of the calling interface. It has no HOC
+    name of its own; its name and cell come from the hooks installed with
+    :c:func:`nrn_section_owner_hooks_set`.
 
     :param owner: Opaque pointer to the owning object, stored with the section.
     :returns: The new section, or ``NULL`` if ``owner`` is ``NULL``, the hooks
-        installed are not the ones from :c:func:`nrn_section_owner_hooks_set`
-        (none, or NEURON's Python module's).
+        installed are not the ones from :c:func:`nrn_section_owner_hooks_set`.
 
     Call :c:func:`nrn_section_owned_release` when the owner is destroyed.
 
@@ -166,8 +153,7 @@ Sections
 
     :param sec: A section, or ``NULL``.
     :returns: The ``owner`` given to :c:func:`nrn_section_new_owned`, or ``NULL``
-        for a section that is not owned, has been deleted, or is ``NULL``. For a
-        section of NEURON's Python module it is that module's object.
+        for a section that is not owned, has been deleted, or is ``NULL``.
 
 .. c:function:: void nrn_section_owned_release(Section* sec)
 

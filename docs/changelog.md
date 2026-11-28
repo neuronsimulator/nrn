@@ -9,6 +9,12 @@ _Release Date_ : TBD
   (`pip install neuron` / `neuron-nightly`). `nrnivmodl` and RxD
   reaction compilation on that wheel use Microsoft `cl.exe`
   (Build Tools), not the MinGW toolchain bundled with `setup.exe` (#3861)
+- `from neuron import h` is a Python interface on NEURON's C API (`neuron._interface`), in
+  `python` and in `nrniv` alike. `nrniv` starts Python when something first uses it.
+
+### Removed
+- `libnrnpython` and the compiled `hoc` module. `hoc` and `nrn` are Python modules of the interface
+- for code compiled against NEURON: `nrnpy_reg_mech_p_` and `py_exposed_classes`
 
 
 ## 9.0.2
