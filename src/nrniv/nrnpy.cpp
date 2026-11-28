@@ -384,18 +384,25 @@ static void set_nrnpylib() {
 
 #if USE_PYTHON && defined(NRNPYTHON_DYNAMICLOAD)
 static bool nrnpylib_known;
+static std::string nrnpylib_error;  // why set_nrnpylib failed, told when Python is first used
 
-// Find and open libpython. On several MPI ranks nrnpython_reg has found it already, because rank
-// 0 broadcasts it to all of them and only some may ever use Python.
-void* nrnpy_open_libpython() {
+// Once only: set_nrnpylib can broadcast, so it must not run again on the one rank that uses Python.
+static void find_nrnpylib() {
     try {
-        if (!nrnpylib_known) {
-            set_nrnpylib();
-            nrnpylib_known = true;
-        }
+        set_nrnpylib();
     } catch (std::exception const& e) {
-        Fprintf(stderr,
-                fmt::format("Could not determine Python library details: {}\n", e.what()).c_str());
+        nrnpylib_error = fmt::format("Could not determine Python library details: {}\n", e.what());
+    }
+    nrnpylib_known = true;
+}
+
+// Find and open libpython. With MPI support nrnpython_reg has found it already, on every rank.
+void* nrnpy_open_libpython() {
+    if (!nrnpylib_known) {
+        find_nrnpylib();
+    }
+    if (!nrnpylib_error.empty()) {
+        Fprintf(stderr, nrnpylib_error.c_str());
         return nullptr;
     }
     auto const& pyversion = nrnpy_pyversion;
@@ -480,16 +487,13 @@ void nrnpython_reg() {
         return;
     }
 #if NRNMPI && defined(NRNPYTHON_DYNAMICLOAD)
-    if (nrnmpi_numprocs_world > 1) {
-        try {
-            set_nrnpylib();
-            nrnpylib_known = true;
-        } catch (std::exception const& e) {
-            Fprintf(stderr,
-                    fmt::format("Could not determine Python library details: {}\n", e.what())
-                        .c_str());
-            exit(1);
-        }
+    // Now, on every rank, as before libnrnpython was deleted: with MPI up, rank 0 broadcasts the
+    // answer, and the first nrnpython() may come on one rank only. Python itself starts then.
+    // MPI can also start later (HOC's nrnmpi_init()); each rank has found its own answer by then.
+    find_nrnpylib();
+    if (nrnmpi_numprocs_world > 1 && !nrnpylib_error.empty()) {
+        Fprintf(stderr, nrnpylib_error.c_str());
+        exit(1);
     }
 #endif
     nrnpython_launcher_reg();
