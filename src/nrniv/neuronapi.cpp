@@ -15,6 +15,7 @@
 #include "nrn_ansi.h"
 #include "section.h"
 #include "shapeplt.h"
+#include <array>
 #include <cstring>
 #include <exception>
 #include <cstdio>
@@ -53,6 +54,7 @@ extern int diam_changed;
 extern int nrn_try_catch_nest_depth;
 extern int hoc_execerror_messages;
 extern char** nrn_global_argv;
+extern NRN_DLLSYM int hoc_max_builtin_class_id;
 extern "C" NRN_DLLSYM void nrnpy_set_pr_etal(int (*cbpr_stdoe)(int, char*), int (*cbpass)());
 int ivocmain_session(int, const char**, const char**, int start_session);
 void simpleconnectsection();
@@ -102,11 +104,21 @@ int nrn_init(int argc, const char** argv) {
     return ivocmain_session(final_argc, final_argv, nullptr, 0);
 }
 
+static int (*stdout_callback)(int, char*);
+
+static int print_at_top_level(int stream, char* message) {
+    // It may call HOC, as any other callback, also when a template's method prints.
+    ObjectContext const top_level{nullptr};
+    return stdout_callback(stream, message);
+}
+
 void nrn_stdout_redirect(int (*myprint)(int, char*)) {
     // the first argument of myprint is an integer indicating the output stream
     // if the int is 1, then stdout, else stderr
     // the char* is the message to display
-    nrnpy_set_pr_etal(myprint, nullptr);
+    std::fflush(stdout);  // what HOC has printed comes first
+    stdout_callback = myprint;
+    nrnpy_set_pr_etal(myprint ? print_at_top_level : nullptr, nullptr);
 }
 
 /****************************************
@@ -657,6 +669,14 @@ int nrn_rangevar_handle_str(Symbol* sym,
     }
 }
 
+const char* nrn_tree_setup(Section* sec, double x) {
+    static std::array<char, 1024> error;
+    if (!nrn_nothrow([&] { node_exact(sec, x); }, error.data(), error.size())) {
+        return error.data();
+    }
+    return tree_changed ? "" : nullptr;
+}
+
 Object* nrn_segment_nmodlrandom_get(Section* sec, double x, Symbol* sym) {
     if (!sec || !nrn_section_is_active(sec) || !(x >= 0.0 && x <= 1.0) || !sym ||
         sym->type != RANGEOBJ || sym->subtype != NMODLRANDOM) {
@@ -1099,31 +1119,14 @@ int nrn_object_new_nothrow(Symbol* sym,
     // caller (ctypes, MATLAB, ...) does not have a C++ exception propagate
     // across the FFI boundary. On success returns 0 with *result set; on error
     // returns nonzero with *result NULL and error_msg populated.
-    if (error_msg && error_msg_size > 0) {
-        error_msg[0] = '\0';
-    }
+    Object* object{};
+    bool const ok = nrn_nothrow([&] { object = OcJump::newobj_throw_on_exception(sym, narg); },
+                                error_msg,
+                                error_msg_size);
     if (result) {
-        *result = nullptr;
+        *result = object;
     }
-    try {
-        Object* obj = OcJump::newobj_throw_on_exception(sym, narg);
-        if (result) {
-            *result = obj;
-        }
-        return 0;
-    } catch (const std::exception& e) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, neuron::oc::safe_what(e), error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        return 1;
-    } catch (...) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, "Unknown exception occurred", error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        return 1;
-    }
+    return !ok;
 }
 
 Symbol* nrn_method_symbol(const Object* obj, char const* const name) {
@@ -1140,64 +1143,63 @@ void nrn_function_call(Symbol* sym, int narg) {
     OcJump::execute_throw_on_exception(sym, narg);
 }
 
+static bool call_method(Object* obj,
+                        Symbol* method_sym,
+                        int narg,
+                        char* error_msg,
+                        size_t error_msg_size,
+                        HocReturnType* type) {
+    // obj may not outlive the call.
+    bool const builtin = obj->ctemplate->id <= hoc_max_builtin_class_id;
+    auto const outer = hoc_return_type_code;
+    if (type) {
+        hoc_return_type_code = HocReturnType::floating;
+    }
+    bool const ok = nrn_nothrow([&] { OcJump::execute_throw_on_exception(obj, method_sym, narg); },
+                                error_msg,
+                                error_msg_size);
+    if (type) {
+        // After a method in HOC it is of what that called.
+        *type = builtin ? hoc_return_type_code : HocReturnType::floating;
+        hoc_return_type_code = outer;
+    }
+    // Release the temporary object HOC kept alive during the call (hoc_pop_defer),
+    // as the Python binding does after each call; the result has its own reference.
+    hoc_unref_defer();
+    return ok;
+}
+
 int nrn_method_call_nothrow(Object* obj,
                             Symbol* method_sym,
                             int narg,
                             char* error_msg,
                             size_t error_msg_size) {
-    // Initialize error message buffer
-    if (error_msg && error_msg_size > 0) {
-        error_msg[0] = '\0';
-    }
+    // hoc_return_type_code stays as the method set it, for a caller that reads it.
+    return !call_method(obj, method_sym, narg, error_msg, error_msg_size, nullptr);
+}
 
-    int status = 0;
-    try {
-        OcJump::execute_throw_on_exception(obj, method_sym, narg);
-    } catch (const std::exception& e) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, neuron::oc::safe_what(e), error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        status = 1;
-    } catch (...) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, "Unknown exception occurred", error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        status = 1;
+int nrn_method_call_number(Object* obj,
+                           Symbol* method_sym,
+                           int narg,
+                           double* result,
+                           char* error_msg,
+                           size_t error_msg_size) {
+    HocReturnType type;
+    if (!call_method(obj, method_sym, narg, error_msg, error_msg_size, &type)) {
+        return -1;
     }
-    // Release the temporary object HOC kept alive during the call (hoc_pop_defer),
-    // as the Python binding does after each call; the result has its own reference.
-    hoc_unref_defer();
-    return status;
+    *result = hoc_xpop();
+    return static_cast<int>(type);
 }
 
 int nrn_function_call_nothrow(Symbol* sym, int narg, char* error_msg, size_t error_msg_size) {
-    // Initialize error message buffer
-    if (error_msg && error_msg_size > 0) {
-        error_msg[0] = '\0';
-    }
-
-    int status = 0;
-    try {
-        OcJump::execute_throw_on_exception(sym, narg);
-    } catch (const std::exception& e) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, neuron::oc::safe_what(e), error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        status = 1;
-    } catch (...) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, "Unknown exception occurred", error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        status = 1;
-    }
+    bool const ok = nrn_nothrow([&] { OcJump::execute_throw_on_exception(sym, narg); },
+                                error_msg,
+                                error_msg_size);
     // Release the temporary object HOC kept alive during the call (hoc_pop_defer),
     // as the Python binding does after each call; the result has its own reference.
     hoc_unref_defer();
-    return status;
+    return !ok;
 }
 
 void nrn_object_ref(Object* obj) {
@@ -1205,7 +1207,22 @@ void nrn_object_ref(Object* obj) {
 }
 
 void nrn_object_unref(Object* obj) {
-    hoc_obj_unref(obj);
+    // Deleting the object can run HOC, and Python: a template's unref() procedure. There is nobody
+    // to raise its error in, and it has been printed.
+    nrn_nothrow([&] {
+        OcJump::fpycall(
+            [](void* o, void*) -> void* {
+                hoc_obj_unref(static_cast<Object*>(o));
+                hoc_unref_defer();
+                return nullptr;
+            },
+            obj,
+            nullptr);
+    });
+}
+
+Symbol* nrn_object_alias(Object* obj, const char* name) {
+    return ivoc_alias_lookup(name, obj);
 }
 
 char const* nrn_class_name(const Object* obj) {
@@ -1263,8 +1280,8 @@ int nrn_hoc_call(char const* const command) {
 }
 
 int nrn_hoc_call_nothrow(char const* command) {
-    try {
-        auto line = std::string{command} + '\n';
+    auto line = std::string{command} + '\n';
+    return !nrn_nothrow([&] {
         OcJump::fpycall(
             [](void* stmt, void*) -> void* {
                 hoc_obj_run(static_cast<const char*>(stmt), nullptr);
@@ -1272,10 +1289,7 @@ int nrn_hoc_call_nothrow(char const* command) {
             },
             line.data(),
             nullptr);
-        return 0;
-    } catch (const std::exception&) {
-        return 1;
-    }
+    });
 }
 
 void nrn_str_assign(char** target, const char* value) {

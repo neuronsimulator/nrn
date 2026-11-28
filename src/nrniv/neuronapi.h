@@ -111,6 +111,7 @@ NRN_DLLSYM int nrn_segment_point_processes(Section* sec, double x, Object** obje
 NRN_DLLSYM void nrn_rangevar_push(Symbol* sym, Section* sec, double x);
 NRN_DLLSYM double nrn_rangevar_get(Symbol* sym, Section* sec, double x);
 NRN_DLLSYM void nrn_rangevar_set(Symbol* sym, Section* sec, double x, double value);
+NRN_DLLSYM const char* nrn_tree_setup(Section* sec, double x);
 NRN_DLLSYM int nrn_rangevar_get_nothrow(Symbol* sym,
                                         Section* sec,
                                         double x,
@@ -201,12 +202,19 @@ NRN_DLLSYM int nrn_method_call_nothrow(Object* obj,
                                        int narg,
                                        char* error_msg,
                                        size_t error_msg_size);
+NRN_DLLSYM int nrn_method_call_number(Object* obj,
+                                      Symbol* method_sym,
+                                      int narg,
+                                      double* result,
+                                      char* error_msg,
+                                      size_t error_msg_size);
 NRN_DLLSYM int nrn_function_call_nothrow(Symbol* sym,
                                          int narg,
                                          char* error_msg,
                                          size_t error_msg_size);
 NRN_DLLSYM void nrn_object_ref(Object* obj);
 NRN_DLLSYM void nrn_object_unref(Object* obj);
+NRN_DLLSYM Symbol* nrn_object_alias(Object* obj, const char* name);
 NRN_DLLSYM char const* nrn_class_name(const Object* obj);
 NRN_DLLSYM bool nrn_prop_exists(const Object* obj);
 NRN_DLLSYM double nrn_distance(Section* sec0, double x0, Section* sec1, double x1);

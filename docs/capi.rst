@@ -930,6 +930,16 @@ Segments
         for seg in dend:
             seg.g_pas = 0.001  # S/cm²
 
+.. c:function:: const char* nrn_tree_setup(Section* sec, double x)
+
+    Set the section tree up, if the model has changed and the node at ``x`` needs it, as a call
+    with that location does: the one at the end of a section that is connected to its parent.
+    It is a HOC error if sections are connected in a loop; a call without ``_nothrow`` would
+    throw it.
+
+    :returns: NULL if the tree is set up, the error, or an empty string if the node at ``x``
+              does not need the tree. Valid until the next call.
+
 .. c:function:: int nrn_rangevar_get_nothrow(Symbol* sym, Section* sec, double x, int index, double* value, char* error_msg, size_t error_msg_size)
 
     Read element ``index`` of a range variable at position ``x``, reporting
@@ -1881,6 +1891,15 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
         vec.fill(0)         # Fill vector with zeros
         length = vec.size() # Get vector size
 
+.. c:function:: int nrn_method_call_number(Object* obj, Symbol* method_sym, int narg, double* result, char* error_msg, size_t error_msg_size)
+
+    :c:func:`nrn_method_call_nothrow` of a method that returns a number, which is popped
+    from the stack.
+
+    :param result: Where to put it.
+    :returns: -1 on error. Otherwise what the number is: 1 an integer and 2 a boolean, if the
+              class is built in and the method says so, else 0.
+
 .. c:function:: int nrn_function_call_nothrow(Symbol* sym, int narg, char* error_msg, size_t error_msg_size)
 
     Call a function by symbol without throwing exceptions.
@@ -1973,6 +1992,14 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
     .. seealso::
 
         :c:func:`nrn_object_ref`
+
+.. c:function:: Symbol* nrn_object_alias(Object* obj, const char* name)
+
+    Look up an alias made with :meth:`StringFunctions.alias`. No HOC code runs.
+
+    :param obj: Pointer to the object.
+    :param name: Name of the alias.
+    :returns: The alias's symbol, or NULL if the object has no alias of that name.
 
 .. c:function:: char const* nrn_class_name(const Object* obj)
 
