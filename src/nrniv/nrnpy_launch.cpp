@@ -21,6 +21,7 @@
 #include "oc_ansi.h"
 #include "ocfile.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -350,6 +351,28 @@ char* python_getline(FILE*, FILE*, const char* prompt) {
     return line;
 }
 
+// nrniv dir/x.py: x.py is HOC's current file while it runs, so load_file("rel.hoc") in it looks
+// in dir, as from a .hoc file. On Windows its \ become /, as libnrnpython did.
+struct CurrentFile {
+    std::string saved{hoc_xopen_file_ ? hoc_xopen_file_ : ""};
+    explicit CurrentFile(std::string name) {
+#if defined(WIN32)
+        std::replace(name.begin(), name.end(), '\\', '/');
+#endif
+        set(name);
+    }
+    ~CurrentFile() {
+        set(saved);
+    }
+    static void set(std::string const& name) {
+        if (!hoc_xopen_file_ || name.size() >= hoc_xopen_file_size_) {
+            hoc_xopen_file_size_ = name.size() + 100;
+            hoc_xopen_file_ = static_cast<char*>(erealloc(hoc_xopen_file_, hoc_xopen_file_size_));
+        }
+        std::memcpy(hoc_xopen_file_, name.c_str(), name.size() + 1);
+    }
+};
+
 int run_file(const char* filename) {
     if (auto* const fp = fopen(filename, "r")) {
         fclose(fp);
@@ -361,6 +384,7 @@ int run_file(const char* filename) {
         return 0;
     }
     Gil gil{};
+    CurrentFile const current{filename};
     int const code = eval_code(call("compile_file", filename), main_namespace());
     call_or_print("flush");
     fflush(stdout);
