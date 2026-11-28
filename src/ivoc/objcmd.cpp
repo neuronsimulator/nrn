@@ -13,6 +13,7 @@
 #include "nrnpy.h"
 #include "objcmd.h"
 #include "oc2iv.h"
+#include "nrnpy_hooks.h"
 
 extern Object* hoc_thisobject;
 
@@ -96,7 +97,7 @@ int HocCommand::execute(bool notify) {
     if (po_) {
         assert(neuron::python::methods.hoccommand_exec);
         // hoccommand_exec returns a boolean success flag.
-        err = neuron::python::methods.hoccommand_exec(po_);
+        err = nrnpy_call(neuron::python::methods.hoccommand_exec, po_);
     } else {
         if (!s_) {
             return 1;
@@ -118,7 +119,7 @@ int HocCommand::execute(bool notify) {
 int HocCommand::exec_strret(char* buf, int size, bool notify) {
     assert(po_);
     // hoccommand_exec_strret returns a boolean success flag.
-    int err = neuron::python::methods.hoccommand_exec_strret(po_, buf, size);
+    int err = nrnpy_call(neuron::python::methods.hoccommand_exec_strret, po_, buf, size);
 #if HAVE_IV
     if (notify) {
         Oc oc;
@@ -146,7 +147,7 @@ int HocCommand::execute(const char* s, bool notify) {
 double HocCommand::func_call(int narg, int* perr) {
     if (po_) {
         if (neuron::python::methods.call_func) {
-            return neuron::python::methods.call_func(po_, narg, perr);
+            return nrnpy_call(neuron::python::methods.call_func, po_, narg, perr);
         }
         *perr = 1;
         return 0.0;

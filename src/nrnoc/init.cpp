@@ -18,6 +18,7 @@
 #include "parse.hpp"
 #include "nrniv_mf.h"
 #include "nrnpy.h"
+#include "nrnpy_hooks.h"
 #include "cabvars.h"
 #include "neuron.h"
 #include "neuron/container/data_handle.hpp"
@@ -1047,8 +1048,9 @@ extern void class2oc_base(const char*,
 static Object** pp_get_segment(void* v) {
     auto* const pnt = static_cast<Point_process*>(v);
     Object* segment{};
+    nrnpy_need_hook(nrnpy_seg_from_sec_x);
     if (pnt->prop && pnt->sec && nrnpy_seg_from_sec_x) {
-        segment = nrnpy_seg_from_sec_x(pnt->sec, nrn_arc_position(pnt->sec, pnt->node));
+        segment = nrnpy_call(nrnpy_seg_from_sec_x, pnt->sec, nrn_arc_position(pnt->sec, pnt->node));
         --segment->refcount;
     }
     return hoc_temp_objptr(segment);

@@ -8,6 +8,7 @@
 #include "hocparse.h"
 #include "code.h"
 #include "classreg.h"
+#include "nrnpy_hooks.h"
 
 template <typename F>
 bool seclist_iterate_remove_until(List* sl, F fun, const Section* sec) {
@@ -53,7 +54,7 @@ static void* constructor(Object* ho) {
     List* sl;
     sl = newlist();
     if (nrnpy_sectionlist_helper_ && ifarg(1)) {
-        nrnpy_sectionlist_helper_(sl, *hoc_objgetarg(1));
+        nrnpy_call(nrnpy_sectionlist_helper_, sl, *hoc_objgetarg(1));
     }
     return (void*) sl;
 }
@@ -71,7 +72,7 @@ Section* nrn_secarg(int i) {
 #if USE_PYTHON
     if (ifarg(i) && nrnpy_o2sec_p_) {
         Object* o = *hoc_objgetarg(i);
-        return (*nrnpy_o2sec_p_)(o);
+        return nrnpy_call(nrnpy_o2sec_p_, o);
     }
 #endif
     return chk_access();

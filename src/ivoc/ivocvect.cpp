@@ -110,6 +110,7 @@ static double dmaxint_ = 9007199254740992;
 #include "ocfile.h"
 #include "ocfunc.h"
 #include "parse.hpp"
+#include "nrnpy_hooks.h"
 
 extern Object* hoc_thisobject;
 extern Symlist* hoc_top_level_symlist;
@@ -242,7 +243,7 @@ static void* v_cons(Object* o) {
             if (!nrnpy_vec_from_python_p_) {
                 hoc_execerror("Python not available", 0);
             }
-            vec = (*nrnpy_vec_from_python_p_)(new Vect(0, 0, o));
+            vec = nrnpy_call(nrnpy_vec_from_python_p_, new Vect(0, 0, o));
         }
     } else {
         vec = new Vect(0, 0, o);
@@ -2065,7 +2066,7 @@ static Object** v_apply(void* v) {
     } else if (hoc_is_object_arg(1) && nrnpy_call_func) {
         Object* funcobj = *hoc_objgetarg(1);
         for (int i = start; i <= end; i++) {
-            x->elem(i) = nrnpy_call_func(funcobj, x->elem(i));
+            x->elem(i) = nrnpy_call(nrnpy_call_func, funcobj, x->elem(i));
         }
     } else {
         hoc_execerror("apply: first argument must be a HOC string or a Python callable", nullptr);
@@ -3689,25 +3690,27 @@ Object** v_from_python(void* v) {
     if (!nrnpy_vec_from_python_p_) {
         hoc_execerror("Python not available", 0);
     }
-    Vect* vec = (*nrnpy_vec_from_python_p_)(v);
+    Vect* vec = nrnpy_call(nrnpy_vec_from_python_p_, v);
     return vec->temp_objvar();
 }
 
 Object** v_to_python(void* v) {
+    nrnpy_need_hook(nrnpy_vec_to_python_p_);
     if (!nrnpy_vec_to_python_p_) {
         hoc_execerror("Python not available", 0);
     }
-    return (*nrnpy_vec_to_python_p_)(v);
+    return nrnpy_call(nrnpy_vec_to_python_p_, v);
 }
 
 Object** v_as_numpy(void* v) {
+    nrnpy_need_hook(nrnpy_vec_as_numpy_helper_);
     if (!nrnpy_vec_as_numpy_helper_) {
         hoc_execerror("Python not available", 0);
     }
     Vect* vec = (Vect*) v;
     // not a copy, shares the data! So do not change the size while
     // the python numpy array is in use.
-    return (*nrnpy_vec_as_numpy_helper_)(vec->size(), vec->data());
+    return nrnpy_call(nrnpy_vec_as_numpy_helper_, vec->size(), vec->data());
 }
 
 

@@ -1,3 +1,4 @@
+#include "nrnpy_hooks.h"
 #include <list>
 #include <InterViews/resource.h>
 
@@ -393,7 +394,7 @@ static Object** py_alltoall_type(int type) {
     if (ifarg(2)) {
         size = int(chkarg(2, -1, 2.14748e9));
     }
-    Object* po = neuron::python::methods.mpi_alltoall_type(size, type);
+    Object* po = nrnpy_call(neuron::python::methods.mpi_alltoall_type, size, type);
     return hoc_temp_objptr(po);
 }
 

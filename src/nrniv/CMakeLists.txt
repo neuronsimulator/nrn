@@ -428,7 +428,8 @@ target_include_directories(nrniv_lib PUBLIC $<BUILD_INTERFACE:${NRN_OC_GEN}>)
 target_include_directories(nrniv_lib
                            INTERFACE $<INSTALL_INTERFACE:${NRN_INSTALL_DATA_PREFIX}include>)
 if(NRN_ENABLE_PYTHON AND NOT NRN_ENABLE_PYTHON_DYNAMIC)
-  target_link_libraries(nrniv_lib PRIVATE nrnpython)
+  # nrnpy_launch.cpp. nrnivmodl's `special` links libnrniv without extra Python libs.
+  target_link_libraries(nrniv_lib PRIVATE ${NRN_DEFAULT_PYTHON_LIBRARIES})
 endif()
 if(NRN_ENABLE_THREADS)
   target_link_libraries(nrniv_lib PUBLIC Threads::Threads)

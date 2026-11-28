@@ -59,6 +59,7 @@ node.v + extnode.v[0]
 #include "section.h"
 #include "spmatrix.h"
 #include "treeset.h"
+#include "nrnpy_hooks.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -245,7 +246,7 @@ void distance(void) {
             Object* o = *hoc_objgetarg(1);
             my_origin_sec = (Section*) 0;
             if (o && nrnpy_o2loc2_p_) {
-                (*nrnpy_o2loc2_p_)(o, &my_origin_sec, &d_origin);
+                nrnpy_call(nrnpy_o2loc2_p_, o, &my_origin_sec, &d_origin);
             }
             if (!my_origin_sec) {
                 hoc_execerror("Distance origin not valid.",

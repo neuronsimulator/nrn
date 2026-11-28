@@ -26,6 +26,7 @@
 NRN_DLLSYM Symbol* nrnpy_pyobj_sym_{};
 #include "section.h"
 #include "nrniv_mf.h"
+#include "nrnpy_hooks.h"
 NRN_DLLSYM int section_object_seen;
 struct Section* nrn_sec_pop();
 static int connect_obsec_;
@@ -2172,7 +2173,7 @@ static void hoc_object_binary_op_helper(const char* method_name) {
     }
 
     // Try Python first if available
-    if (nrnpy_call_obj_method && nrnpy_call_obj_method(obj1, method_name, obj2) != 0) {
+    if (nrnpy_call_obj_method && nrnpy_call(nrnpy_call_obj_method, obj1, method_name, obj2) != 0) {
         // Python handled the operation, result is on the stack
         hoc_tobj_unref(obj1_ptr);
         hoc_tobj_unref(obj2_ptr);
@@ -2207,7 +2208,7 @@ static void hoc_object_number_binary_op_helper(const char* method_name) {
     }
 
     // Try Python first if available
-    if (nrnpy_call_obj_method_double && nrnpy_call_obj_method_double(obj, method_name, d) != 0) {
+    if (nrnpy_call_obj_method_double && nrnpy_call(nrnpy_call_obj_method_double, obj, method_name, d) != 0) {
         // Python handled the operation, result is on the stack
         hoc_tobj_unref(obj_ptr);
         return;
@@ -2240,7 +2241,7 @@ static void hoc_number_object_binary_op_helper(const char* method_name) {
     }
 
     // Try Python first if available
-    if (nrnpy_call_obj_method_double && nrnpy_call_obj_method_double(obj, method_name, d) != 0) {
+    if (nrnpy_call_obj_method_double && nrnpy_call(nrnpy_call_obj_method_double, obj, method_name, d) != 0) {
         // Python handled the operation, result is on the stack
         hoc_tobj_unref(obj_ptr);
         return;
@@ -2309,7 +2310,7 @@ static bool hoc_object_comparison_setup(Object**& obj1_ptr,
     }
 
     // Try Python first if available
-    if (nrnpy_call_obj_method && nrnpy_call_obj_method(obj1, method_name, obj2) != 0) {
+    if (nrnpy_call_obj_method && nrnpy_call(nrnpy_call_obj_method, obj1, method_name, obj2) != 0) {
         // Python handled the operation, result is on the stack
         hoc_tobj_unref(obj1_ptr);
         hoc_tobj_unref(obj2_ptr);
