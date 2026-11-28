@@ -50,8 +50,9 @@ _SKIP_MECHS = frozenset({"morphology", "capacitance"})
 # equivalent pmech_types/rangevars_ dicts at nrnpy_nrn.cpp:3146-3155). With the
 # Mechanism instance cache on Segment this takes seg.hh.gnabar from ~10x+
 # overhead to ~2-3x (current figures: benchmarks/python/canonical_constants.py).
-# INVALIDATES: never. Range-var symbols never move once registered; a later
-# nrn_load_dll adds mechanisms without disturbing existing entries.
+# INVALIDATES: sections.forget_stale_symbols drops an entry whose name now
+# resolves to another symbol (KSChan, gap-94). A later nrn_load_dll adds
+# mechanisms without disturbing existing entries.
 _MECH_ATTR_CACHE = {}
 
 
@@ -258,7 +259,7 @@ class RangeVar:
         array = self._array()
         if array is not None:
             return array[idx]  # checks the mechanism itself
-        if idx != 0:
+        if idx not in (0, -1):  # a one-element sequence, as NEURON's
             raise IndexError("Only index 0 is supported")
         # As NEURON's, the variable is looked up at the segment on every
         # access: an uninserted mechanism raises AttributeError (reading it
@@ -285,7 +286,7 @@ class RangeVar:
         if array is not None:
             array[idx] = value
             return
-        if idx != 0:
+        if idx not in (0, -1):  # a one-element sequence, as NEURON's
             raise IndexError("Only index 0 is supported")
 
         self._seg._check_rangevar_mechanism(self._full_name)  # see __getitem__

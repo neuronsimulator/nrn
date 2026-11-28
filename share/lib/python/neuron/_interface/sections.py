@@ -7,6 +7,7 @@
 import ctypes
 import math
 import numbers
+import operator
 import sys
 import weakref
 
@@ -25,6 +26,7 @@ from .api import (
     _nrn_double_pop,
     _nrn_double_push,
     _nrn_function_call,
+    _nrn_str_push,
     _diam_changed as _DIAM_CHANGED,
     _tree_changed as _TREE_CHANGED,
     _nrn_double_ptr_pop,
@@ -39,6 +41,7 @@ from .api import (
     _nrn_section_diam_get as _SEG_DIAM_GET,
     _nrn_section_diam_set as _SEG_DIAM_SET,
     _nrn_section_is_active,
+    _nrn_secname,
     _nrn_section_length_get,
     _nrn_section_length_set,
     _nrn_section_new,
@@ -72,7 +75,10 @@ from . import api as _api
 from .nrnref import NrnRangeArrayRef, NrnRangeVarRef, NrnRef, _sequence_index
 from .utils import (
     _DELETED_SECTION,
+    _drop_return_slot,
     _name_error,
+    _pop_args,
+    _pop_pushed_section,
     _try_wrap_density_nmodlrandom,
 )
 from . import utils as _utils
@@ -88,8 +94,9 @@ _ARRAY_RANGEVAR_PROCS = set()
 # nrn_symbol_array_length chain costs ~3.5us of the ~4.7us seg.v total. Real
 # NEURON uses pmech_types/rangevars_ Python dicts for O(1) lookup
 # (nrnpy_nrn.cpp:3146-3155).
-# INVALIDATES: never. Global HOC symbols are stable for the process lifetime
-# (once `gnabar_hh` exists its Symbol* never moves).
+# INVALIDATES: when a HOC statement ran since the last check and the name now
+# resolves to another Symbol (forget_stale_symbols). KSChan renames and frees
+# the symbols of its channel (gap-94); every other symbol outlives the process.
 _SYMBOL_INFO_CACHE = {}
 # Names that resolved to no symbol, with the model epoch of the lookup. A
 # miss holds only until the epoch moves: a symbol can appear later
@@ -139,6 +146,90 @@ def _current_array_length(info):
 
     sym, sym_type, _, _ = info
     return (sym, sym_type, True, int(_nrn_symbol_array_length(sym)))
+
+
+class _NoCount:
+    value = -2  # never equal to a recorded count: always look
+
+
+# NEURON's count of mechanism types. KSChan registers one for every channel it
+# makes, wherever it is made (h.KSChan, a HOC file, a template), so a change in
+# the count is the one core-side hint that a symbol may move later (gap-94). It
+# is a private core symbol, pinned like the rest of api.py's. A new mechanism
+# (nrn_load_dll) moves it too, so a change only makes _check_symbols ask whether
+# a KSChan exists; the recheck of the kept names runs only if one does, for good.
+MEMB_COUNT = _N_MEMB_FUNC if _N_MEMB_FUNC is not None else _NoCount()
+# The count last looked at, or -1 once the kept names are rechecked on every
+# epoch bump (a KSChan exists, or there is no count to read).
+MEMB_SEEN = [MEMB_COUNT.value if _N_MEMB_FUNC is not None else -1]
+
+
+def _kschan_exists():
+    """Whether any KSChan object exists. Raw HOC, so no epoch bump."""
+    _PACKAGE._n._nrn_hoc_call(
+        b"_mn_nks = 0\n"
+        b"objref _mn_kl\n"
+        b'_mn_kl = new List("KSChan")\n'
+        b"_mn_nks = _mn_kl.count()\n"
+        b"objref _mn_kl\n"
+    )
+    return _PACKAGE._n._mn_nks > 0
+
+
+def check_symbols():
+    """Called when the count moved or the recheck is on: see MEMB_COUNT."""
+    if MEMB_SEEN[0] != -1:
+        MEMB_SEEN[0] = MEMB_COUNT.value
+        if not _kschan_exists():
+            return
+        MEMB_SEEN[0] = -1
+    forget_stale_symbols()
+
+
+def _symbol_is_current(name, sym):
+    """Whether the symbol kept for *name* is still the one the core finds.
+
+    KSChan.iv_type() renames gmax_<mech> to pmax_<mech> in place and back; the
+    Symbol stays the same variable, and NEURON's Python module keeps reading it
+    by the old name (test_kschan.py test_4), so the other spelling counts too.
+    """
+    if _nrn_symbol(name.encode("utf-8")) == sym:
+        return True
+    prefix, _, rest = name.partition("_")
+    other = {"gmax": "pmax", "pmax": "gmax"}.get(prefix)
+    return other is not None and _nrn_symbol(f"{other}_{rest}".encode("utf-8")) == sym
+
+
+def forget_stale_symbols():
+    """Drop every name kept with a Symbol* that no longer carries that name.
+
+    KSChan.name() renames a channel's symbols in place, ion() or a state change
+    frees them, and a new symbol can take the freed memory. A kept name would
+    then read another variable, or abort on the freed one (gap-94). Only a HOC
+    statement can do that and each moves the model epoch, so when it moved since
+    the last look this asks the core for each kept name again (one nrn_symbol
+    call, about 1 us, each). _bump_model_epoch calls it, and only once
+    n_memb_func has risen since this module loaded, which every KSChan made
+    does, from Python, a HOC file or a template. A name whose symbol moved and moved back is the same variable
+    and is kept.
+    """
+    # TODO(gap-94): nrn_kschan_symbol_changes would say when a symbol moved, not
+    # only that a KSChan exists; use it once the pinned core has it.
+    stale = [
+        n for n, e in _SYMBOL_INFO_CACHE.items() if not _symbol_is_current(n, e[0])
+    ]
+    for name in stale:
+        del _SYMBOL_INFO_CACHE[name]
+    dropped = bool(stale)
+    mechanism = getattr(_PACKAGE, "mechanism", None)
+    if mechanism is not None:
+        for cache in mechanism._MECH_ATTR_CACHE.values():
+            stale = [n for n, e in cache.items() if not _symbol_is_current(e[0], e[1])]
+            for name in stale:
+                del cache[name]
+            dropped = dropped or bool(stale)
+    if dropped:
+        _POINTER_RANGEVARS.clear()
 
 
 def _get_symbol_info(name):
@@ -536,7 +627,7 @@ def _missing_owner(sec, name):
         return None
     if owner is _FAST_IMEM:
         return None if _fast_imem_on() else owner
-    return None if _PACKAGE._n.ismembrane(owner, sec=sec) else owner
+    return None if _ismembrane(sec._sec, owner) else owner
 
 
 def _ensure_rangevar_topology(sec_ptr, x, name):
@@ -610,20 +701,71 @@ def _section_query(name, sec_ptr, *args):
     sym = _SECTION_QUERY_SYMBOLS.get(name)
     if sym is None:
         sym = _SECTION_QUERY_SYMBOLS[name] = _nrn_symbol(name)
+    return _guarded_query(sym, sec_ptr, [("double", a) for a in args])
+
+
+def _push_query_args(pushed):
+    """Push the arguments *pushed* describes, counting before each push. A
+    function of its own: an interrupt at the loop's back jump, inside
+    _guarded_query's own frame, skipped its handler on Python 3.12."""
+    for kind, payload in pushed[1]:
+        pushed[0] += 1
+        if kind == "double":
+            _nrn_double_push(payload)
+        else:
+            _nrn_str_push(payload)
+
+
+def _guarded_query(sym, sec_ptr, descriptors):
+    """Push the section and *descriptors*, call *sym*, pop its double result,
+    by the interrupt rule of NEURON.__getattr__'s nrn_func (gap-84): the
+    counts are set before each push, a failed or interrupted call rolls the
+    arguments back, and the section pop is retried from an inner finally."""
+    pushed = [0, descriptors]
+    pushed_sec = None
     err = _ERR_BUF()
+    err[0] = b"\x01"  # the call clears it
     with HOC_LOCK:
-        _nrn_section_push(sec_ptr)
         try:
-            for arg in args:
-                _nrn_double_push(arg)
-            ret = _nrn_function_call(sym, len(args), err, _ERR_BUF_SIZE)
-            if ret != 0:  # a failed call leaves its arguments on the stack
-                for _ in args:
-                    _nrn_double_pop()
-            _check_nrn_error(ret, err)
-            return _nrn_double_pop()
+            pushed_sec = [sec_ptr]
+            _nrn_section_push(sec_ptr)
+            _push_query_args(pushed)
+            ret = _nrn_function_call(sym, len(descriptors), err, _ERR_BUF_SIZE)
+            if ret:  # a failed call leaves its arguments on the stack
+                _pop_args(pushed)
+                failed, err = err, None
+                _check_nrn_error(ret, failed)
+            err = None
+            return _nrn_double_pop()  # an interrupt here is still inside the try
+        except BaseException:
+            _drop_return_slot(err, _nrn_double_pop, pushed)
+            raise
         finally:
-            _nrn_section_pop()
+            if pushed_sec:
+                try:
+                    _pop_pushed_section(pushed_sec)
+                finally:
+                    if pushed_sec:  # interrupted before the pop
+                        _pop_pushed_section(pushed_sec)
+
+
+_NAME_ARGS = {}  # mechanism name -> (c_char_p, its pointer), alive for pushes
+
+
+def _ismembrane(sec_ptr, name):
+    """Whether *sec_ptr* has the mechanism *name* (an ASCII str), as HOC's
+    ismembrane() says, called as _section_query does: this is the check behind
+    every seg.<mech var> read and write."""
+    if not _nrn_section_is_active(sec_ptr):  # as n.ismembrane(sec=) checked
+        raise ReferenceError(_DELETED_SECTION)
+    arg = _NAME_ARGS.get(name)
+    if arg is None:
+        c_name = ctypes.c_char_p(name.encode("utf-8"))
+        arg = _NAME_ARGS[name] = (c_name, ctypes.pointer(c_name))
+    sym = _SECTION_QUERY_SYMBOLS.get(b"ismembrane")
+    if sym is None:
+        sym = _SECTION_QUERY_SYMBOLS[b"ismembrane"] = _nrn_symbol(b"ismembrane")
+    return _guarded_query(sym, sec_ptr, [("str", arg[1])]) != 0
 
 
 def _connect_forms_loop(child_ptr, parent_ptr, parent_x):
@@ -811,6 +953,18 @@ class Segment:
         nseg = self._sec.nseg
         return hash((self._sec, self._node_key(self._x, nseg)))
 
+    def __lt__(self, other):
+        return _segment_order(self, other, operator.lt)
+
+    def __le__(self, other):
+        return _segment_order(self, other, operator.le)
+
+    def __gt__(self, other):
+        return _segment_order(self, other, operator.gt)
+
+    def __ge__(self, other):
+        return _segment_order(self, other, operator.ge)
+
     def ref(self, name):
         # Section.ref, not self._sec.ref: a Section subclass may define its own.
         return Section.ref(self._sec, name, self._x)
@@ -827,12 +981,24 @@ class Segment:
     def area(self):
         """Return membrane area of this segment in um^2."""
 
-        return float(_PACKAGE._n.area(self._x, sec=self._sec))
+        self._sec._check_alive()
+        try:
+            return float(_section_query(b"area", self._sec._sec, self._x))
+        finally:
+            # Not read-only: area() can recompute node areas, and a diameter of 0
+            # is reset to 1e-6 there (nrnoc/treeset.cpp, nrn_area_ri_impl).
+            _PACKAGE._bump_model_epoch()
 
     def ri(self):
         """Return axial resistance to parent segment in MOhm."""
 
-        return float(_PACKAGE._n.ri(self._x, sec=self._sec))
+        self._sec._check_alive()
+        try:
+            return float(_section_query(b"ri", self._sec._sec, self._x))
+        finally:
+            # Not read-only: ri() can recompute node areas, and a diameter of 0
+            # is reset to 1e-6 there (nrnoc/treeset.cpp, nrn_area_ri_impl).
+            _PACKAGE._bump_model_epoch()
 
     def volume(self):
         """Return volume of this segment in um^3, as NEURON computes it.
@@ -1737,6 +1903,29 @@ def _density_mechanism_symbol(name):
     return symbol
 
 
+def _segment_order(seg, other, compare):
+    # NEURON's pyseg_richcmp orders by the segment's node address, and by
+    # the object's own address against anything else. No public call gives
+    # a node address; segments order by section address, then position.
+    if isinstance(other, Segment):
+        return compare(
+            (seg._sec._sec, seg._node_key(seg._x, seg._sec.nseg)),
+            (other._sec._sec, other._node_key(other._x, other._sec.nseg)),
+        )
+    return compare(seg._sec._sec, id(other))
+
+
+def _section_order(sec, other, compare):
+    # NEURON's pysec_richcmp: sections order by Section address; a
+    # segment, HOC object or reference by its own address; anything else
+    # is unordered.
+    if isinstance(other, Section):
+        return compare(sec._sec, other._sec)
+    if isinstance(other, (Segment, NrnRef, _PACKAGE.object.Object, _utils.FuncWrapper)):
+        return compare(sec._sec, id(other))
+    return NotImplemented
+
+
 class Section:
     """A NEURON section — a continuous unbranched cable, the unit of topology.
 
@@ -1834,6 +2023,9 @@ class Section:
         object.__getattribute__ for _cell and _inserted_mechs; normal
         attribute access recurses via __getattr__.
         """
+        if not sec_ptr or sec_ptr.__class__ in (str, bytes):
+            # nrn_section_ref(NULL) or a string pointer would crash the process.
+            raise TypeError(f"not a section pointer: {sec_ptr!r}")
         obj = cls.__new__(cls)
         # The wrapper holds the struct, as NEURON's does (section_ref in
         # nrnpy_nrn.cpp). Without it, a HOC delete_section freed the struct
@@ -1864,6 +2056,18 @@ class Section:
     def __hash__(self):
         return hash(self._sec)
 
+    def __lt__(self, other):
+        return _section_order(self, other, operator.lt)
+
+    def __le__(self, other):
+        return _section_order(self, other, operator.le)
+
+    def __gt__(self, other):
+        return _section_order(self, other, operator.gt)
+
+    def __ge__(self, other):
+        return _section_order(self, other, operator.ge)
+
     # As NEURON's nrn.Section: no copying or pickling. The default would copy
     # the slots, the section pointer and _pynative among them, and each copy's
     # __del__ would then delete the section and drop a reference only the
@@ -1886,8 +2090,36 @@ class Section:
         # everything else broadcasts across segments, matching real NEURON's
         # `sec.gnabar_hh = ...` semantics.
         if name.startswith("_") or name in {"nseg", "L", "Ra", "rallbranch"}:
-            super().__setattr__(name, value)
+            if name == "_sec" and (not value or value.__class__ in (str, bytes)):
+                # Every later access would pass it to the core and crash.
+                raise TypeError(f"not a section pointer: {value!r}")
+            try:
+                super().__setattr__(name, value)
+            except AttributeError:
+                if type(self) is Section and not hasattr(Section, name):
+                    raise AttributeError(
+                        f"'nrn.Section' object has no attribute '{name}'"
+                    ) from None
+                raise
             return
+        if type(self) is Section:
+            # As NEURON's section_setattro: only a range variable broadcasts.
+            info = _SYMBOL_INFO_CACHE.get(name)
+            if info is None:
+                info = _get_symbol_info(name)
+            if info is None or info[1] != TYPES.RANGEVAR:
+                self._check_alive()  # a deleted section's error comes first
+                if not name.isascii():
+                    raise TypeError("attribute name must be a string")
+                cls_attr = getattr(Section, name, _UNSET)
+                if isinstance(cls_attr, property):
+                    super().__setattr__(name, value)
+                    return
+                if cls_attr is not _UNSET:
+                    raise AttributeError(
+                        f"'nrn.Section' object attribute '{name}' is read-only"
+                    )
+                raise AttributeError(f"'nrn.Section' object has no attribute '{name}'")
         if value.__class__ is not float and value.__class__ is not int:
             value = _scalar_rangevar_double(name, value)
         if name == "diam":
@@ -1981,24 +2213,23 @@ class Section:
         except AttributeError:
             raise AttributeError(name) from None
         self._check_alive()
-        try:
-            value = getattr(self(0.5), name)
-        except AttributeError:
-            if _get_symbol_info(name) is None:
-                raise AttributeError(
-                    f"'nrn.Section' object has no attribute '{name}'"
-                ) from None
-            raise
-        cls = value.__class__
-        if cls is float:
-            return value
-        if cls is _ArrayRangeVar:
+        # As NEURON's section_getattro: only a range variable (diam, cm, v,
+        # i_cap, a mechanism's RANGE names) reads through to the middle
+        # segment. Not area, ri, x, _ref_*, sec, point_processes or a
+        # mechanism name (sec.hh).
+        info = _SYMBOL_INFO_CACHE.get(name)
+        if info is None:
+            info = _get_symbol_info(name)
+        if info is None or info[1] != TYPES.RANGEVAR:
+            if name == "__dict__":
+                return dict.fromkeys(("L", "Ra", "nseg", "rallbranch"))
+            if not name.isascii():
+                raise TypeError("attribute name must be a string")
+            raise AttributeError(f"'nrn.Section' object has no attribute '{name}'")
+        value = getattr(self(0.5), name)
+        if value.__class__ is _ArrayRangeVar:
             # Same layout: re-class the fresh wrapper instead of rebuilding it.
             value.__class__ = _SectionArrayRangeVar
-        elif cls is _PACKAGE.mechanism.Mechanism:
-            # NEURON has no sec.hh: reaching the middle segment's mechanism
-            # turned sec.hh.gnabar = x into a one-segment write.
-            raise AttributeError(f"'nrn.Section' object has no attribute '{name}'")
         return value
 
     def __contains__(self, obj):
@@ -2013,13 +2244,17 @@ class Section:
         def segments():
             # Real NEURON re-evaluates nseg after each yield, so rediscretizing
             # a section changes both the remaining midpoints and the stopping
-            # point.
+            # point. A section deleted meanwhile ends the loop, as in NEURON.
+            # What self.nseg does, with one liveness check per step.
             i = 0
+            sec_ptr = self._sec
             while True:
-                nseg = self.nseg
+                if not _nrn_section_is_active(sec_ptr):
+                    return
+                nseg = _nrn_nseg_get(sec_ptr)
                 if i >= nseg:
                     return
-                yield self((i + 0.5) / nseg)
+                yield Segment(self, (i + 0.5) / nseg)
                 i += 1
 
         return segments()
@@ -2136,7 +2371,9 @@ class Section:
     def name(self):
         self._check_alive()
 
-        raw = _PACKAGE._n.secname(sec=self)
+        # The API's own secname: HOC's secname() adds a call round trip and
+        # returns the same string.
+        raw = _nrn_secname(self._sec).decode("utf-8")
         if raw.startswith("_pysec."):
             raw = raw[7:]
         if self._sec in OWNED_SECTIONS:
@@ -2270,6 +2507,7 @@ class Section:
         # Not between another thread's push and pop, which would pop this one.
         with HOC_LOCK:
             _nrn_section_push(self._sec)
+        return self
 
     def same(self, other):
         """Return True if *other* refers to the same underlying section."""
@@ -2373,7 +2611,8 @@ class Section:
     def orientation(self):
         """Return which end (0 or 1) of this section is connected to parent."""
 
-        return _PACKAGE._n.section_orientation(sec=self)
+        self._check_alive()
+        return _section_query(b"section_orientation", self._sec)
 
     def subtree(self):
         """Return a list of this section and all its descendants.
@@ -2411,10 +2650,11 @@ class Section:
     def hname(self):
         """Return the HOC section name.
 
-        In myneuron this delegates to name(); both call n.secname(). Real
-        NEURON distinguishes the two for cell-owned sections (hname() returns
-        the qualified HOC path); this implementation does not. Section.name, as
-        in __repr__: a subclass's own `name` does not change it.
+        In myneuron this delegates to name(); both read the section's HOC name
+        directly (no HOC call). Real NEURON distinguishes the two for
+        cell-owned sections (hname() returns the qualified HOC path); this
+        implementation does not. Section.name, as in __repr__: a subclass's
+        own `name` does not change it.
         """
         return Section.name(self)
 
@@ -2544,7 +2784,11 @@ class Section:
                         short = (
                             vname[: -len(suffix)] if vname.endswith(suffix) else vname
                         )
-                        density_mechs[mname].setdefault(short, []).append(var[0])
+                        # An array variable (extracellular xg[2], cadif ca[4])
+                        # gives one list per segment, as in NEURON.
+                        density_mechs[mname].setdefault(short, []).append(
+                            var[0] if len(var) == 1 else list(var)
+                        )
                     suffix = f"_{mname}"
                     for full_name in mech._random_names():
                         short = full_name[: -len(suffix)]
@@ -2594,27 +2838,28 @@ class Section:
         return _PACKAGE._n.diam3d(i, sec=self)
 
     def pt3dadd(self, x, y, z, d):
-        return _PACKAGE._n.pt3dadd(x, y, z, d, sec=self)
+        _PACKAGE._n.pt3dadd(x, y, z, d, sec=self)
 
     def pt3dchange(self, i, *args):
         return _PACKAGE._n.pt3dchange(i, *args, sec=self)
 
     def pt3dclear(self, *args):
-        return _PACKAGE._n.pt3dclear(*args, sec=self)
+        return int(_PACKAGE._n.pt3dclear(*args, sec=self))
 
     def pt3dinsert(self, i, x, y, z, d):
-        return _PACKAGE._n.pt3dinsert(i, x, y, z, d, sec=self)
+        _PACKAGE._n.pt3dinsert(i, x, y, z, d, sec=self)
 
     def pt3dremove(self, i):
         """remove the ith point"""
 
-        return _PACKAGE._n.pt3dremove(i, sec=self)
+        _PACKAGE._n.pt3dremove(i, sec=self)
 
     def pt3dstyle(self, *args):
-        return _PACKAGE._n.pt3dstyle(*args, sec=self)
+        return bool(_PACKAGE._n.pt3dstyle(*args, sec=self))
 
     def n3d(self):
-        return int(_PACKAGE._n.n3d(sec=self))
+        self._check_alive()
+        return int(_section_query(b"n3d", self._sec))
 
     def x3d(self, i):
         return _PACKAGE._n.x3d(i, sec=self)

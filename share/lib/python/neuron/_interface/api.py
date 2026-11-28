@@ -353,7 +353,7 @@ def _check_nrn_error(ret, err_buf):
         # Public component hooks abort in core, without a return slot to pop.
 
         _PACKAGE._raise_pending_callback_exc()
-        msg = err_buf.value.decode("utf-8", errors="replace").strip()
+        msg = err_buf.value.decode("utf-8", errors="replace")
         raise RuntimeError(
             f"hocobj_call error: {msg}" if msg else "hocobj_call error (no message)"
         )
@@ -476,7 +476,19 @@ _main_launch = ctypes.c_int.in_dll(libnrniv, "nrn_main_launch")
 if _main_launch.value == 0:
     _main_launch.value = 2
 
-ret = nrn_init(_argc, argv)
+# The 11-24 core has no libnrnpython: nothing else fills the hooks HOC uses for
+# Python values (_hooks.py). It exports nrn_callback_failed and nrn_pickle_hooks_set.
+PROVIDER_HOOKS = hasattr(libnrniv, "nrn_callback_failed") and hasattr(
+    libnrniv, "nrn_pickle_hooks_set"
+)
+# nrniv, special and any C host have called ivocmain: NEURON is running, and its
+# launcher (nrnpy_launch.cpp) started this Python. Released cores set the
+# pointer in neuron's own nrn_init, so only this core's answer means it.
+NRN_RUNNING = PROVIDER_HOOKS and bool(
+    ctypes.c_void_p.in_dll(libnrniv, "nrn_global_argv").value
+)
+
+ret = 0 if NRN_RUNNING else nrn_init(_argc, argv)
 if ret:
     raise RuntimeError("nrn_init failed with return code %d" % ret)
 
@@ -861,6 +873,30 @@ def _is_hoc_number(value):
 _PY2N_STR_POOL = _collections.deque(maxlen=64)
 
 
+_OWN_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def _is_own_file(filename):
+    return os.path.abspath(filename).startswith(_OWN_DIR)
+
+
+def _user_tb(exc):
+    """The traceback of *exc* from the first frame outside the interface."""
+    tb = exc.__traceback__
+    while tb is not None and _is_own_file(tb.tb_frame.f_code.co_filename):
+        tb = tb.tb_next
+    return tb
+
+
+def _callback_traceback(exc):
+    """NEURON's neuron.format_exception text of *exc*.
+
+    NEURON's traceback starts at the user's callable, as its C++ caller has
+    no Python frame; the interface's own frames at the start are left out.
+    """
+    return "".join(traceback.format_exception(type(exc), exc, _user_tb(exc)))
+
+
 def _hoccommand_exec_failed(exc):
     """NEURON's hoccommand_exec on an Exception: print it, then a HOC error.
 
@@ -868,9 +904,12 @@ def _hoccommand_exec_failed(exc):
     command (finitialize for an FInitializeHandler); it is raised there.
     """
 
-    message = "Python Callback failed [hoccommand_exec]:\n" + "".join(
-        traceback.format_exception(exc)
-    )
+    message = "Python Callback failed [hoccommand_exec]:\n" + _callback_traceback(exc)
+    if PROVIDER_HOOKS:
+        from ._hooks import failed
+
+        failed(exc, message)
+        return
     _PACKAGE._stash_hoc_error(message, exc)
     with contextlib.suppress(Exception):  # sys.stderr may be broken
         print("NEURON: " + message, end="", file=sys.stderr)
@@ -1221,6 +1260,10 @@ def _install_cfunctype_methods():
             object_popped = True
             _push_py2n_result(result)
         except BaseException as exc:
+            if PROVIDER_HOOKS:
+                from ._hooks import exit_if_systemexit
+
+                exit_if_systemexit(exc)
             _PACKAGE._stash_callback_exc(exc)
             if public_components:
                 # Return across ctypes first; core unwinds the interrupted
@@ -1855,7 +1898,8 @@ _nrn_object_push = _bind("nrn_object_push", None, Object)
 _nrn_object_ptr_push = _bind("nrn_object_ptr_push", None, ctypes.POINTER(Object))
 
 
-def _object_ptr_push(obj_ref):
+def _object_ptr_push(obj_ref, count):
+    count[0] += 1  # see NrnRef._push
     _nrn_object_ptr_push(obj_ref)
 
 
@@ -2131,18 +2175,20 @@ def _ref_property_array_set_checked(obj, name, index, value):
     _nrn_property_array_set(obj, name, index, value)
 
 
-def _property_push_checked(obj, name):
+def _property_push_checked(obj, name, count):
     # Pushing an invalid handle hands downstream consumers (Vector.record)
     # a pointer that SIGSEGVs at finitialize; refuse it like real refuses
-    # the record argument.
+    # the record argument. *count*: see NrnRef._push.
     if not _nrn_property_data_handle_is_valid(obj, name, 0):
         raise ValueError("Invalid data_handle")
+    count[0] += 1
     _nrn_property_push(obj, name)
 
 
-def _property_array_push_checked(obj, name, index):
+def _property_array_push_checked(obj, name, index, count):
     if not _nrn_property_data_handle_is_valid(obj, name, index):
         raise ValueError("Invalid data_handle")
+    count[0] += 1
     _nrn_property_array_push(obj, name, index)
 
 

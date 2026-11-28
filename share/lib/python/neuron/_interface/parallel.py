@@ -27,9 +27,14 @@ pickling happens here instead, on the Python side:
 """
 
 import base64
+import contextlib
 import itertools
 import numbers
 import pickle
+import sys
+import traceback
+
+from .api import _is_own_file
 
 # Marks a string that carries a pickled Python object.
 _PICKLE_MARK = "\x01myneuron-pickle:"
@@ -65,14 +70,102 @@ PYTHON_METHODS = (
 )
 
 
+class _Failure(Exception):
+    """What NEURON raises for a failure in a ParallelContext method.
+
+    NEURON's Python errors there leave core as C++ exceptions, which its HOC
+    call turns into ``RuntimeError("hocobj_call error: hoc_execerror:
+    ParallelContext[N]::<method>: <what>")``; its own HOC errors have no such
+    prefix. Built where the failure happens (a job's frames are live there),
+    turned into the RuntimeError by ``_raise_hoc_error`` once the method is
+    known. ``what`` is the text of the Python error, ``message`` a HOC message.
+    """
+
+    def __init__(self, message=None, what=None, cause=None):
+        super().__init__(message if message is not None else what)
+        self.message = message
+        self.what = what
+        self.cause = cause
+
+
+def _hoc_failure(message):
+    return _Failure(message=message)
+
+
+def _what(exc):
+    """nanobind's python_error::what(): the error with the frames around it.
+
+    The traceback (every frame of the current stack, then the ones the
+    exception passed through) only when the error has one; an error raised by
+    C code called from a ParallelContext method is just ``Type: message``.
+    The interface's own frames stand for NEURON's C++ ones and are left out.
+    """
+    last = f"{type(exc).__qualname__}: {exc}"
+    inner = [
+        f
+        for f in traceback.extract_tb(exc.__traceback__)
+        if not _is_own_file(f.filename)
+    ]
+    if not inner:
+        return last
+    outer = [
+        f
+        for f in traceback.extract_stack(sys._getframe(1))
+        if not _is_own_file(f.filename)
+    ]
+    lines = ["Traceback (most recent call last):"]
+    lines += [
+        f'  File "{f.filename}", line {f.lineno}, in {f.name}' for f in outer + inner
+    ]
+    return "\n".join(lines + [last])
+
+
+def _py_failure(exc):
+    return _Failure(what=_what(exc), cause=exc)
+
+
+def _call_text(pc, name, args):
+    """The call as a HOC error message shows it: numbers, strings, else ..."""
+    shown = []
+    for arg in args:
+        if isinstance(arg, numbers.Real):
+            shown.append(f"{arg:g}")
+        elif isinstance(arg, str):
+            shown.append(f'"{arg}"')
+        else:
+            shown.append("...")
+    return f"{pc}.{name}({', '.join(shown)})"
+
+
+def _raise_hoc_error(pc, name, args, failure):
+    """Print and raise *failure* as NEURON's HOC error of ``pc.<name>(*args)``."""
+    message = failure.message
+    if message is None:
+        message = f"{pc}::{name}: {failure.what}"
+    with contextlib.suppress(Exception):  # sys.stderr may be broken
+        print(
+            f"NEURON: {message}\n near line 0\n ^\n        "
+            f"{_call_text(pc, name, args)}",
+            file=sys.stderr,
+        )
+    error = RuntimeError("hocobj_call error: hoc_execerror: " + message)
+    raise error
+
+
 def _encode(obj):
-    return _PICKLE_MARK + base64.b64encode(pickle.dumps(obj)).decode("ascii")
+    try:
+        return _PICKLE_MARK + base64.b64encode(pickle.dumps(obj)).decode("ascii")
+    except Exception as exc:
+        raise _py_failure(exc) from None
 
 
 def _decode(text):
     if not isinstance(text, str) or not text.startswith(_PICKLE_MARK):
-        raise RuntimeError("upkpyobj: the next item is not a Python object")
-    return pickle.loads(base64.b64decode(text[len(_PICKLE_MARK) :]))
+        raise _hoc_failure("BBSLocal error in  upkpickle data")
+    try:
+        return pickle.loads(base64.b64decode(text[len(_PICKLE_MARK) :]))
+    except Exception as exc:
+        raise _py_failure(exc) from None
 
 
 def _is_hoc_object(value):
@@ -104,9 +197,15 @@ def _pc():
 
 
 def run_job(payload):
-    """Body of the HOC function ``_mn_pyjob``: run a submitted Python job."""
+    """Body of the HOC function ``_mn_pyjob``: run a submitted Python job.
+
+    A job's error is a ``_Failure``, which pc.working() raises as NEURON's.
+    """
     token, key, owner, func, args = _decode(payload)
-    value = func(*args)
+    try:
+        value = func(*args)
+    except BaseException as exc:
+        raise _py_failure(exc) from None
     if key is None:  # pc.context: no result
         return token
     pc = _pc()
@@ -170,7 +269,12 @@ def _unpacker(pc, name, native):
             from . import n
 
             text = n.ref("")
-            pc.upkstr(text)
+            try:
+                pc.upkstr(text)
+            except RuntimeError as exc:
+                if "upkstr length" in str(exc):
+                    raise _hoc_failure("BBSLocal error in  upkpickle length") from None
+                raise
             return _decode(text[0])
 
         return upkpyobj
@@ -217,10 +321,16 @@ def _loads(data):
 
 def _check_list(source, name, nhost):
     if not isinstance(source, list):
-        raise TypeError("Argument must be a Python list")
+        if isinstance(source, numbers.Real):
+            what = f"double {source:g}"
+        elif isinstance(source, str):
+            what = f"char** 0x{id(source):x}"
+        else:
+            raise _hoc_failure("Argument must be a Python list")
+        raise _hoc_failure(f"bad stack access: expecting Object**; really {what}")
     # NEURON's PyList_Size: a list subclass's own __len__ is not called.
     if list.__len__(source) != nhost:
-        raise ValueError(f"{name} list size must be nhost")
+        raise _hoc_failure(f"{name} list size must be nhost")
 
 
 def _collective(pc, name, source, size=0):
@@ -271,8 +381,35 @@ def _collective(pc, name, source, size=0):
 
 def python_method(pc, name, native):
     """``pc.<name>`` for a name in PYTHON_METHODS, built on the native method."""
+    impl = _python_method(pc, name, native)
+
+    def method(*args):
+        try:
+            return impl(*args)
+        except _Failure as caught:
+            failure = caught
+        # outside the handler: NEURON's error has no __context__
+        _raise_hoc_error(pc, name, args, failure)
+
+    return method
+
+
+def _python_method(pc, name, native):
     if name in COLLECTIVES:
-        return lambda source, *size: _collective(pc, name, source, *size)
+
+        def collective(*args):
+            if not args:
+                if name in ("py_alltoall", "py_scatter"):
+                    raise _hoc_failure(f"{name} not enough arguments")
+                # NEURON reads its argument tuple without a length check
+                error = SystemError(
+                    f"{pc}.{name}() returned a result with an exception set"
+                )
+                error.__cause__ = IndexError("tuple index out of range")
+                raise error
+            return _collective(pc, name, *args)
+
+        return collective
     if name in UNPACK:
         return _unpacker(pc, name, native)
     if name in ("submit", "context"):
@@ -310,7 +447,8 @@ def python_method(pc, name, native):
         def pyret():
             token = _current[0]
             if token is None or token not in _results:
-                raise RuntimeError("pyret: the last job did not return a Python object")
+                # NEURON unpickles an empty message
+                raise _py_failure(EOFError("Ran out of input"))
             return _results.pop(token)
 
         return pyret
