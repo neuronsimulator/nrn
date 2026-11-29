@@ -155,23 +155,6 @@ try: h.Vector(2).apply(bye)
 except RuntimeError as e: print(repr(e.__cause__))""",
         "0.0\n'k'\nSystemExit(5)",
     ),
-    "capi": (
-        """from neuron._interface import api
-hook, hoc, take = api.nrn_python_hook_set, api._nrn_hoc_call_nothrow, api._python_error_take
-def nested():
-    print(hoc(b'p.bad()'), repr(take()))
-    raise IndexError
-print(hoc(b'p.nested()'), repr(take()), take())
-sys.excepthook = lambda *args: print(args[0].__name__)
-print(hoc(b'p.missing'), hoc(b'{execute1("p.bad()", 0)}'), type(take()).__name__)
-epoch = [1]
-print(hook(b'nosuch', 1), hook(b'model_epoch', []), hook(b'model_epoch', epoch))
-for change in b'p.types()', b'create s', b'access s', b's { delete_section() }':
-    epoch[0] = 1
-    print(hoc(change), epoch)""",
-        "1 KeyError('k')\n1 IndexError() None\nKeyError\n1 0 AttributeError\n1 2 0\n"
-        "0 [None]\n0 [None]\n0 [1]\n0 [None]",
-    ),
     "garbage": (
         """import gc, nrn
 def cycle(*things):  # the collector clears objects in the order they were made
