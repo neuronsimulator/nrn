@@ -407,7 +407,7 @@ def _register_mpi_alltoall_type():
             if PROVIDER_HOOKS:
                 from ._hooks import failed
 
-                failed(exc, str(exc))
+                failed(exc, str(exc), raw=True)
             else:
                 _stash_callback_exc(exc)
             return None
@@ -930,9 +930,9 @@ def _register_vector_apply_callable():
         except BaseException as exc:
             # nrnpy_call_func_ clears the error: nothing is printed.
             if PROVIDER_HOOKS:
-                from ._hooks import failed
+                from ._hooks import failed_as_error
 
-                failed(exc, "Python function call raised exception")
+                failed_as_error("Python function call raised exception")
             else:
                 _stash_hoc_error_printed("Python function call raised exception", exc)
             return x
@@ -1620,6 +1620,10 @@ class NEURON(metaclass=_TopLevelMeta):
                     elif _type in self._function_types:
 
                         bumps = _type != TYPES.BLTIN and name not in READ_ONLY_FUNCTIONS
+                        # A failed math built-in has popped its argument, except
+                        # on a core that reads it in place (nrn 6f7f23beb), which
+                        # PROVIDER_HOOKS marks: it keeps it for _pop_args.
+                        bltin_pops = _type == TYPES.BLTIN and not PROVIDER_HOOKS
 
                         @hoc_locked
                         def nrn_func(*args, sec=_NO_SEC):
@@ -1665,7 +1669,7 @@ class NEURON(metaclass=_TopLevelMeta):
                                     pushed_sec = [use_sec._sec]
                                     _nrn_section_push(pushed_sec[0])
                                 sym = _nrn_symbol(name.encode("utf-8"))
-                                if _type == TYPES.BLTIN:
+                                if bltin_pops:
                                     # It pops its argument even when it fails.
                                     pushed[0] = 0
                                 ret = _nrn_function_call(
@@ -1683,12 +1687,11 @@ class NEURON(metaclass=_TopLevelMeta):
                                 converted = TEMPLATE_CONVERTERS.get(name)
                                 if converted is not None and len(args) > converted:
                                     forget_class(str(args[converted]))
-                                if ret and _type != TYPES.BLTIN:
+                                if ret and not bltin_pops:
                                     # Nothrow restores the stack to after the
                                     # arg push; release those slots (gap-56).
-                                    # A BLTIN already popped its one argument,
-                                    # so the restore cannot run and nothing is
-                                    # left to release.
+                                    # A BLTIN that pops its argument (released
+                                    # cores) leaves nothing to release.
                                     _utils._pop_args(pushed)
                                 if ret:
                                     failed, _err_buf = _err_buf, None  # no result

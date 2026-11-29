@@ -5,6 +5,7 @@ api.PROVIDER_HOOKS says the core has no libnrnpython to fill them. A failure
 calls nrn_callback_failed, and core raises it as a HOC error when the hook has
 returned (nrnpy_hooks.h).
 """
+import collections.abc
 import ctypes
 import pickle
 import sys
@@ -61,11 +62,26 @@ def fail(message):
     _nrn_callback_failed(str(message).encode("utf-8", "replace")[:100000])
 
 
-def failed(exc, message):
-    """The callback raised *exc*: make it the HOC error of the call that ran it."""
+def failed(exc, message, raw=False):
+    """The callback raised *exc*: make it the HOC error of the call that ran it.
+
+    NEURON turns any Exception (a KeyboardInterrupt too, as Vector.apply does)
+    into a RuntimeError carrying the HOC error text; only SystemExit is raised as is.
+    A caller whose released-core path stashes *exc* itself passes raw=True.
+    """
     exit_if_systemexit(exc)
+    if raw or isinstance(exc, SystemExit):
+        if api.hoc_call_depth():
+            api._PACKAGE._stash_callback_exc(exc)
+        fail(message)
+    else:
+        failed_as_error(message)
+
+
+def failed_as_error(message):
+    """The HOC error *message*, whatever the callback raised (Vector.apply's SystemExit too)."""
     if api.hoc_call_depth():
-        api._PACKAGE._stash_callback_exc(exc)
+        api._PACKAGE._stash_hoc_error(message, None)
     fail(message)
 
 
@@ -107,6 +123,24 @@ def _hook(restype, *argtypes, name=None):
         return callback
 
     return install
+
+
+def _vector_source(source):
+    """What libnrnpython reads from *source*: a sequence by its length, else an iterator.
+
+    Reading by iteration instead never returns for a ctypes pointer, which
+    indexes without end.
+    """
+    if isinstance(source, (list, tuple)) or isinstance(source, collections.abc.Iterator):
+        return source
+    if not api._PySequence_Check(source):
+        raise _Error(
+            "PythonObject[0]  does not support the Python Sequence or Iterator protocol"
+        )
+    try:
+        return [source[i] for i in range(len(source))]
+    except Exception as exc:
+        raise _Error(f"Vector[0] constructor: {type(exc).__name__}: {exc}") from None
 
 
 void_p, int_, double = ctypes.c_void_p, ctypes.c_int, ctypes.c_double
@@ -176,7 +210,7 @@ def register():
         from .object import _vector_values
 
         obj = api._nrn_objgetarg(1)[0]
-        values = _vector_values(_payload(obj, "not a PythonObject"))
+        values = _vector_values(_vector_source(_payload(obj, "not a PythonObject")))
         _vector_resize(vec, len(values))
         data = _vector_vec(vec)
         for i, value in enumerate(values):
