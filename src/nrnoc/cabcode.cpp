@@ -1490,6 +1490,9 @@ void keep_nseg_parm(void) {
 }
 #endif
 
+// Deletions (sec_free) and nseg changes of sections, for nrn_section_change_counter.
+size_t nrn_sections_changed{};
+
 void nrn_change_nseg(Section* sec, int n) {
     if (n > 32767.) {
         n = 1;
@@ -1517,6 +1520,11 @@ void nrn_change_nseg(Section* sec, int n) {
                 NRN_IGNORE(prop_alloc(&(pnd[i]->prop), MORPHOLOGY, pnd[i]));
                 NRN_IGNORE(prop_alloc(&(pnd[i]->prop), CAP, pnd[i]));
             }
+        // After the change, so that a reader that saw the old count rechecks.
+        // A new section's first nodes are not a change.
+        if (nold) {
+            ++nrn_sections_changed;
+        }
     }
 }
 
