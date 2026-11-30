@@ -151,19 +151,31 @@ done
 
 # Serial foreign ctest of this install prefix, before ninja macpkg strips,
 # codesigns, and notarizes. Oldest and newest configured Pythons. A failure
-# exits here, so the package is not signed.
+# exits here, so the package is not signed. Packages are installed into a
+# venv under the build tree. NRN_FOREIGN_ROOT stays the install prefix.
 foreign_ctest () {
   py_abs=$("$1" -c 'import sys; print(sys.executable)')
   py_mm=$("$py_abs" -c 'from sys import version_info as v; print("%d.%d" % (v.major, v.minor))')
   py_key=$("$py_abs" -c 'from sys import version_info as v; print(v.major * 100 + v.minor)')
-  echo "foreign ctest on Python ${py_mm} (${py_abs})"
-  # 3.10.7 has no cp315 wheel. 3.15 and newer use the lockfile pin.
+  # 3.10.7 has no cp315 wheel. NumPy ceilings match the wheel lockfile.
+  # The venv does not see framework site-packages, and neuron.test imports NumPy.
   if test "$py_key" -ge 315 ; then
     mpl='matplotlib==3.11.2'
+    npy='numpy>=2.5.2,<=2.5.4'
+  elif test "$py_key" -ge 314 ; then
+    mpl='matplotlib==3.10.7'
+    npy='numpy>=2.3.2,<=2.3.3'
   else
     mpl='matplotlib==3.10.7'
+    npy='numpy<=2.2.3'
   fi
-  "$py_abs" -m pip install --disable-pip-version-check --only-binary=:all: \
+  vdir="${NRN_BLD}/foreign-venv-${py_mm}"
+  rm -rf "$vdir"
+  "$py_abs" -m venv "$vdir"
+  vpy="${vdir}/bin/python"
+  echo "foreign ctest on Python ${py_mm} (${vpy}), base ${py_abs}"
+  "$vpy" -m pip install --disable-pip-version-check --only-binary=:all: \
+    "$npy" \
     'pytest==9.1.1' \
     "$mpl" \
     'plotly==7.1.0' \
@@ -173,7 +185,7 @@ foreign_ctest () {
   rm -rf "$fdir"
   env -u PYTHONPATH -u NEURONHOME \
     cmake -S "${NRN_SRC}/test/foreign" -B "$fdir" \
-      -DNRN_FOREIGN_PYTHON="$py_abs" \
+      -DNRN_FOREIGN_PYTHON="$vpy" \
       -DNRN_FOREIGN_ROOT="$NRN_INSTALL" \
       -DNRN_FOREIGN_CI=ON
   env -u PYTHONPATH -u NEURONHOME \
@@ -183,7 +195,9 @@ foreign_ctest () {
 }
 
 git -C "${NRN_SRC}" submodule update --init -- test/rxd/testdata
-if test ! -e "${NRN_SRC}/test/rxd/testdata/README" && test ! -d "${NRN_SRC}/test/rxd/testdata/.git" ; then
+# A normal checkout has README.md and a .git gitfile, not README or a .git
+# directory. After submodule update, fail only when the data is absent.
+if test ! -d "${NRN_SRC}/test/rxd/testdata/rxdtests" ; then
   echo "test/rxd/testdata is missing. Not signing or notarizing." >&2
   exit 1
 fi
