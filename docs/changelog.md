@@ -9,6 +9,9 @@ _Release Date_ : TBD
   (`pip install neuron` / `neuron-nightly`). `nrnivmodl` and RxD
   reaction compilation on that wheel use Microsoft `cl.exe`
   (Build Tools), not the MinGW toolchain bundled with `setup.exe` (#3861)
+- MinGW `setup.exe` (ABI3 off) also supports GIL-enabled CPython 3.15.
+  Python 3.12 stays the default. The versioned libraries are
+  `libnrnpython3.11` through `libnrnpython3.15`.
 
 
 ## 9.0.2
