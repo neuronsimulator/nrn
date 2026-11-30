@@ -90,8 +90,9 @@ docker pull neuronsimulator/neuron_wheel:manylinux_2_28_x86_64
 
 ### MPI support
 
-The `neuronsimulator/neuron_wheel` provides out-of-the-box support for `mpich` and `openmpi`.
-For `HPE-MPT MPI`, since it's not open source, they are provided automatically as part of Azure Pipelines and are not locally downloadable.
+The `neuronsimulator/neuron_wheel` image supplies MPICH and OpenMPI. The GitHub Linux wheel is compatible with OpenMPI and MPICH only. Compatibility with HPE MPT is left out of that wheel because the headers are not open source, so the wheel no longer includes `libnrnmpi_mpt.so`.
+
+HPE MPI use of NEURON is generally a build from source on that machine. The headers and `libmpi.so` are already there, and `NRN_MPI_DYNAMIC` can name their include directory. Azure's Linux wheel job still unpacks the secure file `mpt_headears.2.21.tar.gz` and builds `libnrnmpi_mpt.so` when `TF_BUILD` is set. Those headers are not locally downloadable.
 
 ### CI dependency archive (pinned downloads)
 
