@@ -149,6 +149,68 @@ for i in $args ; do
   chk $i
 done
 
+# Serial foreign ctest of this install prefix, before ninja macpkg strips,
+# codesigns, and notarizes. Oldest and newest configured Pythons. A failure
+# exits here, so the package is not signed.
+foreign_ctest () {
+  py_abs=$("$1" -c 'import sys; print(sys.executable)')
+  py_mm=$("$py_abs" -c 'from sys import version_info as v; print("%d.%d" % (v.major, v.minor))')
+  py_key=$("$py_abs" -c 'from sys import version_info as v; print(v.major * 100 + v.minor)')
+  echo "foreign ctest on Python ${py_mm} (${py_abs})"
+  # 3.10.7 has no cp315 wheel. 3.15 and newer use the lockfile pin.
+  if test "$py_key" -ge 315 ; then
+    mpl='matplotlib==3.11.2'
+  else
+    mpl='matplotlib==3.10.7'
+  fi
+  "$py_abs" -m pip install --disable-pip-version-check --only-binary=:all: \
+    'pytest==9.1.1' \
+    "$mpl" \
+    'plotly==7.1.0' \
+    'anywidget==0.11.0' \
+    'find-libpython==0.5.1'
+  fdir="${NRN_BLD}/foreign-ctest-${py_mm}"
+  rm -rf "$fdir"
+  env -u PYTHONPATH -u NEURONHOME \
+    cmake -S "${NRN_SRC}/test/foreign" -B "$fdir" \
+      -DNRN_FOREIGN_PYTHON="$py_abs" \
+      -DNRN_FOREIGN_ROOT="$NRN_INSTALL" \
+      -DNRN_FOREIGN_CI=ON
+  env -u PYTHONPATH -u NEURONHOME \
+    cmake --build "$fdir" --target foreign --parallel
+  env -u PYTHONPATH -u NEURONHOME \
+    ctest --test-dir "$fdir" -L serial --output-on-failure --timeout 600 -j4
+}
+
+git -C "${NRN_SRC}" submodule update --init -- test/rxd/testdata
+if test ! -e "${NRN_SRC}/test/rxd/testdata/README" && test ! -d "${NRN_SRC}/test/rxd/testdata/.git" ; then
+  echo "test/rxd/testdata is missing. Not signing or notarizing." >&2
+  exit 1
+fi
+
+min_py=""
+max_py=""
+min_key=0
+max_key=0
+for i in $args ; do
+  py_key=$("$i" -c 'from sys import version_info as v; print(v.major * 100 + v.minor)')
+  if test "$min_py" = "" || test "$py_key" -lt "$min_key" ; then
+    min_py=$i
+    min_key=$py_key
+  fi
+  if test "$max_py" = "" || test "$py_key" -gt "$max_key" ; then
+    max_py=$i
+    max_key=$py_key
+  fi
+done
+
+trap 'echo "Foreign ctest failed. Not signing or notarizing." >&2' ERR
+foreign_ctest "$min_py"
+if test "$max_py" != "$min_py" ; then
+  foreign_ctest "$max_py"
+fi
+trap - ERR
+
 describe="$(git -C "${NRN_SRC}" describe)"
 macos=macos${MACOSX_DEPLOYMENT_TARGET}
 PACKAGE_FULL_NAME=nrn-${describe}-${mac_platform}-${PYVS}.pkg

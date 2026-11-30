@@ -76,7 +76,9 @@ during the build.
 
 [^2]: Instead of make, the script uses Ninja. ```ninja install``` and the cmake line begins with ```cmake .. -G Ninja ...```
 
-Runs some basic tests to verify a successful build
+Runs some basic tests to verify a successful build, then serial foreign
+ctest against `/Applications/NEURON` for the oldest and newest Python in
+the list. A foreign ctest failure exits before signing and notarization.
 
 ```make macpkg``` ( see ```src/mac/CMakeLists.txt``` ) is used to:
 

@@ -14,7 +14,8 @@ _Release Date_ : TBD
   `libnrnpython3.11` through `libnrnpython3.15`.
 - The macOS package script `bldnrnmacpkg.sh` (ABI3 off) builds the same
   versioned set. Python 3.12 stays the default. The list is 3.12, 3.13,
-  3.14, 3.15, then 3.11.
+  3.14, 3.15, then 3.11. Serial foreign ctest runs on the oldest and
+  newest of those interpreters before signing; a failure does not notarize.
 
 
 ## 9.0.2
