@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -ex
 
-default_pythons="python3.12 python3.13 python3.14"
-# distribution built with
-# bash bldnrnmacpkgcmake.sh
-# without args, default are the pythons above.
+# 3.12 stays first, so it is the default interpreter (Cython and the NumPy
+# headers). 3.11 is last, matching the MinGW installer. No arguments builds
+# against this list. ABI3 is off in the cmake line: an abi3 build rejects
+# 3.11, and this package ships libnrnpythonX.Y for each version.
+default_pythons="python3.12 python3.13 python3.14 python3.15 python3.11"
 
 if test "$RX3D_OPT" = "" ; then
   RX3D_OPT=1 # a value of 2 takes much longer to build
@@ -12,12 +13,6 @@ fi
 
 # If all the pythons are universal, then so is NEURON.
 # Otherwise $CPU
-
-# Now obsolete...
-# On my machine, to build nrn-x.x.x-macosx-10.9-universal2-py-38-39-310-311.pkg
-# I built my own versions of 3.8 in $HOME/soft/python3.8, and
-# export PATH=$HOME/soft/python3.8/bin:$PATH
-# All other python versions installed from python.org universal2 installers.
 
 # The macOS package static-links BSD libedit. ncurses is the termcap.
 # Build it with nrn/packaging/python/build_static_ncurses_osx.bash.
@@ -35,13 +30,11 @@ fi
 
 MPI_LIST="/opt/homebrew/opt/openmpi/include;/opt/homebrew/opt/mpich/include"
 
-# sysconfig.get_platform() looks like, e.g. "macosx-12.2-arm64" or
-# "macosx-11-universal2". I.e. encodes MACOSX_DEPLOYMENT_TARGET and archs.
-# Demand all pythons we are building against have same platform.
-# Update: nrn software now requires at least 10.15. All the python's on this
-# machine are 10.9, except python 3.13 is 10.13. The substantive aspect of
-# the following fragment (exit 1 if not all the same platform), has been
-# commented out.
+# sysconfig.get_platform() encodes MACOSX_DEPLOYMENT_TARGET and archs,
+# e.g. "macosx-10.9-universal2" or "macosx-10.15-universal2". The python.org
+# interpreters on this machine do not all report the same target (3.11 and
+# 3.12 say 10.9, 3.13 says 10.13, 3.14 and 3.15 say 10.15). NEURON requires
+# 10.15, forced below, so a mismatch is printed and does not abort.
 mac_platform=""
 for i in $args ; do
   last_py=$i
@@ -91,7 +84,7 @@ mkdir -p $NRN_BLD
 rm -r -f $NRN_BLD/*
 cd $NRN_BLD
 
-PYVS="py" # will be part of package file name, eg. py-38-39-310-311
+PYVS="py" # package file name suffix, e.g. py-312-313-314-315-311
 pythons="" # will be arg value of NRN_PYTHON_DYNAMIC
 for i in $args ; do
   PYVER=`$i -c 'from sys import version_info as v ; print (str(v.major) + str(v.minor)); quit()'`
@@ -114,6 +107,7 @@ cmake .. -G Ninja -DCMAKE_INSTALL_PREFIX=$NRN_INSTALL \
   -DNRN_ENABLE_MPI_DYNAMIC=ON \
   -DNRN_MPI_DYNAMIC="$MPI_LIST" \
   -DPYTHON_EXECUTABLE=`which python3` -DNRN_ENABLE_PYTHON_DYNAMIC=ON \
+  -DNRN_ENABLE_ABI3=OFF \
   -DNRN_PYTHON_DYNAMIC="$pythons" \
   -DIV_ENABLE_X11_DYNAMIC=ON \
   -DNRN_ENABLE_CORENEURON=OFF \
@@ -170,7 +164,7 @@ PACKAGE_FILE_NAME=$NRN_BLD/src/mac/build/NEURON.pkg
 # mentioned PACKAGE_FILE_NAME, request notarization from
 # Apple, and staple the package.
 if ! ninja macpkg ; then 
-  echo "ninja macpkg failed. (because of notification failure?)"
+  echo "ninja macpkg failed. (because of notarization failure?)"
   echo "Not creating $PACKAGE_FULL_NAME"
   echo "  from $PACKAGE_FILE_NAME"
   exit 1

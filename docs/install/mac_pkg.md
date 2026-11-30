@@ -2,7 +2,7 @@ Mac Binary Package (Apple M1 and Mac x86_64)
 ------------------
 
 Macos binary packages are built with the
-[bldnrnmacpkgcmake.sh](https://github.com/neuronsimulator/nrn/blob/master/bldnrnmacpkgcmake.sh)
+[bldnrnmacpkg.sh](https://github.com/neuronsimulator/nrn/blob/master/bldnrnmacpkg.sh)
 script which, near the end of its operation,
 involves code signing, package signing, and notarization.
 The build will be universal2 and work on arm64 and x86_64 architectures
@@ -42,6 +42,7 @@ command in the script that is used to configure the build is
 cmake .. -DCMAKE_INSTALL_PREFIX=$NRN_INSTALL \
   -DNRN_ENABLE_MPI_DYNAMIC=ON \
   -DPYTHON_EXECUTABLE=`which python3` -DNRN_ENABLE_PYTHON_DYNAMIC=ON \
+  -DNRN_ENABLE_ABI3=OFF \
   -DNRN_PYTHON_DYNAMIC="$pythons" \
   -DIV_ENABLE_X11_DYNAMIC=ON \
   -DNRN_ENABLE_CORENEURON=OFF \
@@ -61,7 +62,7 @@ In order to build CoreNEURON support, one must add following options:
 
 The default variables above will be
 ```
-pythons="python3.12;python3.13;python3.14"
+pythons="python3.12;python3.13;python3.14;python3.15;python3.11"
 archs_cmake='-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64'
 ```
 
@@ -179,8 +180,6 @@ can be found at [python.org](https://www.python.org/downloads/macos) at least fo
 
 - ```brew install coreutils cmake bison flex open-mpi```
 
-  - Python 3.8 is already installed as /usr/bin/python3 and is universal2.
-
   - The [normal source build](./install_instructions.md#Mac-OS-Depend)
     explains how to install brew and add it to the PATH.
     ```bash
@@ -189,20 +188,17 @@ can be found at [python.org](https://www.python.org/downloads/macos) at least fo
     eval $(/opt/homebrew/bin/brew shellenv)
     ```
 
-  - Default build uses universal pythons from python.org. I also redundantly
-    include their python3.8 as I find it more convenient to be able to
-    explicitly specify the full name as python3.8.
+  - Default build uses universal pythons from python.org, named
+    `python3.11` through `python3.15`.
 
-  - All pythons used for building need numpy installed, e.g.
-    ```
-    pip3.9 install --user --upgrade pip
-    pip3.9 install --user numpy
-    ```
+  - Every python in that list needs NumPy. Ceilings match the wheel
+    lockfile: `numpy<=2.2.3` on 3.11–3.13, `numpy>=2.3.2,<=2.3.3` on 3.14,
+    and `numpy>=2.5.2,<=2.5.4` on 3.15.
 
-  - At least one python3 in your PATH needs cython installed.
-    And, to avoid compile errors, the minimum version is 0.29.26
+  - The default python (3.12, the first entry) needs Cython >= 3.1 and
+    <= 3.3.0. geometry3d cythonizes once with that interpreter.
     ```
-    python3.12 -m pip install --user cython
+    python3.12 -m pip install 'cython>=3.1,<=3.3.0'
     ```
 
 #### Signing and Notarization
