@@ -1489,6 +1489,11 @@ static PyObject* hocobj_getattro(PyObject* subself, PyObject* name) {
     if (!refuse_to_look) {
         return hocobj_getattr(subself, name);
     }
+    // tp_getattro must set an exception when it returns NULL. Python 3.15
+    // PyObject_HasAttr treats a missing exception as a failed lookup and calls
+    // PyErr_FormatUnraisable, which crashes when none is set. AttributeError
+    // means the Python object has no such attribute, so HOC assignment proceeds.
+    PyErr_SetString(PyExc_AttributeError, "no attribute");
     return nullptr;
 }
 
