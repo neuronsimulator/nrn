@@ -313,7 +313,11 @@ Nightly wheels are published from `master` by
 on a schedule (and can be dispatched manually). One run checks out a single
 commit and uploads Linux x86_64 (`ubuntu-24.04`), Linux arm64
 (`ubuntu-24.04-arm`), macOS x86_64 (`macos-15-intel`), macOS arm64
-(`macos-15`), and the MSVC `win_amd64` wheel (`windows-2022`) together.
+(`macos-15`), and the MSVC `win_amd64` wheel (`windows-2022`) when that
+dev version has no files on PyPI yet. `skip-existing` leaves a file that is
+already there, so a later upload of the same version adds only the missing
+wheels. A manual Azure run can still upload when `NRN_NIGHTLY_UPLOAD` is
+not false.
 Azure has no nightly wheel schedule. Pull requests,
 pushes, and manual runs still build wheels there.
 
