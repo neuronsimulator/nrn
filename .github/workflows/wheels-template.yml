@@ -81,18 +81,35 @@ jobs:
           installer_name="macos11.pkg"
           installer_filename="python-${version}-${installer_name}"
           url="https://www.python.org/ftp/python/${version}/${installer_filename}"
-          curl $url -o $installer_filename
-          sudo installer -pkg $installer_filename -target /
+          # A dropped connection used to fail the job before the installer ran.
+          curl --retry 5 --retry-all-errors --retry-delay 5 -fL \
+            "$url" -o "$installer_filename"
+          sudo installer -pkg "$installer_filename" -target /
 
       - name: Install system dependencies
         if: runner.os == 'macOS'
         run: |
-          brew install --cask xquartz
+          # Homebrew bottle downloads fail on a dropped connection. Retry the
+          # install itself. unlink may already have happened on an earlier try.
+          brew_retry() {
+            local try
+            for try in 1 2 3; do
+              if "$@"; then
+                return 0
+              fi
+              echo "command failed (try ${try}): $*"
+              sleep 15
+            done
+            echo "command failed after 3 tries: $*"
+            return 1
+          }
+          brew_retry brew install --cask xquartz
           brew uninstall cmake || echo "CMake was not pre-installed"
-          brew install flex bison cmake mpich ninja
-          brew unlink mpich && brew install openmpi
+          brew_retry brew install flex bison cmake mpich ninja
+          brew unlink mpich || echo "mpich was not linked"
+          brew_retry brew install openmpi
           # Install newer version of Bash on MacOS
-          brew install bash
+          brew_retry brew install bash
           # For debugging
           bash --version
           cmake --version
@@ -100,7 +117,7 @@ jobs:
           # Handle libomp: ensure it's installed (no longer pre-installed on recent macos-15 runners)
           if ! brew list --versions libomp >/dev/null 2>&1; then
             echo "libomp not found --> installing"
-            brew install libomp
+            brew_retry brew install libomp
           else
             echo "libomp already installed"
           fi
@@ -200,8 +217,23 @@ jobs:
       - name: Install test dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt update
-          sudo apt install -y mpich openmpi-bin libopenmpi-dev libmpich-dev ninja-build
+          # The wheel artifact is already uploaded. A mirror blip here used to
+          # fail the cell and hold the nightly publish. Retry the fetch.
+          apt_ok=0
+          for try in 1 2 3; do
+            if sudo apt -o Acquire::Retries=5 update \
+              && sudo apt -o Acquire::Retries=5 install -y \
+                mpich openmpi-bin libopenmpi-dev libmpich-dev ninja-build; then
+              apt_ok=1
+              break
+            fi
+            echo "apt failed (try ${try})"
+            sleep 15
+          done
+          if [ "${apt_ok}" -ne 1 ]; then
+            echo "apt failed after 3 tries"
+            exit 1
+          fi
           # Ubuntu 24.04: pin working mpich from ci/deps (no Launchpad download).
           # See ci/deps/README.md and LP#2072338.
           bash ci/deps/install_mpich_noble.sh
