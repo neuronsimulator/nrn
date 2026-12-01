@@ -67,6 +67,8 @@ jobs:
       clone_depth: '0'
       commit: ${{ needs.fetch-latest-commit.outputs.commit }}
     strategy:
+      # One failed cell must not cancel the platforms that already built.
+      fail-fast: false
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
 
   merge:
