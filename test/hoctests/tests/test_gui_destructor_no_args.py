@@ -1,10 +1,15 @@
 """A redirected GUI destructor must be called without HOC arguments.
 
 `~Graph` and the other destructor redirects run when the object is freed, which
-can happen inside an unrelated HOC call (here, a procedure that has arguments)
-or outside any HOC call. `gui_helper_3_helper_` must not scan the current HOC
-frame for arguments then: it would pass the arguments of that unrelated
-procedure, or read a stale frame.
+can happen inside an unrelated HOC call or outside any HOC call.
+`gui_helper_3_helper_` must not scan the current HOC frame for arguments then:
+it would pass the arguments of whatever call is running.
+
+Here the Graph is first freed inside `nrnpython("_gui_destructor_drop()")`,
+called from a procedure. The frame `ifarg` reads is that `nrnpython` call's, so
+before the fix the destructor got its one string argument. It is then freed
+outside any HOC call, where the current frame is HOC's base frame, which holds
+no arguments: that part checks only that nothing breaks.
 """
 
 import ctypes
@@ -43,11 +48,11 @@ def test_gui_destructor_has_no_arguments():
     try:
         _install(_gui_callback)
         _holder.append(h.Graph())
-        # Freed while gui_dtor_outer's frame, with three arguments, is current.
+        # Freed inside the nrnpython() call, whose frame holds its one string.
         h.gui_dtor_outer(1.0, 2.0, 3.0)
         assert not _holder
         _holder.append(h.Graph())
-        _drop()  # and freed outside any HOC call
+        _drop()  # and freed outside any HOC call: no crash, no arguments
     finally:
         _install(None)
         del __main__._gui_destructor_drop
