@@ -131,7 +131,9 @@ def _vector_source(source):
     Reading by iteration instead never returns for a ctypes pointer, which
     indexes without end.
     """
-    if isinstance(source, (list, tuple)) or isinstance(source, collections.abc.Iterator):
+    if isinstance(source, (list, tuple)) or isinstance(
+        source, collections.abc.Iterator
+    ):
         return source
     if not api._PySequence_Check(source):
         raise _Error(

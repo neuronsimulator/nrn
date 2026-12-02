@@ -16,6 +16,7 @@ from .api import (
     HOC_LOCK,
     _N_MEMB_FUNC,
     in_hoc_call,
+    after_hoc_call,
     _refused_double,
     _to_double,
     TYPES,
@@ -1861,6 +1862,26 @@ def _new_owned_section(name, prefix, cell):
     return sec
 
 
+def _delete_python_section(sec_ptr):
+    """Delete a Python section whose last wrapper went, and drop its reference."""
+    if _nrn_section_is_active(sec_ptr):
+        # Pop via HOC `pop_section()`, not the C `nrn_section_pop`.
+        # The C API calls chk_access first, which errors with
+        # "Accessing a deleted section" because delete_section already
+        # invalidated the top of the stack. HOC's pop_section skips
+        # that check (cabcode.cpp:2165). Without it every __del__
+        # leaks one section-stack slot and the stack overflows at ~200
+        # (NSECSTACK, cabcode.cpp:73). See the stack-leak section of
+        # KNOWN_GAPS.md.
+        with HOC_LOCK:
+            _nrn_section_push(sec_ptr)
+            _PACKAGE._n.delete_section()
+            _PACKAGE._n.pop_section()
+    # The reference __init__ took. A section HOC already deleted has
+    # kept its struct for it, and goes now.
+    _nrn_section_unref(sec_ptr)
+
+
 def _release_owned_section(sec):
     with HOC_LOCK:
         _nrn_section_owned_release(sec)  # asks the name hook; entry still present
@@ -2727,23 +2748,12 @@ class Section:
                 # Frees it, or drops the reference a HOC delete_section kept.
                 _release_owned_section(sec_ptr)
                 return
-            if _nrn_section_is_active(sec_ptr):
-
-                # Pop via HOC `pop_section()`, not the C `nrn_section_pop`.
-                # The C API calls chk_access first, which errors with
-                # "Accessing a deleted section" because delete_section already
-                # invalidated the top of the stack. HOC's pop_section skips
-                # that check (cabcode.cpp:2165). Without it every __del__
-                # leaks one section-stack slot and the stack overflows at ~200
-                # (NSECSTACK, cabcode.cpp:73). See the stack-leak section of
-                # KNOWN_GAPS.md.
-                with HOC_LOCK:
-                    _nrn_section_push(sec_ptr)
-                    _PACKAGE._n.delete_section()
-                    _PACKAGE._n.pop_section()
-            # The reference __init__ took. A section HOC already deleted has
-            # kept its struct for it, and goes now.
-            _nrn_section_unref(sec_ptr)
+            if in_hoc_call():
+                # A gc pass inside a HOC call: deleting through HOC here
+                # would unbalance that call's stacks (api._AFTER_HOC).
+                after_hoc_call(_delete_python_section, sec_ptr)
+            else:
+                _delete_python_section(sec_ptr)
         else:
             # The reference _from_ptr took. As above, the last one frees the
             # struct of a section HOC already deleted.

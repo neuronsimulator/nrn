@@ -1649,6 +1649,27 @@ def in_hoc_call():
     return _hoc_call_depth and HOC_LOCK._is_owned()
 
 
+# HOC work of a finalizer that ran inside a HOC call, (func, arg) pairs. A gc
+# pass can run there, in a callback after it returned its value to HOC or
+# between pushes and their call, and HOC calls made then unbalance HOC's
+# stacks (the abort "oc_restore_code cannot summon stack entries"). They run
+# when the outermost call returns.
+_AFTER_HOC = []
+
+
+def after_hoc_call(func, arg):
+    _AFTER_HOC.append((func, arg))
+
+
+def _run_after_hoc():
+    while _AFTER_HOC:
+        func, arg = _AFTER_HOC.pop()
+        try:
+            func(arg)
+        except Exception:  # as a finalizer's error would be
+            pass
+
+
 def hoc_locked(func):
     """Run ``func`` holding HOC_LOCK."""
 
@@ -1660,6 +1681,8 @@ def hoc_locked(func):
                 return func(*args, **kwargs)
             finally:
                 _hoc_call_depth -= 1
+                if _AFTER_HOC and not _hoc_call_depth:
+                    _run_after_hoc()
 
     locked.__name__ = func.__name__
     locked.__qualname__ = func.__qualname__
