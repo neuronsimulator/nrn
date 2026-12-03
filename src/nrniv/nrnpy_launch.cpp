@@ -507,4 +507,10 @@ void nrnpython_launcher_reg() {
     p_nrnpy_pyrun = run_file;
 }
 
+#else  // without Python there is no interface to launch
+
+bool nrnpy_launch_interface() {
+    return false;
+}
+
 #endif  // USE_PYTHON
