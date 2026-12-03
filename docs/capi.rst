@@ -476,11 +476,13 @@ Sections
 
 .. c:function:: const size_t* nrn_section_change_counter(void)
 
-    The address of a count that goes up by one each time a Section is deleted and
-    each time an existing Section's ``nseg`` changes. Making or connecting a
-    Section, 3-D point edits and :c:func:`nrn_finitialize` leave it as it is. It
-    goes up once the change is complete. The address is the same for the life of
-    the process. The count is a plain ``size_t``, not atomic: read it on the
+    The address of a count that goes up each time a Section is deleted and each
+    time an existing Section's ``nseg`` changes. Making or connecting a Section,
+    3-D point edits and :c:func:`nrn_finitialize` leave it as it is. Code that
+    runs during the change (a Python object freed with the Section's nodes, for
+    example) already sees a new count, and an ``nseg`` change moves it again
+    once the new nodes are set up. The address is the same for the life of the
+    process. The count is a plain ``size_t``, not atomic: read it on the
     thread that changes the model.
 
     A caller that read the count, then found a Section active with

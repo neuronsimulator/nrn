@@ -50,15 +50,16 @@ int main(void) {
     ok &= check(*changes == count, "connect, pt3dadd and finitialize are not counted");
 
     nrn_hoc_call("a.nseg = 5\n");
-    ok &= check(*changes - count == 1, "an nseg change counts once");
+    // Twice: as the change starts, and once the new nodes are set up.
+    ok &= check(*changes - count == 2, "an nseg change counts twice");
     count = *changes;
     nrn_hoc_call("a.nseg = 5\n");
     ok &= check(*changes == count, "the same nseg is not counted");
     nrn_nseg_set(api_sec, 4);
-    ok &= check(*changes - count == 1, "nrn_nseg_set counts");
+    ok &= check(*changes - count == 2, "nrn_nseg_set counts");
     count = *changes;
     nrn_hoc_call("forall nseg = 3\n");
-    ok &= check(*changes - count == 3, "each section whose nseg changes counts");
+    ok &= check(*changes - count == 6, "each section whose nseg changes counts");
     count = *changes;
 
     Section* b = section_named("b");
