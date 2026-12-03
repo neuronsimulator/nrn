@@ -697,6 +697,12 @@ Segments
     :param x: Normalized position along Section (0.0 to 1.0).
     :returns: Value of the range variable at the specified position.
 
+    As with HOC's ``sec.diam(x)``, ``diam`` is first recomputed from the 3-d
+    points if they changed, so a read right after :func:`pt3dadd`,
+    :func:`pt3dchange` or an ``nseg`` change returns the diameter derived from
+    the points. A ``diam`` of 0 or less found then is set to 1e-6, as in HOC,
+    and read as 1e-6 without HOC's error, as in :c:func:`nrn_segment_diam_get`.
+
     **Usage Pattern:**
 
     Used to read spatially distributed properties such as:
@@ -811,11 +817,11 @@ Segments
     :param x: Normalized position, 0 to 1.
     :returns: The value, or NaN if it cannot be read.
 
-    A value that can be read is the same as HOC's ``sec.var(x)`` and
-    :c:func:`nrn_rangevar_get_nothrow` with index 0. As there, ``diam`` is
-    first recomputed from the 3-d points if they changed (which
-    :c:func:`nrn_rangevar_get` does not do). A ``diam`` of 0 or less found
-    then is set to 1e-6, as in HOC, and read as 1e-6 without HOC's error.
+    A value that can be read is the same as HOC's ``sec.var(x)``,
+    :c:func:`nrn_rangevar_get` and :c:func:`nrn_rangevar_get_nothrow` with
+    index 0. As there, ``diam`` is first recomputed from the 3-d points if they
+    changed. A ``diam`` of 0 or less found then is set to 1e-6, as in HOC, and
+    read as 1e-6 without HOC's error.
 
     NaN is returned for every case :c:func:`nrn_rangevar_get_nothrow` reports
     as an error: ``sym`` is null or not a range variable, ``sec`` is null or
