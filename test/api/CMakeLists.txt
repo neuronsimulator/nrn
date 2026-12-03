@@ -16,6 +16,7 @@ foreach(
   rangevar_get_or_nan.cpp
   raw_hoc_errors.cpp
   runtime_pythonobject_marshaling.cpp
+  section_new_delete.cpp
   section_tree.cpp
   sectionlist_iterator_deleted.cpp
   sectionlist_to_array.cpp
