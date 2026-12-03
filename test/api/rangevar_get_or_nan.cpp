@@ -1,8 +1,7 @@
 // NOTE: this assumes neuronapi.h is on your CPLUS_INCLUDE_PATH
 // nrn_rangevar_get_or_nan reads a range variable in one call and returns NaN,
 // instead of throwing, when the value cannot be read. A valid read matches HOC's
-// sec.var(x) and nrn_rangevar_get_nothrow at index 0. It does not always match
-// nrn_rangevar_get, which does not recompute diam after pt3dadd.
+// sec.var(x), nrn_rangevar_get and nrn_rangevar_get_nothrow at index 0.
 #include <array>
 #include <cmath>
 #include <cstring>
