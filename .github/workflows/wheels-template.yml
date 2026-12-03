@@ -14,7 +14,7 @@ on:
       test_python_versions:
         description: Comma-separated GIL Python versions to test the abi3 wheel with (3.11 is always tested only on 3.11)
         required: false
-        default: '3.12,3.13,3.14'
+        default: '3.12,3.13,3.14,3.15'
         type: string
       commit:
         description: The commit of NEURON for which to build the wheel
@@ -197,6 +197,12 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Setup Python 3.15 for testing
+        id: py315
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+
       - name: Install test dependencies
         if: runner.os == 'Linux'
         run: |
@@ -223,7 +229,7 @@ jobs:
           echo CMAKE_GENERATOR=Ninja >> $GITHUB_ENV
 
       # test_wheels.sh is Unix (venv/bin, gcc, mpirun). 3.11 wheel is tested
-      # only on 3.11. The 3.12 job is cp312-abi3 and is tested on 3.12-3.14.
+      # only on 3.11. The 3.12 job is cp312-abi3 and is tested on 3.12-3.15.
       - name: Test wheel
         if: runner.os != 'Windows'
         run: |
@@ -247,9 +253,9 @@ jobs:
       # cacum.mod -> nrnmech.dll), neurondemo.cmd demo(4)/run/quit (Test 10,
       # demo/release nrnmech.dll), modlunit.cmd tmp_mod/cacum.mod (Test 11,
       # nrnunits.lib), python MS-MPI, then nrniv.cmd hoc under mpiexec.
-      # setup-python leaves `python` as 3.14. Use the step paths so the 3.11
-      # job does not test the 3.11 wheel on 3.14, and the abi3 job tests
-      # 3.12-3.14.
+      # The last setup-python leaves `python` as 3.15. Use the step paths so
+      # the 3.11 job does not test the 3.11 wheel on 3.15, and the abi3 job
+      # tests 3.12-3.15.
       - name: Test Windows wheel
         if: runner.os == 'Windows'
         shell: pwsh
@@ -258,6 +264,7 @@ jobs:
           PY_312: ${{ steps.py312.outputs.python-path }}
           PY_313: ${{ steps.py313.outputs.python-path }}
           PY_314: ${{ steps.py314.outputs.python-path }}
+          PY_315: ${{ steps.py315.outputs.python-path }}
         run: |
           $whl = Get-ChildItem wheelhouse/*cp3*.whl | Select-Object -First 1
           if (-not $whl) { throw "no wheel in wheelhouse" }
@@ -288,6 +295,7 @@ jobs:
             '3.12' = $env:PY_312
             '3.13' = $env:PY_313
             '3.14' = $env:PY_314
+            '3.15' = $env:PY_315
           }
           foreach ($ver in $versions) {
             Set-Location $repo
