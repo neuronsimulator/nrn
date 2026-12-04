@@ -80,6 +80,7 @@ from .api import (
     symbol_array_dims,
 )
 from . import api as _api
+from . import _check
 from .nrnref import (
     NrnArrayPropertyRef,
     NrnHocTemplateStrRef,
@@ -1617,6 +1618,16 @@ def _refresh_vec_view(vec):
         if counts[0] == seen:
             _SET_AUX(vec, entry)
             return entry
+
+
+if _check.ENABLED and _VEC_CHANGES is not None:
+    _refresh_vec_view = _check.vector_refresh(
+        _refresh_vec_view,
+        lambda vec: vec._Object__nrn_aux,
+        _SET_AUX,
+        _nrn_vector_data,
+        _nrn_vector_capacity,
+    )
 
 
 # Members of a HOC template object (begintemplate), public or not: NEURON's

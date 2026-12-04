@@ -15,6 +15,8 @@ import traceback
 import warnings
 from pathlib import Path
 
+from . import _check
+
 # The package, for what it defines after its submodules load (n, the model
 # epoch, the callback stash): read as _PACKAGE.<name> at call time, which costs
 # a fraction of a function-level import. Never copy a name another module rebinds.
@@ -35,11 +37,12 @@ _LIBNRNIV_NAMES = ("libnrniv.so", "libnrniv.dylib", "nrniv.dll", "libnrniv.dll")
 
 
 def _vendored_lib_dirs():
-    # Wheel: neuron/.data/lib. Build tree and CMake install:
+    # Wheel: neuron/.data/lib, on Windows .data/bin. Build tree and CMake install:
     # <prefix>/lib/python/neuron/_interface -> <prefix>/lib. Windows: <prefix>/bin.
     parents = list(_HERE.parents)  # a shallow --target install has only three
     return [
         parents[0] / ".data" / "lib",
+        parents[0] / ".data" / "bin",
         parents[2],
         *(prefix / "bin" for prefix in parents[3:4]),
     ]
@@ -218,24 +221,31 @@ _repo_root = Path(__file__).resolve().parents[1]
 _local_lib_dir = _repo_root / "lib"
 _bundled_lib_dir = Path(__file__).resolve().parent / "_native"
 
-# Load libmodlreg with RTLD_GLOBAL so its symbols are available to other libraries.
+# libnrniv leaves modl_reg to the program. RTLD_GLOBAL: libnrniv finds it. On
+# Windows it does not call it, and the wheel ships no stub.
 _rtld_global = getattr(ctypes, "RTLD_GLOBAL", None)
-libmodlreg = _load_cdll_or_raise(
-    label="modlreg",
-    envvar=_LIBMODLREG_ENV,
-    candidates=[
-        d / f"libnrn_modlreg_stub{suffix}"
-        for d in _vendored_lib_dirs()
-        for suffix in (".so", ".dylib", ".dll")
-    ]
-    if _VENDORED
-    else [
-        *sorted(_bundled_lib_dir.glob("libmodlreg*.so")),
-        *sorted(_bundled_lib_dir.glob("libmodlreg*.dylib")),
-        _local_lib_dir / "libmodlreg.so",
-        _local_lib_dir / "libmodlreg.dylib",
-    ],
-    mode=_rtld_global,
+libmodlreg = (
+    None
+    if sys.platform == "win32"
+    else _load_cdll_or_raise(
+        label="modlreg",
+        envvar=_LIBMODLREG_ENV,
+        candidates=(
+            [
+                d / f"libnrn_modlreg_stub{suffix}"
+                for d in _vendored_lib_dirs()
+                for suffix in (".so", ".dylib")
+            ]
+            if _VENDORED
+            else [
+                *sorted(_bundled_lib_dir.glob("libmodlreg*.so")),
+                *sorted(_bundled_lib_dir.glob("libmodlreg*.dylib")),
+                _local_lib_dir / "libmodlreg.so",
+                _local_lib_dir / "libmodlreg.dylib",
+            ]
+        ),
+        mode=_rtld_global,
+    )
 )
 
 # libnrniv must load as PyDLL so the GIL stays held around every call. HOC
@@ -668,8 +678,11 @@ _METHODS_GUIGETSTR_OFFSET = 40
 _METHODS_GUIGETVAL_OFFSET = 48
 _METHODS_GUISETVAL_OFFSET = 80
 _METHODS_HOCCOMMAND_EXEC_STRRET_OFFSET = 96
+# Fields 14 and 22: MUSIC's index2target converts through them.
+_METHODS_HO2PO_OFFSET = 112
 # Field 17. hoc_final_exit finalizes Python through it when it is set.
 _METHODS_INTERPRETER_START_OFFSET = 136
+_METHODS_PO2HO_OFFSET = 176
 
 # opaque_obj2pyobj (field 20): BBSaveState maps a Python cell's PythonObject
 # to the PyObject* it wraps, to group a cell's sections (gap-69).
@@ -2859,6 +2872,13 @@ _nrn_rangevar_set_all = _bind_opt(
 if os.environ.get("MYNEURON_NO_DIRECT_POINTERS"):
     _data_changes = _data_changes_mv = _nrn_rangevar_ptr_or_null = None
     _nrn_vector_change_counter = None
+
+# MYNEURON_CHECK_POINTERS=1 checks every read and write through a kept address
+# against NEURON's checked call (_check.py). The Vector side is in object.py.
+if _check.ENABLED and _nrn_rangevar_ptr_or_null is not None:
+    _nrn_rangevar_ptr_or_null, _C_DOUBLE_FROM_ADDR = _check.rangevar_hooks(
+        _nrn_rangevar_ptr_or_null, _nrn_rangevar_get_or_nan
+    )
 
 # The write's constant arguments, as objects of the argument types, which
 # ctypes passes fastest (about 150 ns less a call). No error buffer: on a

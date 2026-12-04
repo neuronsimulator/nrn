@@ -298,3 +298,41 @@ def register():
     # Windows: core releases the GIL while the GUI thread does the work (ivocwin.cpp).
     for offset, name in ((216, "PyEval_RestoreThread"), (224, "PyEval_SaveThread")):
         api._install_methods_slot(offset, getattr(ctypes.pythonapi, name))
+
+    # MUSIC's EventInputPort.index2target (neuronmusic/nrnmusic.cpp) asserts these
+    # two and calls them from Python, outside HOC: no failed-callback check
+    # follows, so a failure prints its traceback and gives NULL or False. Not
+    # None: ctypes returns None from a py_object callback without a reference,
+    # and on 3.11 the caller's release would take one from None.
+    from .object import Object
+    from .utils import _wrap_owned_object
+
+    def po2ho(value):  # a new reference, as nrnpy_po2ho returns
+        try:
+            if value is None:
+                return None
+            if isinstance(value, Object):
+                api._nrn_object_ref(value._obj)
+                return getattr(value._obj, "value", value._obj)
+            return api._py_pyobj_to_hoc_cfunctype(value)
+        except BaseException as exc:
+            traceback.print_exception(exc)
+            return None
+
+    def ho2po(obj):  # a new reference: Cython owns index2target's result
+        try:
+            if not obj:
+                return False
+            api._nrn_object_ref(obj)  # hoc_new_object's NetCon is at refcount 0
+            return _wrap_owned_object(obj)
+        except BaseException as exc:
+            traceback.print_exception(exc)
+            return False
+
+    for offset, restype, argtype, function in (
+        (api._METHODS_HO2PO_OFFSET, ctypes.py_object, void_p, ho2po),
+        (api._METHODS_PO2HO_OFFSET, void_p, ctypes.py_object, po2ho),
+    ):
+        callback = ctypes.CFUNCTYPE(restype, argtype)(function)
+        api._CFUNCTYPE_KEEPALIVE.append(callback)
+        api._install_methods_slot(offset, callback)
