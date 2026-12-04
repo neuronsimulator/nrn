@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #if HAVE_IV
 #include "secbrows.h"
@@ -438,16 +439,16 @@ static void point_menu(Object* ob, int make_label) {
     char buf[200];
     bool deflt;
 
+    // As long as the names are: a section path has no length limit.
+    std::string label{hoc_object_name(ob)};
     if (pp->sec) {
-        Sprintf(buf, "%s at %s", hoc_object_name(ob), sec_and_position(pp->sec, pp->node));
-    } else {
-        Sprintf(buf, "%s", hoc_object_name(ob));
+        label = label + " at " + sec_and_position(pp->sec, pp->node);
     }
-    hoc_ivpanel(buf);
+    hoc_ivpanel(label.c_str());
 
 
     if (make_label == 1) {
-        hoc_ivlabel(buf);
+        hoc_ivlabel(label.c_str());
     } else if (make_label == 0) {
         hoc_ivlabel(hoc_object_name(ob));
     } else if (make_label == -1) {  // i.e. do neither
