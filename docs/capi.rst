@@ -492,16 +492,24 @@ Sections
     which matters to a caller for whom each call is costly, such as Python's
     ``ctypes``.
 
+    A caller that keeps a ``Section*`` to check again later must hold a
+    reference to it (:c:func:`nrn_section_ref`) for as long as it keeps the
+    pointer. Once the count moves, the Section may be deleted, and without a
+    reference its memory can be freed or reused by a new Section.
+
     **C Usage:**
 
     .. code-block:: c
 
         const size_t* changes = nrn_section_change_counter();
+        nrn_section_ref(sec);  // held while sec is kept and checked again
         size_t seen = *changes;
         if (nrn_section_is_active(sec)) {
             int nseg = nrn_nseg_get(sec);
             // ... while *changes == seen, sec is active and has nseg segments
         }
+        // ... when sec is no longer kept:
+        nrn_section_unref(sec);
 
 .. c:function:: void nrn_section_ref(Section* sec)
 
