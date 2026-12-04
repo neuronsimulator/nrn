@@ -1370,6 +1370,7 @@ int IvocVect::buffer_size() {
 
 void IvocVect::buffer_size(int n) {
     vec_.reserve(n);
+    changed();
 }
 
 static Object** v_resize(void* v) {
@@ -1407,6 +1408,7 @@ static Object** v_append(void* v) {
             same_err("append", x, y);
             x->buffer_size(x->size() + y->size());
             x->vec().insert(x->end(), y->begin(), y->end());
+            x->changed();
         }
         i++;
     }
@@ -1436,6 +1438,7 @@ static Object** v_insert(void* v) {
             n = x->size();
             x->buffer_size(n + y->size());
             x->vec().insert(x->end(), y->begin(), y->end());
+            x->changed();
         }
         i++;
     }
@@ -3434,6 +3437,7 @@ static Object** v_resample(void* v) {
     for (int i = 0; i < n; i++)
         temp->elem(i) = v1->elem(int(i / f));
     ans->vec().swap(temp->vec());
+    ans->changed();
 
     delete temp;
 
@@ -3471,6 +3475,7 @@ static Object** v_psth(void* v) {
     }
 
     ans->vec().swap(temp->vec());
+    ans->changed();
 
     delete temp;
 

@@ -50,6 +50,7 @@ class IvocVect {
             notify_freed_val_array(vec_.data(), vec_.size());
         }
         vec_.resize(n);
+        changed();
     }
 
     inline void resize(size_t n, double fill_value) {
@@ -57,6 +58,7 @@ class IvocVect {
             notify_freed_val_array(vec_.data(), vec_.size());
         }
         vec_.resize(n, fill_value);
+        changed();
     }
 
     inline double& operator[](size_t index) {
@@ -81,6 +83,14 @@ class IvocVect {
 
     inline void push_back(double v) {
         vec_.push_back(v);
+        changed();
+    }
+
+    // Call after anything that can change the size or move the data, so a
+    // caller that keeps data() and size() knows to read them again
+    // (nrn_vector_change_counter).
+    inline void changed() {
+        ++changes_;
     }
 
 #if NRN_ENABLE_THREADS
@@ -103,6 +113,7 @@ class IvocVect {
     Object* obj_;  // so far only needed by record and play; not reffed
     char* label_;
     std::vector<double> vec_;  // std::vector holding data
+    std::size_t changes_{};    // see changed()
     MUTDEC
 };
 

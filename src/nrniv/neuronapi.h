@@ -220,6 +220,7 @@ NRN_DLLSYM Symbol* nrn_symbol_table_iterator_next(SymbolTableIterator* st);
 NRN_DLLSYM int nrn_symbol_table_iterator_done(SymbolTableIterator* st);
 NRN_DLLSYM int nrn_vector_capacity(const Object* vec);
 NRN_DLLSYM double* nrn_vector_data(Object* vec);
+NRN_DLLSYM const size_t* nrn_vector_change_counter(Object* vec);
 NRN_DLLSYM double nrn_property_get(const Object* obj, const char* name);
 NRN_DLLSYM double nrn_property_array_get(const Object* obj, const char* name, int i);
 NRN_DLLSYM void nrn_property_set(Object* obj, const char* name, double value);
