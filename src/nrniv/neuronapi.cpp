@@ -2,6 +2,7 @@
 
 #include "../../nrnconf.h"
 #include "hocdec.h"
+#include "ivocvect.h"
 #include "oc_ansi.h"
 #include "cabcode.h"
 #include "nrniv_mf.h"
@@ -1210,6 +1211,11 @@ int nrn_vector_capacity(const Object* vec) {
 double* nrn_vector_data(Object* vec) {
     // TODO: throw exception if vec is not a Vector
     return vector_vec((IvocVect*) vec->u.this_pointer);
+}
+
+const size_t* nrn_vector_change_counter(Object* vec) {
+    // TODO: throw exception if vec is not a Vector
+    return &static_cast<IvocVect*>(vec->u.this_pointer)->changes();
 }
 
 namespace {
