@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <clocale>
 #include <cstring>
 #include <filesystem>
 #include <fmt/format.h>
@@ -273,6 +274,26 @@ std::string directory_of_neuron_package() {
     return isDirExist(path + "/neuron") ? path : std::string{};
 }
 
+// The UTF-8 Mode the python program would choose (PEP 540). Py_Initialize does not choose it
+// before 3.15: it uses the compat configuration, which leaves the mode off in the C locale.
+// Like python, look at LC_CTYPE once it is set from the environment: a locale the environment
+// names that is not installed leaves it "C" too.
+bool utf8_mode() {
+    if (auto const* const option = std::getenv("PYTHONUTF8"); option && *option) {
+        return std::string_view{option} == "1";
+    }
+#if defined(WIN32)
+    return false;
+#else
+    std::string const saved{setlocale(LC_CTYPE, nullptr)};
+    setlocale(LC_CTYPE, "");
+    std::string_view const ctype{setlocale(LC_CTYPE, nullptr)};
+    bool const legacy = ctype == "C" || ctype == "POSIX";
+    setlocale(LC_CTYPE, saved.c_str());
+    return legacy;
+#endif
+}
+
 void initialize() {
     if (nrnpy_nositeflag) {
         if (auto* const flag = static_cast<int*>(symbol("Py_NoSiteFlag"))) {
@@ -282,6 +303,10 @@ void initialize() {
                     "Warning: -Py_NoSiteFlag is ignored. Py_Initialize() imports site, "
                     "so sitecustomize and usercustomize still run.\n");
         }
+    }
+    // PyConfig is not in the stable ABI. Py_Initialize reads this global if the Python has it.
+    if (auto* const flag = static_cast<int*>(symbol("Py_UTF8Mode")); flag && utf8_mode()) {
+        *flag = 1;
     }
     std::string pyexe = nrnpy_pyexe;
 #ifndef NRNPYTHON_DYNAMICLOAD
