@@ -849,6 +849,39 @@ Segments
             }
         }
 
+.. c:function:: const size_t* nrn_data_change_counter(void)
+
+    The address of a count that goes up each time the storage of range
+    variables can move or be freed: a mechanism instance or a node made or
+    removed (``insert``, ``uninsert``, point processes, ``nseg`` changes,
+    deleting a Section), the storage sorted into a new order (as
+    :c:func:`nrn_finitialize` does after such a change), and an optional field
+    switched on or off (``cvode.use_fast_imem``). Writing values,
+    :c:func:`nrn_finitialize` and ``fadvance`` on an unchanged model leave it as
+    it is. The address is the same for the life of the process. The count is a
+    plain ``size_t``, not atomic: read it on the thread that changes the model.
+
+    It covers the values of ``v`` and of mechanisms' range variables. It does
+    not cover ``diam``, whose writes have side effects, extracellular variables,
+    ``i_membrane_``, or mechanisms whose values live in an object.
+
+    A caller that took a pointer to one of those values (for example with
+    :c:func:`nrn_rangevar_push` and :c:func:`nrn_double_ptr_pop`) can read and
+    write through it while the count reads what it read before taking the
+    pointer, and takes it again when the count has moved. Reading the count
+    through the pointer takes no function call, which matters to a caller for
+    whom each call is costly, such as Python's ``ctypes``.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_data_change_counter();
+        size_t seen = *changes;
+        nrn_rangevar_push(nrn_symbol("v"), soma, 0.5);
+        double* v = nrn_double_ptr_pop();
+        // ... while *changes == seen, *v is soma(0.5).v
+
 .. c:function:: size_t nrn_kschan_symbol_changes(void)
 
     How many times a ``KSChan`` has renamed one of its symbols in place
