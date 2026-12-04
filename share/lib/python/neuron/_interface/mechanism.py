@@ -16,6 +16,9 @@ from .api import (
     _nrn_rangevar_get_or_nan as _RANGEVAR_GET_OR_NAN,
     _nrn_rangevar_set,
     _nrn_rangevar_set_nothrow as _RANGEVAR_SET_NOTHROW,
+    _data_changes_mv as _DATA_CHANGES,
+    _C_DOUBLE_FROM_ADDR,
+    _nrn_rangevar_ptr_or_null as _RANGEVAR_PTR_OR_NULL,
     _RV_INDEX,
     _RV_ERR,
     _RV_ERR_SIZE,
@@ -46,6 +49,18 @@ from .utils import (
 _SKIP_MECHS = frozenset({"morphology", "capacitance"})
 _set_slot = object.__setattr__
 _NO_ENTRIES = {}
+
+
+def _mech_cache_rv(mech, name, seen, ptr):
+    box = _C_DOUBLE_FROM_ADDR(ptr)
+    if _DATA_CHANGES[0] == seen:
+        rv = mech._Mechanism__nrn_rv
+        if rv is None:
+            _SET_MECH_RV(mech, {name: (seen, box)})
+        else:
+            rv[name] = (seen, box)
+        return True
+    return False
 
 
 # Per-mechanism attribute cache, shared across all instances of the same
@@ -320,6 +335,25 @@ class MechFunc(FuncWrapper):
         return self._name
 
 
+_SET_ERR = ctypes.create_string_buffer(256)
+
+
+def _checked_rangevar_set(mech, sym, value):
+    """The write after mech._check_valid_for_assignment(). A gc pass between the
+    check and the write can uninsert the mechanism or delete the section
+    (gap-96); nrn_rangevar_set would then throw through ctypes and abort. With
+    the nothrow setter the check runs again and raises NEURON's error."""
+    sec_ptr = mech._seg._sec._sec
+    if _RANGEVAR_SET_NOTHROW is None:
+        _nrn_rangevar_set(sym, sec_ptr, mech._x, value)
+        return
+    if _RANGEVAR_SET_NOTHROW(
+        sym, sec_ptr, mech._x, _RV_INDEX, value, _SET_ERR, len(_SET_ERR)
+    ):
+        mech._check_valid_for_assignment()
+        raise RuntimeError(_SET_ERR.value.decode("utf-8", "replace"))
+
+
 class Mechanism:
     """A density mechanism (e.g. ``hh``, ``pas``) at a specific segment.
 
@@ -329,7 +363,17 @@ class Mechanism:
     insertion lives on the parent Section (``sec.insert('hh')``).
     """
 
-    __slots__ = ("_seg", "_x", "_name", "_is_ion", "_epoch", "_nseg", "_x_nseg")
+    # __nrn_rv is write-guarded: {attr_name: (seen, c_double)} or None.
+    __slots__ = (
+        "_seg",
+        "_x",
+        "_name",
+        "_is_ion",
+        "_epoch",
+        "_nseg",
+        "_x_nseg",
+        "__nrn_rv",
+    )
 
     # As NEURON's nrn.Mechanism: no pickle, copy or deepcopy (the default
     # copied the slots; copy.copy(seg.hh) did not return).
@@ -356,6 +400,7 @@ class Mechanism:
         # The generation _x was found for. An nseg change keeps some nodes
         # (sections.follow_node) and the wrapper follows its own.
         _set_slot(self, "_x_nseg", generation)
+        _SET_MECH_RV(self, None)
 
     def _check_valid(self):
         """Raise ReferenceError if this mechanism's storage is gone, as NEURON.
@@ -490,6 +535,12 @@ class Mechanism:
 
     def __getattr__(self, name):
         """Resolve unsuffixed attribute name to a range variable read or an NMODL function wrapper."""
+        if _DATA_CHANGES is not None:
+            rv = self.__nrn_rv
+            if rv is not None:
+                hit = rv.get(name)
+                if hit is not None and hit[0] == _DATA_CHANGES[0]:
+                    return hit[1].value
         # The _MECH_ATTR_CACHE entry of a scalar range variable while the
         # wrapper is known valid (the epoch has not moved since it was checked)
         # and no tree setup is pending at its node. Then only the section's
@@ -503,6 +554,20 @@ class Mechanism:
             entry = _MECH_ATTR_CACHE.get(self._name, _NO_ENTRIES).get(name)
         if entry is not None and entry[2] == TYPES.RANGEVAR:
             sec_ptr = self._seg._sec._sec
+            if _DATA_CHANGES is not None and 0.0 < self._x < 1.0:
+                while True:
+                    seen = _DATA_CHANGES[0]
+                    ptr = _RANGEVAR_PTR_OR_NULL(entry[1], sec_ptr, self._x)
+                    if not ptr:
+                        break
+                    if _mech_cache_rv(self, name, seen, ptr):
+                        # Re-verify after helper return (a gc pass can run on return)
+                        # with no Python call between the check and the read.
+                        rv = self.__nrn_rv
+                        if rv is not None:
+                            hit = rv.get(name)
+                            if hit is not None and hit[0] == _DATA_CHANGES[0]:
+                                return hit[1].value
             if _RANGEVAR_GET_OR_NAN is None:
                 # The epoch after the check too (gap-96: sections._SCALAR_RANGEVARS).
                 if (
@@ -708,9 +773,32 @@ class Mechanism:
         self._check_valid_for_assignment()
         return value
 
+    def __delattr__(self, name):
+        if name == "_Mechanism__nrn_rv":
+            raise AttributeError(
+                f"'{type(self).__name__}' object attribute '{name}' is read-only"
+            )
+        super().__delattr__(name)
+
     def __setattr__(self, name, value):
         """Write unsuffixed range variable on the mechanism at the current segment; populates cache."""
+        if _DATA_CHANGES is not None and (
+            value.__class__ is float or value.__class__ is int
+        ):
+            rv = self.__nrn_rv
+            if rv is not None:
+                hit = rv.get(name)
+                if hit is not None and hit[0] == _DATA_CHANGES[0]:
+                    try:
+                        hit[1].value = value
+                        return
+                    except OverflowError as exc:
+                        raise ValueError(f"bad value: {exc}") from None
         if name.startswith("_"):
+            if name == "_Mechanism__nrn_rv":
+                raise AttributeError(
+                    f"'{type(self).__name__}' object attribute '{name}' is read-only"
+                )
             if not name.startswith("_ref_"):
                 super().__setattr__(name, value)
                 return
@@ -733,6 +821,22 @@ class Mechanism:
             and (value.__class__ is float or value.__class__ is int)
         ):
             sec_ptr = self._seg._sec._sec
+            if _DATA_CHANGES is not None and 0.0 < self._x < 1.0:
+                while True:
+                    seen = _DATA_CHANGES[0]
+                    ptr = _RANGEVAR_PTR_OR_NULL(entry[1], sec_ptr, self._x)
+                    if not ptr:
+                        break
+                    if _mech_cache_rv(self, name, seen, ptr):
+                        rv = self.__nrn_rv
+                        if rv is not None:
+                            hit = rv.get(name)
+                            if hit is not None and hit[0] == _DATA_CHANGES[0]:
+                                try:
+                                    hit[1].value = value
+                                    return
+                                except OverflowError as exc:
+                                    raise ValueError(f"bad value: {exc}") from None
             try:
                 if _RANGEVAR_SET_NOTHROW is None:
                     if (
@@ -762,7 +866,7 @@ class Mechanism:
                 if value.__class__ is not float and value.__class__ is not int:
                     value = self._converted_for_assignment(value)
                 try:
-                    _nrn_rangevar_set(sym, self._seg._sec._sec, self._x, value)
+                    _checked_rangevar_set(self, sym, value)
                 except ctypes.ArgumentError as exc:
                     raise _refused_double(exc, ValueError) from None
                 return
@@ -793,7 +897,7 @@ class Mechanism:
                 return
             cache[name] = (full_name, sym, TYPES.RANGEVAR)
             try:
-                _nrn_rangevar_set(sym, self._seg._sec._sec, self._x, value)
+                _checked_rangevar_set(self, sym, value)
             except ctypes.ArgumentError as exc:
                 raise _refused_double(exc, ValueError) from None
             return
@@ -857,6 +961,9 @@ class Mechanism:
     def __repr__(self):
         # NEURON prints the mechanism name, or why the wrapper is dead.
         return self._invalid_repr() or self._name
+
+
+_SET_MECH_RV = Mechanism._Mechanism__nrn_rv.__set__
 
 
 # Set by the neuron package: builds what h.<mechanism> returns (its

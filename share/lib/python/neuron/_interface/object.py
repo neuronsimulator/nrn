@@ -24,10 +24,12 @@ from .api import (
     libnrniv,
     hoc_locked,
     _C_INTS,
+    _C_INT_0,
     _ERR_BUF,
     _ERR_BUFS,
     _ERR_BUF_SIZE,
     _ERR_BUF_SIZE_C,
+    _OBJ_RES_BUFS,
     _HOC_DEPTH,
     _AFTER_HOC,
     _run_after_hoc,
@@ -37,9 +39,11 @@ from .api import (
     _hoc_unref_defer,
     _ivoc_alias_lookup,
     _nrn_double_pop,
+    _nrn_double_push,
     _nrn_hoc_call,
     _nrn_method_call,
     _nrn_method_symbol,
+    _nrn_object_new_nothrow,
     _nrn_object_ref,
     _nrn_pp_setpointer_pop,
     _nrn_prop_exists,
@@ -61,6 +65,9 @@ from .api import (
     _nrn_symbol_name,
     _nrn_vector_capacity,
     _nrn_vector_data,
+    _nrn_vector_change_counter as _VEC_CHANGES,
+    _vector_changes_view,
+    _MEMVIEW_FROM_MEMORY,
     _object_is_builtin_class,
     _property_array_get_checked,
     _property_array_set_checked,
@@ -101,6 +108,7 @@ from .utils import (
     _try_wrap_point_nmodlrandom,
     class_symbol,
     is_located_point_process_class,
+    _BUILTINS_NON_PP,
     _IS_POINT_PROCESS,
     is_point_process_class,
     list_functions,
@@ -868,7 +876,7 @@ class Object(metaclass=_HocClassMeta):
         "_class_name",
         "_methods",
         "_section_cache",
-        "_plotshape_var",
+        "__nrn_aux",  # PlotShape var or Vector (count view, count, data view, size); write-guarded
         "_nrn_guard",  # unset unless a token releases this wrapper (_release)
         "__weakref__",
     )
@@ -942,10 +950,9 @@ class Object(metaclass=_HocClassMeta):
         ``__del__`` calls nrn_object_unref.
         """
 
-        # Slots are set through object.__setattr__: Object.__setattr__ would
-        # run its HOC-property checks for every one of them.
-        put = object.__setattr__
-        put(self, "_obj", obj)
+        # Set slots through bound descriptors so Object.__setattr__ (HOC
+        # property checks) is bypassed without object.__setattr__ name lookup.
+        _SET_OBJ(self, obj)
         # The class's own name where it is fixed: the wrapper's class was
         # picked by the object's name (_wrap_owned_object) or made the object
         # (__init__). A point process (a KSChan's can be renamed) or a class not
@@ -953,11 +960,18 @@ class Object(metaclass=_HocClassMeta):
         name = type(self)._hoc_class_name
         if name is None or _IS_POINT_PROCESS.get(name) is not False:
             name = _api._nrn_class_name(obj).decode("utf-8")
-        put(self, "_class_name", name)
-        put(self, "_methods", list_methods(self))
+        _SET_CLS_NAME(self, name)
+        methods = (
+            _BUILTIN_METHODS.get(name) if list_methods is _REAL_LIST_METHODS else None
+        )
+        if methods is None:
+            methods = list_methods(self)
+            if list_methods is _REAL_LIST_METHODS and name in _BUILTINS_NON_PP:
+                _BUILTIN_METHODS[name] = methods
+        _SET_METHODS(self, methods)
         # Pre-set lazy slots so reads do not fall into __getattr__.
-        put(self, "_section_cache", None)
-        put(self, "_plotshape_var", None)
+        _SET_SEC_CACHE(self, None)
+        _SET_AUX(self, _STALE_AUX)
 
     def __del__(self, _finalizing=sys.is_finalizing):
         # Reference ownership: see _init_from_ptr.
@@ -1088,6 +1102,19 @@ class Object(metaclass=_HocClassMeta):
         if type(self).__reduce__ is not object.__reduce__:
             return self.__reduce__()
         raise TypeError("HocObject: Only Vector instance can be pickled")
+
+    @property
+    def _plotshape_var(self):
+        if self._class_name != "PlotShape":
+            return None
+        val = self.__nrn_aux
+        return None if val is _STALE_AUX else val
+
+    @_plotshape_var.setter
+    def _plotshape_var(self, val):
+        if self._class_name != "PlotShape":
+            raise AttributeError("'_plotshape_var' is only valid on PlotShape")
+        _SET_AUX(self, _STALE_AUX if val is None else val)
 
     def _plotshape_variable(self, *args):
         """PlotShape.variable: a string goes to HOC, a Python object stays here."""
@@ -1325,6 +1352,10 @@ class Object(metaclass=_HocClassMeta):
                 )
         # Underscore names are internal bookkeeping, never HOC properties.
         if name.startswith("_"):
+            if name == "_Object__nrn_aux":
+                raise AttributeError(
+                    f"'{type(self).__name__}' object attribute '{name}' is read-only"
+                )
             super().__setattr__(name, val)
             return
         # A subclass with a per-instance __dict__ may carry ad-hoc Python
@@ -1405,6 +1436,13 @@ class Object(metaclass=_HocClassMeta):
         if actual_name in (getattr(self, "_methods", None) or ()):
             raise TypeError("not assignable")  # NEURON's text for a method
         raise _unknown_name_error(self, name)
+
+    def __delattr__(self, name):
+        if name == "_Object__nrn_aux":
+            raise AttributeError(
+                f"'{type(self).__name__}' object attribute '{name}' is read-only"
+            )
+        super().__delattr__(name)
 
     def __getattr__(self, name):
         # _methods is unset if a subclass __init__ skipped super().__init__().
@@ -1540,6 +1578,45 @@ class Object(metaclass=_HocClassMeta):
 
 _OBJECT_DEL = Object.__del__
 _release.hide(Object)
+_SET_OBJ = Object._obj.__set__
+_SET_CLS_NAME = Object._class_name.__set__
+_SET_METHODS = Object._methods.__set__
+_SET_SEC_CACHE = Object._section_cache.__set__
+_SET_AUX = Object._Object__nrn_aux.__set__
+# Immutable built-in HOC classes' method tables never change at runtime.
+_REAL_LIST_METHODS = list_methods
+_BUILTIN_METHODS = {}
+_EMPTY_DOUBLE_VIEW = memoryview(array.array("d"))
+# A Vector's cache entry: (view of its change count, the count when taken,
+# writable view of its data, size). The sentinels' count view reads 0 and their
+# recorded counts are negative, so they never match and take the refresh path.
+_ZERO_COUNT = memoryview(bytes(ctypes.sizeof(ctypes.c_size_t))).cast("N")
+_STALE_AUX = (_ZERO_COUNT, -1, _EMPTY_DOUBLE_VIEW, 0)
+_VEC_SEEN_ONCE = (_ZERO_COUNT, -2, _EMPTY_DOUBLE_VIEW, 0)
+
+
+def _refresh_vec_view(vec):
+    """Capture (count view, count, writable double view, size) in vec's slot.
+
+    The Vector's change count is read before the size and the data, and checked
+    after: a resize between the reads retries instead of keeping a mismatched
+    view and size.
+    """
+    obj = vec._obj
+    counts = vec._Object__nrn_aux[0]
+    if counts is _ZERO_COUNT:
+        counts = _vector_changes_view(obj)
+    while True:
+        seen = counts[0]
+        size = _nrn_vector_capacity(obj)
+        if size == 0:
+            entry = (counts, seen, _EMPTY_DOUBLE_VIEW, 0)
+        else:
+            mv = _MEMVIEW_FROM_MEMORY(_nrn_vector_data(obj), size * 8, 0x200).cast("d")
+            entry = (counts, seen, mv, size)
+        if counts[0] == seen:
+            _SET_AUX(vec, entry)
+            return entry
 
 
 # Members of a HOC template object (begintemplate), public or not: NEURON's
@@ -2092,6 +2169,44 @@ def _int_slice(s):
         ) from None
 
 
+def _vector_slice_get(vec, i):
+    """Return a new Vector holding a copy of slice *i*, as NEURON's new_vect."""
+    obj = vec._obj
+    start, stop, step = _int_slice(i).indices(_nrn_vector_capacity(obj))
+    count = len(range(start, stop, step))
+    result = Vector(count)
+    if count and step == 1:
+        source = ctypes.cast(_nrn_vector_data(obj), ctypes.c_void_p)
+        ctypes.memmove(
+            _nrn_vector_data(result._obj), source.value + 8 * start, 8 * count
+        )
+    elif count:
+        values = array.array("d", _nrn_vector_data(obj)[start:stop:step])
+        _copy_into_vector(result, values)
+    return result
+
+
+def _vector_slice_set(vec, i, val):
+    """Assign sequence *val* to slice *i* of *vec*."""
+    vals = array.array("d", val)
+    if (
+        i.start.__class__ is not int
+        or i.stop.__class__ is not int
+        or i.step is not None
+    ):
+        i = _int_slice(i)  # bounds that may run Python, or a step
+    obj = vec._obj
+    indices = range(*i.indices(_nrn_vector_capacity(obj)))
+    if len(vals) != len(indices):
+        raise IndexError(
+            f"attempt to assign sequence of size {len(vals)} "
+            f"to extended slice of size {len(indices)}"
+        )
+    data = _nrn_vector_data(obj)
+    for idx, v in zip(indices, vals):
+        data[idx] = v
+
+
 class Vector(Object):
     """A HOC ``Vector`` — dynamic array of doubles with 100+ HOC methods.
 
@@ -2104,6 +2219,95 @@ class Vector(Object):
     __slots__ = ()
     __module__ = HOC_CLASS_MODULE
     _hoc_class_name = "Vector"
+
+    def __init__(self, *args, sec=_NO_SEC):
+        narg = len(args)
+        if (
+            sec is _NO_SEC
+            and type(self) is Vector
+            and narg <= 2
+            and (narg == 0 or args[0].__class__ is int)
+            and (narg < 2 or args[1].__class__ is float or args[1].__class__ is int)
+        ):
+            sym = _TEMPLATE_SYMBOLS.get("Vector")
+            if sym is None:
+                sym = class_symbol("Vector")
+                if sym:
+                    _TEMPLATE_SYMBOLS["Vector"] = sym
+            if sym:
+                if narg == 1:
+                    v0 = float(args[0])
+                elif narg == 2:
+                    v0 = float(args[0])
+                    v1 = float(args[1])
+                with HOC_LOCK:
+                    depth = _HOC_DEPTH[0]
+                    res_box, res_ptr = _OBJ_RES_BUFS[depth + 1]
+                    err_buf, err_ptr = _ERR_BUFS[depth + 1]
+                    res_box.value = None
+                    pushed = 0
+                    try:
+                        _HOC_DEPTH[0] = depth + 1
+                        if narg >= 1:
+                            pushed = 1
+                            _nrn_double_push(v0)
+                            if narg == 2:
+                                pushed = 2
+                                _nrn_double_push(v1)
+                        rc = _nrn_object_new_nothrow(
+                            sym, _C_INTS[narg], res_ptr, err_ptr, _ERR_BUF_SIZE_C
+                        )
+                        if rc:
+                            while pushed > 0:
+                                pushed -= 1
+                                _nrn_double_pop()
+                            msg = err_buf.value.decode("utf-8", errors="replace")
+                            raise RuntimeError(
+                                f"hocobj_call error: {msg}"
+                                if msg
+                                else "HOC object construction failed"
+                            )
+                        pushed = 0  # the call took them
+                        obj = res_box.value
+                        _SET_OBJ(self, obj)
+                    except BaseException:
+                        if res_box.value:
+                            try:
+                                owner = object.__getattribute__(self, "_obj")
+                            except AttributeError:
+                                owner = None
+                            if owner != res_box.value:
+                                _api._nrn_object_unref(res_box.value)
+                        else:
+                            try:
+                                while pushed > 0:
+                                    pushed -= 1
+                                    _nrn_double_pop()
+                            finally:
+                                while pushed > 0:  # an interrupt stopped the pops
+                                    pushed -= 1
+                                    _nrn_double_pop()
+                        raise
+                    finally:
+                        res_box.value = None
+                        _HOC_DEPTH[0] = depth
+                        if _AFTER_HOC and not depth:
+                            _run_after_hoc()
+                _SET_CLS_NAME(self, "Vector")
+                methods = (
+                    _BUILTIN_METHODS.get("Vector")
+                    if list_methods is _REAL_LIST_METHODS
+                    else None
+                )
+                if methods is None:
+                    methods = list_methods(self)
+                    if list_methods is _REAL_LIST_METHODS:
+                        _BUILTIN_METHODS["Vector"] = methods
+                _SET_METHODS(self, methods)
+                _SET_SEC_CACHE(self, None)
+                _SET_AUX(self, _STALE_AUX)
+                return
+        super().__init__(*args, sec=sec)
 
     def __copy__(self):
         """Return an independent native Vector, matching ``Vector.c()``."""
@@ -2146,8 +2350,11 @@ class Vector(Object):
     def x(self):
         return _VectorXAccessor(self)
 
-    # Element access reads and writes the data pointer directly, one ctypes
-    # call instead of a HOC method call per element.
+    # Element access reads and writes the data pointer directly. On a core with
+    # nrn_vector_change_counter, a counter-gated memoryview in the write-guarded
+    # __nrn_aux slot serves indexing, len() and iteration with zero C calls
+    # while no IvocVect storage mutation has occurred; dev121 keeps the plain
+    # per-call path.
     def _index(self, i):
         i = operator.index(i)  # can run Python; the size is read after it
         size = _nrn_vector_capacity(self._obj)
@@ -2157,81 +2364,189 @@ class Vector(Object):
             raise IndexError("Vector index out of range")
         return i
 
-    def __getitem__(self, i):
-        if type(i) is int:  # in range; a fresh data pointer, used at once
-            obj = self._obj
-            if 0 <= i < _nrn_vector_capacity(obj):
-                return _nrn_vector_data(obj)[i]
-        if isinstance(i, slice):
-            # A new Vector holding a copy, as NEURON's slice (new_vect).
-            start, stop, step = _int_slice(i).indices(_nrn_vector_capacity(self._obj))
-            count = len(range(start, stop, step))
-            result = Vector(count)
-            if count and step == 1:
-                source = ctypes.cast(_nrn_vector_data(self._obj), ctypes.c_void_p)
-                ctypes.memmove(
-                    _nrn_vector_data(result._obj), source.value + 8 * start, 8 * count
-                )
-            elif count:
-                values = array.array("d", _nrn_vector_data(self._obj)[start:stop:step])
-                _copy_into_vector(result, values)
-            return result
-        i = self._index(i)
-        return _nrn_vector_data(self._obj)[i]
+    if _VEC_CHANGES is not None:
 
-    def __setitem__(self, i, val):
-        # Whatever can run Python (a value's __float__, an index's __index__,
-        # iterating a sequence) runs before the size and the data pointer are
-        # read: it can resize the Vector, and storage moves with it.
-        # A float, a float subclass (its value is read directly) and an int
-        # run nothing.
-        if (
-            val.__class__ is not float
-            and val.__class__ is not int
-            and not isinstance(val, float)
-            and not isinstance(i, slice)
-        ):
-            try:
-                val = ctypes.c_double(val).value  # what the store would accept
-            except TypeError:
-                self._index(i)  # a bad index is reported first, as NEURON
-                raise
-        if type(i) is int:
-            obj = self._obj
-            if 0 <= i < _nrn_vector_capacity(obj):
-                _nrn_vector_data(obj)[i] = val
-                return
-        if isinstance(i, slice):
-            vals = array.array("d", val)
+        def __getitem__(self, i, _int=int):
+            entry = self._Object__nrn_aux
+            if entry[1] == entry[0][0] and i.__class__ is _int:
+                try:
+                    return entry[2][i]
+                except IndexError:
+                    raise IndexError("Vector index out of range") from None
+            if i.__class__ is _int:
+                if entry is _STALE_AUX:
+                    # One-shot read (`Vector(10)[3]`): no views until a second
+                    # access shows the Vector is reused. The size and the data
+                    # are read with no call in between (the slot write after).
+                    obj = self._obj
+                    size = _nrn_vector_capacity(obj)
+                    if -size <= i < size:
+                        value = _nrn_vector_data(obj)[i if i >= 0 else i + size]
+                        _SET_AUX(self, _VEC_SEEN_ONCE)
+                        return value
+                    raise IndexError("Vector index out of range")
+                # Re-verify after _refresh_vec_view returns (a gc pass can run
+                # on return) with no Python call between the check and the read.
+                while True:
+                    _refresh_vec_view(self)
+                    entry = self._Object__nrn_aux
+                    if entry[1] == entry[0][0]:
+                        try:
+                            return entry[2][i]
+                        except IndexError:
+                            raise IndexError("Vector index out of range") from None
+            if isinstance(i, slice):
+                return _vector_slice_get(self, i)
+            i = self._index(i)  # may run __index__ and resize; re-check after
+            while True:
+                entry = self._Object__nrn_aux
+                if entry[1] == entry[0][0]:
+                    try:
+                        return entry[2][i]
+                    except IndexError:
+                        raise IndexError("Vector index out of range") from None
+                _refresh_vec_view(self)
+
+        def __setitem__(self, i, val, _int=int, _float=float):
+            entry = self._Object__nrn_aux
             if (
-                i.start.__class__ is not int
-                or i.stop.__class__ is not int
-                or i.step is not None
+                entry[1] == entry[0][0]
+                and i.__class__ is _int
+                and (val.__class__ is _float or val.__class__ is _int)
             ):
-                i = _int_slice(i)  # bounds that may run Python, or a step
-            indices = range(*i.indices(_nrn_vector_capacity(self._obj)))
-            if len(vals) != len(indices):
-                raise IndexError(
-                    f"attempt to assign sequence of size {len(vals)} "
-                    f"to extended slice of size {len(indices)}"
-                )
-            data = _nrn_vector_data(self._obj)
-            for idx, v in zip(indices, vals):
-                data[idx] = v
-            return
-        i = self._index(i)
-        _nrn_vector_data(self._obj)[i] = val
+                try:
+                    entry[2][i] = val
+                    return
+                except IndexError:
+                    raise IndexError("Vector index out of range") from None
+                except ValueError:
+                    _float(val)  # raises OverflowError for huge int
+                    raise
+            if i.__class__ is _int and (
+                val.__class__ is _float or val.__class__ is _int
+            ):
+                while True:
+                    _refresh_vec_view(self)
+                    entry = self._Object__nrn_aux
+                    if entry[1] == entry[0][0]:
+                        try:
+                            entry[2][i] = val
+                            return
+                        except IndexError:
+                            raise IndexError("Vector index out of range") from None
+                        except ValueError:
+                            _float(val)
+                            raise
+            # Whatever can run Python (a value's __float__, an index's __index__,
+            # iterating a sequence) runs before the counter and view are checked:
+            # it can resize the Vector, and storage moves with it.
+            if (
+                val.__class__ is not _float
+                and val.__class__ is not _int
+                and not isinstance(val, _float)
+                and not isinstance(i, slice)
+            ):
+                try:
+                    val = ctypes.c_double(val).value
+                except TypeError:
+                    self._index(i)  # a bad index is reported first, as NEURON
+                    raise
+            if isinstance(i, slice):
+                _vector_slice_set(self, i, val)
+                return
+            i = self._index(i)
+            while True:
+                entry = self._Object__nrn_aux
+                if entry[1] == entry[0][0]:
+                    try:
+                        entry[2][i] = val
+                        return
+                    except IndexError:
+                        raise IndexError("Vector index out of range") from None
+                    except ValueError:
+                        _float(val)
+                        raise
+                _refresh_vec_view(self)
 
-    def __iter__(self):
-        # Live, as in NEURON: elements appended during the loop are visited.
-        # The size and the data pointer are read again for every element: the
-        # loop body can resize the Vector, and storage moves with it.
-        obj = self._obj
-        size, data = _nrn_vector_capacity, _nrn_vector_data
-        i = 0
-        while i < size(obj):
-            yield data(obj)[i]
-            i += 1
+        def __iter__(self):
+            # Live, as in NEURON: elements appended during the loop are visited.
+            # Re-check the storage counter after every yield and after every
+            # refresh so no resize or gc pass can expose a stale memoryview.
+            i = 0
+            while True:
+                entry = self._Object__nrn_aux
+                if entry[1] != entry[0][0]:
+                    _refresh_vec_view(self)
+                    continue
+                counts, seen, mv, n = entry
+                while i < n:
+                    if counts[0] != seen:
+                        break
+                    val = mv[i]
+                    i += 1
+                    yield val
+                else:
+                    return
+
+        def __len__(self):
+            entry = self._Object__nrn_aux
+            if entry[1] == entry[0][0]:
+                return entry[3]
+            return _refresh_vec_view(self)[3]
+
+    else:
+
+        def __getitem__(self, i):
+            if type(i) is int:  # in range; a fresh data pointer, used at once
+                obj = self._obj
+                if 0 <= i < _nrn_vector_capacity(obj):
+                    return _nrn_vector_data(obj)[i]
+            if isinstance(i, slice):
+                return _vector_slice_get(self, i)
+            i = self._index(i)
+            return _nrn_vector_data(self._obj)[i]
+
+        def __setitem__(self, i, val):
+            # Whatever can run Python (a value's __float__, an index's __index__,
+            # iterating a sequence) runs before the size and the data pointer are
+            # read: it can resize the Vector, and storage moves with it.
+            # A float, a float subclass (its value is read directly) and an int
+            # run nothing.
+            if (
+                val.__class__ is not float
+                and val.__class__ is not int
+                and not isinstance(val, float)
+                and not isinstance(i, slice)
+            ):
+                try:
+                    val = ctypes.c_double(val).value  # what the store would accept
+                except TypeError:
+                    self._index(i)  # a bad index is reported first, as NEURON
+                    raise
+            if type(i) is int:
+                obj = self._obj
+                if 0 <= i < _nrn_vector_capacity(obj):
+                    _nrn_vector_data(obj)[i] = val
+                    return
+            if isinstance(i, slice):
+                _vector_slice_set(self, i, val)
+                return
+            i = self._index(i)
+            _nrn_vector_data(self._obj)[i] = val
+
+        def __iter__(self):
+            # Live, as in NEURON: elements appended during the loop are visited.
+            # The size and the data pointer are read again for every element: the
+            # loop body can resize the Vector, and storage moves with it.
+            obj = self._obj
+            size, data = _nrn_vector_capacity, _nrn_vector_data
+            i = 0
+            while i < size(obj):
+                yield data(obj)[i]
+                i += 1
+
+        def __len__(self):
+            return _nrn_vector_capacity(self._obj)
 
     @property
     def __array_interface__(self):
@@ -2273,12 +2588,7 @@ class Vector(Object):
         if size == 0:
             return numpy.array([], dtype=float)
         ptr = _nrn_vector_data(self._obj)
-        buf_from_mem = ctypes.pythonapi.PyMemoryView_FromMemory
-        buf_from_mem.restype = ctypes.py_object
-        # Py_ssize_t length so vectors over 2^31 doubles are not truncated;
-        # flags 0x200 = PyBUF_WRITE.
-        buf_from_mem.argtypes = (ctypes.c_void_p, ctypes.c_ssize_t, ctypes.c_int)
-        cbuffer = buf_from_mem(ptr, size * numpy.dtype(float).itemsize, 0x200)
+        cbuffer = _MEMVIEW_FROM_MEMORY(ptr, size * numpy.dtype(float).itemsize, 0x200)
         return numpy.ndarray((size,), float, cbuffer, order="C")
 
     @help_doc("Vector.to_python")
@@ -2318,9 +2628,6 @@ class Vector(Object):
             self.resize(len(values))
             _copy_into_vector(self, values)
         return self
-
-    def __len__(self):
-        return _nrn_vector_capacity(self._obj)
 
     # --- Arithmetic (numeric protocol) ---
     # As NEURON's nrnpy_vec_math (share/lib/python/neuron/__init__.py), called

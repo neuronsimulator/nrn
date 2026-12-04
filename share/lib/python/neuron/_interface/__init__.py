@@ -29,6 +29,7 @@ from .api import (
     _C_INT_0,
     _ERR_BUFS,
     _ERR_BUF_SIZE_C,
+    _LAST_CB_CACHE,
     _HOC_DEPTH,
     _AFTER_HOC,
     _run_after_hoc,
@@ -944,11 +945,14 @@ def _register_vector_apply_callable():
     if slot.value:
         return
 
-    def _call_func(func_obj, x):
+    def _call_func(func_obj, x, _cache=_LAST_CB_CACHE):
         if _pending_callback_exc is not None:
             return x
         try:
-            func = _unwrap_pythonobject(func_obj)
+            if func_obj and func_obj == _cache[0]:
+                func = _cache[1]
+            else:
+                func = _unwrap_pythonobject(func_obj)
             # At the top level, as NEURON's h.<name> looks names up. Checked
             # here because this runs per element: an unconditional
             # _call_at_top_level costs apply ~2%.
@@ -1651,6 +1655,10 @@ class NEURON(metaclass=_TopLevelMeta):
     __doc__ = property(lambda self: _top_level_doc())
     # The default pickled the instance dict; loading it raised RecursionError.
     __reduce_ex__ = refuse_pickle
+    # Built-in non-redefinable HOC classes bound on the class so n.Vector(...)
+    # skips NEURON.__getattr__ while n.Vector = x still goes through __setattr__.
+    Vector = Vector
+    SectionList = SectionList
 
     def __init__(self):
         # name -> (type code, nrn_func) of a top-level function; see __getattr__.

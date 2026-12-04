@@ -361,6 +361,24 @@ class _ErrBufs(dict):
 _ERR_BUFS = _ErrBufs()
 
 
+class _ObjResBufs(dict):
+    """(Object(), addressof(buf)) out-parameter boxes by HOC call depth."""
+
+    def __missing__(self, depth):
+        buf = Object()
+        pair = self[depth] = (buf, ctypes.addressof(buf))
+        return pair
+
+
+_OBJ_RES_BUFS = _ObjResBufs()
+
+# 1-entry cache (func_obj_ptr, py_callable) for hot C->Python callbacks
+# (Vector.apply, NetCon.record, FInitializeHandler). Only populated for
+# _PY2NRN_REGISTRY-owned PythonObjects and cleared on any PythonObject
+# destruction so pointer reuse cannot return a stale callable.
+_LAST_CB_CACHE = [0, None, 0]  # Object*, callable, the last Object* missed
+
+
 def _check_nrn_error(ret, err_buf):
     """Raise the pending Python cause, otherwise the nothrow C API error."""
     if ret != 0:
@@ -825,6 +843,8 @@ def _unwrap_pythonobject(obj):
     if _PY2NRN_REGISTRY:
         entry = _PY2NRN_REGISTRY.get(_pointer_at(obj + _OBJECT_U_OFFSET).value)
         if entry is not None:
+            _LAST_CB_CACHE[0] = obj
+            _LAST_CB_CACHE[1] = entry[1]
             return entry[1]
     if _nrn_class_name(obj) != b"PythonObject":
         raise TypeError("expected a HOC PythonObject")
@@ -990,6 +1010,8 @@ def _install_cfunctype_methods():
 
     @_PYOBJECT_DESTRUCTOR_T
     def _py_pythonobject_destructor(payload):
+        _LAST_CB_CACHE[0] = 0
+        _LAST_CB_CACHE[1] = None
         entry = _PY2NRN_REGISTRY.pop(payload, None)
         if entry is not None:
             _PACKAGE._bump_model_epoch()
@@ -1010,7 +1032,7 @@ def _install_cfunctype_methods():
     package = sys.modules[__package__]
 
     @_HOCCOMMAND_EXEC_T
-    def _py_hoccommand_exec(obj_ptr):
+    def _py_hoccommand_exec(obj_ptr, _cache=_LAST_CB_CACHE):
         # Called by NEURON's C core when an Object wrapping a Python
         # callable needs to fire. Read Object->u.this_pointer at
         # offset 8 (oc/hocdec.h:173 layout), cast to Py2Nrn*, recover
@@ -1019,15 +1041,30 @@ def _install_cfunctype_methods():
         if not obj_ptr or package._pending_callback_exc is not None:
             return 0
         try:
-            # Inside the handler: an interrupt is raised as each read returns.
-            this_ptr = _pointer_at(obj_ptr + _OBJECT_U_OFFSET).value
-            if not this_ptr:
-                return 0
-            try:
-                # The payload slot read as a PyObject*, without a cast.
-                callback = _pyobject_at(this_ptr + _PY2NRN_PO_OFFSET).value
-            except ValueError:  # a NULL payload
-                return 0
+            if obj_ptr == _cache[0]:
+                callback = _cache[1]
+            else:
+                # Inside the handler: an interrupt is raised as each read returns.
+                this_ptr = _pointer_at(obj_ptr + _OBJECT_U_OFFSET).value
+                if not this_ptr:
+                    return 0
+                try:
+                    # The payload slot read as a PyObject*, without a cast.
+                    callback = _pyobject_at(this_ptr + _PY2NRN_PO_OFFSET).value
+                except ValueError:  # a NULL payload
+                    return 0
+                # Cache on the second miss in a row from one Object: handlers
+                # that take turns (FInitializeHandlers) never hit. Only what
+                # the registry holds for this payload now: a finalizer that
+                # ran at a call above can have freed the PythonObject and
+                # made another at the same addresses.
+                if obj_ptr != _cache[2]:
+                    _cache[2] = obj_ptr
+                else:
+                    entry = _PY2NRN_REGISTRY.get(this_ptr)
+                    if entry is not None and entry[1] is callback:
+                        _cache[0] = obj_ptr
+                        _cache[1] = callback
             # Same dispatch as NEURON's hoccommand_exec_help1: a
             # (callable, args) tuple calls callable(*args), with a non-tuple
             # args value passed as the single argument.
@@ -2751,16 +2788,81 @@ if _nrn_rangevar_get_or_nan is None or _nrn_rangevar_set_nothrow is None:
     _nrn_rangevar_get_or_nan = _nrn_rangevar_set_nothrow = None
 
 
+# A private prototype: setting argtypes on ctypes.pythonapi's shared entry
+# would change it for every other library in the process.
+# Py_ssize_t length; flags 0x100 = PyBUF_READ, 0x200 = PyBUF_WRITE.
+_MEMVIEW_FROM_MEMORY = ctypes.PYFUNCTYPE(
+    ctypes.py_object, ctypes.c_void_p, ctypes.c_ssize_t, ctypes.c_int
+)(("PyMemoryView_FromMemory", ctypes.pythonapi))
+_C_DOUBLE_FROM_ADDR = ctypes.c_double.from_address
+
 # nrn_section_change_counter gives the address of the core's count of section
 # deletions and nseg changes. A section found active when the count read N is
 # still active, with the same nseg, while it reads N; read through the
 # address, the count costs no call. None on a core without it (dev121).
 if hasattr(libnrniv, "nrn_section_change_counter"):
-    _section_changes = ctypes.c_size_t.from_address(
-        _bind("nrn_section_change_counter", ctypes.c_void_p)()
-    )
+    _section_changes_addr = _bind("nrn_section_change_counter", ctypes.c_void_p)()
+    _section_changes = ctypes.c_size_t.from_address(_section_changes_addr)
+    _section_changes_mv = _MEMVIEW_FROM_MEMORY(
+        _section_changes_addr, ctypes.sizeof(ctypes.c_size_t), 0x100
+    ).cast("N")
 else:
-    _section_changes = None
+    _section_changes = _section_changes_mv = None
+
+# nrn_vector_change_counter(vec) gives the address of a count the Vector keeps:
+# it goes up when the size changes or the data may have moved. While it reads
+# N, the data pointer and size taken after reading N stay valid. The address
+# lives as long as the Vector, which a wrapper keeps alive. None on a core
+# without it (dev121).
+_nrn_vector_change_counter = _bind_opt(
+    "nrn_vector_change_counter", ctypes.c_void_p, Object
+)
+
+
+def _vector_changes_view(obj):
+    """A read-only size_t view of the Vector *obj*'s change count."""
+    return _MEMVIEW_FROM_MEMORY(
+        _nrn_vector_change_counter(obj), ctypes.sizeof(ctypes.c_size_t), 0x100
+    ).cast("N")
+
+
+# nrn_data_change_counter gives the address of the core's monotonic count of
+# SoA storage moves/erasures, section deletions, nseg changes and KSChan symbol
+# edits. Paired with nrn_rangevar_ptr_or_null (interior side-effect-free SoA
+# range-variable pointers only), a double* captured after reading N stays valid
+# while the count holds at N. None on a core without both (dev121).
+_nrn_rangevar_ptr_or_null = _bind_opt(
+    "nrn_rangevar_ptr_or_null", ctypes.c_void_p, Symbol, Section, _d
+)
+# Only with the one-call accessors too: the cached paths fall back to them
+# for the values that have no address to keep (i_membrane_, extracellular).
+if (
+    hasattr(libnrniv, "nrn_data_change_counter")
+    and _nrn_rangevar_ptr_or_null is not None
+    and _nrn_rangevar_get_or_nan is not None
+):
+    _data_changes_addr = _bind("nrn_data_change_counter", ctypes.c_void_p)()
+    _data_changes = ctypes.c_size_t.from_address(_data_changes_addr)
+    _data_changes_mv = _MEMVIEW_FROM_MEMORY(
+        _data_changes_addr, ctypes.sizeof(ctypes.c_size_t), 0x100
+    ).cast("N")
+else:
+    _data_changes = _data_changes_mv = _nrn_rangevar_ptr_or_null = None
+
+# Bulk interior-segment read/write for psection() and Section rangevar broadcast.
+_nrn_rangevar_get_all = _bind_opt(
+    "nrn_rangevar_get_all", _i, Symbol, Section, ctypes.POINTER(_d), _i
+)
+_nrn_rangevar_set_all = _bind_opt(
+    "nrn_rangevar_set_all", _i, Symbol, Section, _d, _p, ctypes.c_size_t
+)
+
+# MYNEURON_NO_DIRECT_POINTERS=1 turns the counter-gated pointer caches off, so
+# a test can compare them with the checked paths on the same core.
+if os.environ.get("MYNEURON_NO_DIRECT_POINTERS"):
+    _data_changes = _data_changes_mv = _nrn_rangevar_ptr_or_null = None
+    _nrn_vector_change_counter = None
+
 # The write's constant arguments, as objects of the argument types, which
 # ctypes passes fastest (about 150 ns less a call). No error buffer: on a
 # failure the caller's checked path raises NEURON's error, and the core takes
