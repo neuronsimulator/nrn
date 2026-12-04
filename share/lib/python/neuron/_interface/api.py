@@ -2850,9 +2850,6 @@ else:
     _data_changes = _data_changes_mv = _nrn_rangevar_ptr_or_null = None
 
 # Bulk interior-segment read/write for psection() and Section rangevar broadcast.
-_nrn_rangevar_get_all = _bind_opt(
-    "nrn_rangevar_get_all", _i, Symbol, Section, ctypes.POINTER(_d), _i
-)
 _nrn_rangevar_set_all = _bind_opt(
     "nrn_rangevar_set_all", _i, Symbol, Section, _d, _p, ctypes.c_size_t
 )

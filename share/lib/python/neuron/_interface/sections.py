@@ -4,7 +4,6 @@
 # (benchmarks/README.md#historical-implementation-measurements). Imports from
 # mechanism, object and the package are reached through _PACKAGE at call time
 # (a cycle forbids importing them here).
-import array
 import ctypes
 import gc
 import math
@@ -42,7 +41,6 @@ from .api import (
     _data_changes_mv as _DATA_CHANGES,
     _C_DOUBLE_FROM_ADDR,
     _nrn_rangevar_ptr_or_null as _RANGEVAR_PTR_OR_NULL,
-    _nrn_rangevar_get_all as _RANGEVAR_GET_ALL,
     _nrn_rangevar_set_all as _RANGEVAR_SET_ALL,
     _nrn_double_ptr_pop,
     _nrn_mechanism_insert,
@@ -123,9 +121,6 @@ _SYMBOL_INFO_CACHE = {}
 # (KSChan.add_hhstate, nrn_load_dll, HOC code), and every such call moves it.
 _SYMBOL_MISS_EPOCH = {}
 _V_SYMBOL = _nrn_symbol(b"v")
-_CM_SYMBOL = _nrn_symbol(b"cm")
-_DIAM_SYMBOL = _nrn_symbol(b"diam")
-_DOUBLE_PTR_T = ctypes.POINTER(ctypes.c_double)
 _CONNECT_ARG_UNSET = object()
 # Sentinel stored on a Segment's first interior read so one-shot reads
 # (`sec(0.5).v`, `for seg in sec: x = seg.v`) skip c_double/list allocation
@@ -2327,23 +2322,14 @@ def _broadcast(sec, name, value):
         sec._check_alive()
         sec_ptr = sec._sec
         if _RANGEVAR_SET_ALL is not None:
+            # One call, as NEURON's sec.name = value (nrn_rangeconst), v's end
+            # nodes included. Where it reports an error, the per-segment path
+            # below raises NEURON's.
+            if name == "v":
+                _ensure_topology(sec_ptr, 0.0)
+                _ensure_topology(sec_ptr, 1.0)
             try:
-                if name == "v":
-                    _ensure_topology(sec_ptr, 0.0)
-                    _ensure_topology(sec_ptr, 1.0)
-                    if not _RANGEVAR_SET_ALL(
-                        sym, sec_ptr, value, _RV_ERR, _RV_ERR_SIZE
-                    ):
-                        if _RANGEVAR_SET_NOTHROW(
-                            sym, sec_ptr, 0.0, _RV_INDEX, value, _RV_ERR, _RV_ERR_SIZE
-                        ):
-                            setattr(Segment(sec, 0.0), name, value)
-                        if _RANGEVAR_SET_NOTHROW(
-                            sym, sec_ptr, 1.0, _RV_INDEX, value, _RV_ERR, _RV_ERR_SIZE
-                        ):
-                            setattr(Segment(sec, 1.0), name, value)
-                        return True
-                elif not _RANGEVAR_SET_ALL(sym, sec_ptr, value, _RV_ERR, _RV_ERR_SIZE):
+                if not _RANGEVAR_SET_ALL(sym, sec_ptr, value, _RV_ERR, _RV_ERR_SIZE):
                     return True
             except ctypes.ArgumentError as exc:
                 raise _refused_double(exc, ValueError) from None
@@ -3284,31 +3270,18 @@ class Section:
         inserted = self._get_inserted_mechs()  # read-only HOC queries
         segments = list(self)
         sec_ptr = self._sec
-        nseg = len(segments)
-        bulk_buf = bulk_ptr = None
-        if _RANGEVAR_GET_ALL is not None and nseg > 0:
-            bulk_buf = array.array("d", (0.0,)) * nseg
-            bulk_ptr = ctypes.cast(bulk_buf.buffer_info()[0], _DOUBLE_PTR_T)
 
         # morphology. A checked read of diam makes the checks seg.diam makes
         # (they are O(nseg) while NEURON's diameters are dirty, and the same
         # for every segment); then the node is read.
-        if (
-            bulk_ptr is not None
-            and not _DIAM_CHANGED.value
-            and epoch0 == _PACKAGE._MODEL_EPOCH
-            and _RANGEVAR_GET_ALL(_DIAM_SYMBOL, sec_ptr, bulk_ptr, nseg) == 0
-        ):
-            diam_list = bulk_buf.tolist()
-        else:
-            diam_list = []
-            epoch = None
-            for seg in segments:
-                if epoch == _PACKAGE._MODEL_EPOCH:
-                    diam_list.append(_SEG_DIAM_GET(sec_ptr, seg._x))
-                else:
-                    epoch = _PACKAGE._MODEL_EPOCH
-                    diam_list.append(seg.diam)
+        diam_list = []
+        epoch = None
+        for seg in segments:
+            if epoch == _PACKAGE._MODEL_EPOCH:
+                diam_list.append(_SEG_DIAM_GET(sec_ptr, seg._x))
+            else:
+                epoch = _PACKAGE._MODEL_EPOCH
+                diam_list.append(seg.diam)
         pts3d = []
         n3 = int(self.n3d())
         for i in range(n3):
@@ -3333,14 +3306,6 @@ class Section:
                 target = density_mechs[mname] = {}
             epoch = epoch0  # a checked read below checks this mechanism
             for full_name, short, sym in plan:
-                if (
-                    bulk_ptr is not None
-                    and sym is not None
-                    and epoch == _PACKAGE._MODEL_EPOCH
-                    and _RANGEVAR_GET_ALL(sym, sec_ptr, bulk_ptr, nseg) == 0
-                ):
-                    target[short] = bulk_buf.tolist()
-                    continue
                 values = target[short] = []
                 for seg in segments:
                     if sym is not None and epoch == _PACKAGE._MODEL_EPOCH:
@@ -3367,14 +3332,7 @@ class Section:
         ps = self.parentseg()
         tps = self.trueparentseg()
 
-        if (
-            bulk_ptr is not None
-            and epoch0 == _PACKAGE._MODEL_EPOCH
-            and _RANGEVAR_GET_ALL(_CM_SYMBOL, sec_ptr, bulk_ptr, nseg) == 0
-        ):
-            cm_list = bulk_buf.tolist()
-        else:
-            cm_list = [seg.cm for seg in segments]
+        cm_list = [seg.cm for seg in segments]
 
         return {
             "point_processes": pp_dict,
