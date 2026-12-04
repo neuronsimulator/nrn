@@ -1,10 +1,11 @@
 # The nightly upload waits until every platform cell has finished. A cell
-# that fails, or that GitHub cancels because no runner was assigned, used to
-# leave the finished wheels unpublished until someone reran the run.
+# that fails, or that GitHub cancels because no runner was assigned or the
+# job limit was reached, used to leave the finished wheels unpublished until
+# someone reran the run.
 #
 # The rerun API returns 403 while that run is still open, so the call cannot
 # live inside wheels-nightly.yml. This workflow starts after the run ends.
-# A cancelled nightly run is left alone. A run where every platform cell
+# A person who cancels the run is left alone. A run where every platform cell
 # failed is left alone. Two repeats is the cap (attempts 2 and 3).
 
 name: Rerun failed neuron-nightly jobs
@@ -17,7 +18,8 @@ on:
 jobs:
   rerun:
     if: >
-      github.event.workflow_run.conclusion == 'failure' &&
+      (github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'cancelled') &&
       github.event.workflow_run.run_attempt < 3 &&
       (github.event.workflow_run.event == 'schedule' ||
        github.event.workflow_run.event == 'workflow_dispatch')
@@ -25,44 +27,88 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: write
+      checks: read
     steps:
       - name: Rerun failed jobs when another platform succeeded
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
           set -euo pipefail
 
-          # Read "name<TAB>conclusion" lines. Print RERUN or SKIP.
+          # A cancelled job is "infra" when GitHub never assigned a runner
+          # or the job limit stopped it. A person cancelling the run leaves
+          # "The operation was canceled." and neither of those lines. The
+          # job limit leaves both, so the infra lines decide.
+          cancel_class() {
+            local job_id="$1"
+            local messages=""
+            messages="$(gh api \
+              "repos/${GITHUB_REPOSITORY}/check-runs/${job_id}/annotations?per_page=100" \
+              --jq '.[].message')" || {
+              echo other
+              return
+            }
+            if printf '%s\n' "${messages}" | grep -F -q "not acquired by Runner"; then
+              echo infra
+              return
+            fi
+            if printf '%s\n' "${messages}" | grep -F -q "exceeded the maximum execution time"; then
+              echo infra
+              return
+            fi
+            echo other
+          }
+
+          # Read "name<TAB>conclusion<TAB>class" lines. Print RERUN or SKIP.
+          # On a failed run, a cancelled sibling is a cell to rerun. On a
+          # cancelled run, a cancel that is not infra blocks the rerun.
           decide() {
-            local name conclusion build_ok=0 needs_rerun=0
-            while IFS=$'\t' read -r name conclusion; do
+            local name conclusion class build_ok=0 needs_rerun=0 blocked=0
+            while IFS=$'\t' read -r name conclusion class; do
               [ -n "${name}" ] || continue
-              if [[ "${name}" == "Build and test for nightly"* ]]; then
-                if [ "${conclusion}" = "success" ]; then
-                  build_ok=1
-                fi
-                if [ "${conclusion}" = "failure" ] || [ "${conclusion}" = "cancelled" ]; then
+              if [[ "${name}" == "Build and test for nightly"* ]] && [ "${conclusion}" = "success" ]; then
+                build_ok=1
+              fi
+              if [ "${conclusion}" = "failure" ]; then
+                needs_rerun=1
+              elif [ "${conclusion}" = "cancelled" ]; then
+                if [ "${class}" = "infra" ]; then
+                  needs_rerun=1
+                elif [ "${CONCLUSION}" = "cancelled" ]; then
+                  blocked=1
+                else
                   needs_rerun=1
                 fi
-              elif [ "${conclusion}" = "failure" ] || [ "${conclusion}" = "cancelled" ]; then
-                needs_rerun=1
               fi
             done
-            if [ "${build_ok}" -eq 1 ] && [ "${needs_rerun}" -eq 1 ]; then
+            if [ "${blocked}" -eq 1 ]; then
+              echo SKIP
+            elif [ "${build_ok}" -eq 1 ] && [ "${needs_rerun}" -eq 1 ]; then
               echo RERUN
             else
               echo SKIP
             fi
           }
 
-          echo "Inspecting run ${RUN_ID} attempt ${ATTEMPT}"
-          rows="$(gh api --paginate \
+          echo "Inspecting run ${RUN_ID} attempt ${ATTEMPT} conclusion ${CONCLUSION}"
+          raw="$(gh api --paginate \
             "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/attempts/${ATTEMPT}/jobs" \
-            --jq '.jobs[] | [.name, (.conclusion // "")] | @tsv')"
-          printf '%s\n' "${rows}"
-          choice="$(printf '%s\n' "${rows}" | decide)"
+            --jq '.jobs[] | [.id, .name, (.conclusion // "")] | @tsv')"
+          rows=""
+          while IFS=$'\t' read -r id name conclusion; do
+            [ -n "${name}" ] || continue
+            class=""
+            if [ "${conclusion}" = "cancelled" ] && [ "${CONCLUSION}" = "cancelled" ]; then
+              class="$(cancel_class "${id}")"
+              echo "cancel class ${class} for ${name}"
+            fi
+            rows+="${name}"$'\t'"${conclusion}"$'\t'"${class}"$'\n'
+          done <<< "${raw}"
+          printf '%s' "${rows}"
+          choice="$(printf '%s' "${rows}" | decide)"
           echo "choice=${choice}"
           if [ "${choice}" != "RERUN" ]; then
             echo "Leaving the run as it is."
