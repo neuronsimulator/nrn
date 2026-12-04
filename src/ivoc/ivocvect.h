@@ -29,7 +29,7 @@ class IvocVect {
         return vec_.at(n);
     }
 
-    inline std::vector<double>& vec() {
+    inline const std::vector<double>& vec() const {
         return vec_;
     }
 
@@ -86,11 +86,24 @@ class IvocVect {
         changed();
     }
 
-    // Call after anything that can change the size or move the data, so a
-    // caller that keeps data() and size() knows to read them again
+    // Append the values in [first, last) at the end.
+    template <typename InputIterator>
+    void append(InputIterator first, InputIterator last) {
+        vec_.insert(vec_.end(), first, last);
+        changed();
+    }
+
+    // Exchange the values with another Vector's.
+    void swap(IvocVect& other) {
+        vec_.swap(other.vec_);
+        changed();
+        other.changed();
+    }
+
+    // Goes up each time the size changes or the data may have moved
     // (nrn_vector_change_counter).
-    inline void changed() {
-        ++changes_;
+    inline const std::size_t& changes() const {
+        return changes_;
     }
 
 #if NRN_ENABLE_THREADS
@@ -112,8 +125,21 @@ class IvocVect {
     // intended as friend static Object** temp_objvar(IvocVect*);
     Object* obj_;  // so far only needed by record and play; not reffed
     char* label_;
+
+  private:
+    // Private so that every change of size goes through a method above, which
+    // calls changed().
     std::vector<double> vec_;  // std::vector holding data
     std::size_t changes_{};    // see changed()
+
+    // Call after anything that can change the size or move the data, so a
+    // caller that keeps data() and size() knows to read them again
+    // (nrn_vector_change_counter).
+    void changed() {
+        ++changes_;
+    }
+
+  public:
     MUTDEC
 };
 
