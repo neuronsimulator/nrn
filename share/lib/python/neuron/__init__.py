@@ -1040,6 +1040,16 @@ def _pkl(arg):
     return n.Vector(0)
 
 
+def numpy_from_pointer(cpointer, size):
+    import numpy
+
+    buf_from_mem = ctypes.pythonapi.PyMemoryView_FromMemory
+    buf_from_mem.restype = ctypes.py_object
+    buf_from_mem.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_int)
+    cbuffer = buf_from_mem(cpointer, size * numpy.dtype(float).itemsize, 0x200)
+    return numpy.ndarray((size,), float, cbuffer, order="C")
+
+
 def format_exception(type, value, tb):
     """Single string return wrapper for traceback.format_exception
     used by nrnpyerr_str
