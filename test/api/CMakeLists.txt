@@ -1,5 +1,6 @@
 foreach(
   api_test_file
+  data_change_counter.cpp
   deferred_unref.cpp
   diam3d_pending.cpp
   global_scalar.cpp
@@ -17,6 +18,7 @@ foreach(
   property_element_ptr.cpp
   rangevar_get_diam.cpp
   rangevar_get_or_nan.cpp
+  rangevar_ptr_or_null.cpp
   raw_hoc_errors.cpp
   runtime_pythonobject_marshaling.cpp
   section_tree.cpp
