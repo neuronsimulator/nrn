@@ -1,5 +1,6 @@
 foreach(
   api_test_file
+  data_change_counter.cpp
   deferred_unref.cpp
   diam3d_pending.cpp
   global_scalar.cpp

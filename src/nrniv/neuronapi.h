@@ -96,6 +96,7 @@ NRN_DLLSYM double nrn_segment_diam_get(Section* sec, double x);
 NRN_DLLSYM int nrn_segment_node_index(Section* sec, double x);
 NRN_DLLSYM void nrn_rangevar_push(Symbol* sym, Section* sec, double x);
 NRN_DLLSYM double nrn_rangevar_get(Symbol* sym, Section* sec, double x);
+NRN_DLLSYM const size_t* nrn_data_change_counter(void);
 NRN_DLLSYM void nrn_rangevar_set(Symbol* sym, Section* sec, double x, double value);
 NRN_DLLSYM int nrn_rangevar_get_nothrow(Symbol* sym,
                                         Section* sec,
