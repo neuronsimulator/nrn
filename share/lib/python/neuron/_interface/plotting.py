@@ -59,51 +59,33 @@ class _RangeVarPlot(_WrapperPlot):
         # String-based type dispatch: avoids importing optional backends that may
         # not be installed. Mirrored from neuron/__init__.py:836.
         str_type_graph = str(type(graph))
+        is_figure = str_type_graph == "<class 'plotly.graph_objs._figure.Figure'>"
+        is_ggplot = str_type_graph == "<class 'plotnine.ggplot.ggplot'>"
+        # Only after the type checks: str() of a ggplot draws it (upstream order).
+        str_graph = "" if is_figure or is_ggplot else str(graph)
 
-        # plotly Figure
-        if str_type_graph == "<class 'plotly.graph_objs._figure.Figure'>":
+        # plotly Figure or module
+        if is_figure or str_graph.startswith("<module 'plotly' from "):
             import plotly.graph_objects as go
 
-            kwargs.setdefault("mode", "lines")
-            return graph.add_trace(
-                go.Scatter(x=xvec.to_python(), y=yvec.to_python(), *args, **kwargs)
-            )
-
-        # plotnine ggplot
-        if str_type_graph == "<class 'plotnine.ggplot.ggplot'>":
-            import pandas as pd
-            import plotnine as p9
-
-            return graph + p9.geom_line(
-                *args,
-                data=pd.DataFrame({"x": xvec.to_python(), "y": yvec.to_python()}),
-                mapping=p9.aes(x="x", y="y"),
-                **kwargs,
-            )
-
-        str_graph = str(graph)
-
-        # plotly module
-        if str_graph.startswith("<module 'plotly' from "):
-            import plotly.graph_objects as go
-
-            fig = go.Figure()
+            fig = graph if is_figure else go.Figure()
             kwargs.setdefault("mode", "lines")
             return fig.add_trace(
                 go.Scatter(x=xvec.to_python(), y=yvec.to_python(), *args, **kwargs)
             )
 
-        # plotnine module
-        if str_graph.startswith("<module 'plotnine' from "):
+        # plotnine ggplot or module
+        if is_ggplot or str_graph.startswith("<module 'plotnine' from "):
             import pandas as pd
             import plotnine as p9
 
-            return p9.geom_line(
+            layer = p9.geom_line(
                 *args,
                 data=pd.DataFrame({"x": xvec.to_python(), "y": yvec.to_python()}),
                 mapping=p9.aes(x="x", y="y"),
                 **kwargs,
             )
+            return graph + layer if is_ggplot else layer
 
         # matplotlib axes or pyplot (has .plot method)
         if hasattr(graph, "plot"):
@@ -285,47 +267,44 @@ class _PlotShapePlot(_WrapperPlot):
             "plotly module."
         )
 
+    def _show_mode(self):
+        try:
+            return int(self._data.show())
+        except Exception:
+            return 0
+
     def _plot_matplotlib(
         self, graph, sections, var_name, lo, hi, line_width=2, cmap=None, **kwargs
     ):
         from matplotlib import cm
         from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 — registers 3d
 
-        if cmap is None:
-            cmap = cm.cool
-
-        # Resolve figure/axes
-        if hasattr(graph, "__name__") and graph.__name__ == "matplotlib.pyplot":
-            fig = graph.figure()
-        else:
-            fig = graph  # already a Figure
+        cmap = cm.cool if cmap is None else cmap
+        # Resolve figure/axes: pyplot makes one; anything else is already a Figure.
+        fig = (
+            graph.figure()
+            if getattr(graph, "__name__", None) == "matplotlib.pyplot"
+            else graph
+        )
         ax = fig.add_subplot(111, projection="3d")
+        mode = self._show_mode()
 
-        ps = self._data
-        try:
-            mode = int(ps.show())
-        except Exception:
-            mode = 0
-
-        lines = []
         for sec in sections:
-            all_seg_pts = _segment_3d_pts(sec)
-            for seg, (xs, ys, zs, _, _) in zip(sec, all_seg_pts):
+            for seg, (xs, ys, zs, _, _) in zip(sec, _segment_3d_pts(sec)):
                 # mode 0 = "Show Diameter" in NEURON GUI; use seg.diam as line width.
                 lw = seg.diam if mode == 0 else line_width
                 (line,) = ax.plot(xs, ys, zs, "-", linewidth=lw, **kwargs)
-                val = None if var_name is None else _get_variable_seg(seg, var_name)
-                if var_name is not None and val is not None:
-                    line.set_color(_color_for(val, cmap, lo, hi))
-                lines.append(line)
+                if var_name is not None:
+                    val = _get_variable_seg(seg, var_name)
+                    if val is not None:
+                        line.set_color(_color_for(val, cmap, lo, hi))
 
         # Auto-aspect so equal ranges along x/y/z
         bounds = [ax.get_xlim(), ax.get_ylim(), ax.get_zlim()]
         half = max((b[1] - b[0]) / 2 for b in bounds) or 1.0
-        mids = [sum(b) / 2 for b in bounds]
-        ax.set_xlim(mids[0] - half, mids[0] + half)
-        ax.set_ylim(mids[1] - half, mids[1] + half)
-        ax.set_zlim(mids[2] - half, mids[2] + half)
+        for setter, b in zip((ax.set_xlim, ax.set_ylim, ax.set_zlim), bounds):
+            mid = sum(b) / 2
+            setter(mid - half, mid + half)
         ax.set_xlabel("x")
         ax.set_ylabel("y")
         ax.set_zlabel("z")
@@ -344,17 +323,11 @@ class _PlotShapePlot(_WrapperPlot):
             from matplotlib import cm as _cm
 
             cmap = _cm.cool
-
-        ps = self._data
-        try:
-            mode = int(ps.show())
-        except Exception:
-            mode = 0
+        mode = self._show_mode()
 
         traces = []
         for sec in sections:
-            all_seg_pts = _segment_3d_pts(sec)
-            for seg, (xs, ys, zs, _, _) in zip(sec, all_seg_pts):
+            for seg, (xs, ys, zs, _, _) in zip(sec, _segment_3d_pts(sec)):
                 val = None if var_name is None else _get_variable_seg(seg, var_name)
                 col = _color_for(val, cmap, lo, hi) if var_name is not None else "black"
                 w = seg.diam if mode == 0 else width

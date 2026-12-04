@@ -52,6 +52,7 @@ from .api import (
     _PACKAGE,
 )
 from . import api as _api
+from . import _release
 
 # The count a _push raises when its caller keeps none.
 _SCRATCH = [0]
@@ -205,6 +206,27 @@ class NrnRef(abc.ABC):
         """Set ``self[0] = value``; returns value for chaining. Return type is float."""
         self[0] = value
         return value
+
+
+class _ScalarRef(NrnRef):
+    """Single-element NrnRef supporting only index 0."""
+
+    __slots__ = ()
+
+    def __getitem__(self, idx):
+        if idx != 0:
+            raise IndexError("Only index 0 is supported")
+        return self._get()
+
+    def __setitem__(self, idx, value):
+        if idx != 0:
+            raise IndexError("Only index 0 is supported")
+        self._set(value)
+
+
+def _push_double_ptr(ptr, count):
+    count[0] += 1
+    _nrn_double_ptr_push(ptr)
 
 
 def _store_through_pointer(sym, sec_ptr, x, value):
@@ -481,7 +503,7 @@ class NrnRangeArrayRef(NrnRef):
         return f"<NrnRef to {self._sec}({self._x}).{self._name}[]>"
 
 
-class NrnVarRef(NrnRef):
+class NrnVarRef(_ScalarRef):
     """Pointer reference to a global HOC double variable.
 
     Obtained via ``n._ref_t`` / ``n._ref_celsius`` etc. Used as a HOC
@@ -504,49 +526,43 @@ class NrnVarRef(NrnRef):
     def __repr__(self):
         return f"<NrnRef to n.{self._name.decode()}>"
 
+    def _dataptr(self):
+        """The variable's double*, or None for a bogus small address (see
+        api._MIN_VALID_DATAPTR)."""
+        value_ptr = _nrn_symbol_dataptr(self._sym)
+        addr = ctypes.cast(value_ptr, ctypes.c_void_p).value if value_ptr else None
+        return value_ptr if addr and addr >= _MIN_VALID_DATAPTR else None
+
     def _push(self, count=_SCRATCH):
         # Push a raw double* so the HOC function being called (typically
         # Vector.record) can store the address and read it later. The C API
         # has no symbol-pointer push: fetch the address with
         # nrn_symbol_dataptr and push it with double_ptr_push.
-
-        value_ptr = _nrn_symbol_dataptr(self._sym)
-        addr = ctypes.cast(value_ptr, ctypes.c_void_p).value if value_ptr else None
-        # Bogus small address: see api._MIN_VALID_DATAPTR. Pushing it would
-        # SIGSEGV, so fail cleanly.
-        if not addr or addr < _MIN_VALID_DATAPTR:
+        value_ptr = self._dataptr()
+        if value_ptr is None:
+            # Pushing a bogus address would SIGSEGV, so fail cleanly.
             raise RuntimeError(
                 f"cannot take a recordable pointer to '{self._name.decode()}' "
                 "on this NEURON build (needs nrn#3815)"
             )
-        count[0] += 1
-        _nrn_double_ptr_push(value_ptr)
+        _push_double_ptr(value_ptr, count)
 
-    def __getitem__(self, idx):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
-
-        value_ptr = _nrn_symbol_dataptr(self._sym)
-        addr = ctypes.cast(value_ptr, ctypes.c_void_p).value if value_ptr else None
-        # Bogus address (see api._MIN_VALID_DATAPTR): n._ref_x[0] is n.x, so
-        # read through the guarded top-level path.
-        if not addr or addr < _MIN_VALID_DATAPTR:
+    def _get(self):
+        value_ptr = self._dataptr()
+        if value_ptr is None:
+            # n._ref_x[0] is n.x: read through the guarded top-level path.
             return getattr(_PACKAGE._n, self._name.decode("utf-8"))
         return ctypes.cast(value_ptr, ctypes.POINTER(ctypes.c_double))[0]
 
-    def __setitem__(self, idx, value):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
-
-        value_ptr = _nrn_symbol_dataptr(self._sym)
-        addr = ctypes.cast(value_ptr, ctypes.c_void_p).value if value_ptr else None
-        if not addr or addr < _MIN_VALID_DATAPTR:
+    def _set(self, value):
+        value_ptr = self._dataptr()
+        if value_ptr is None:
             setattr(_PACKAGE._n, self._name.decode("utf-8"), value)
             return
         ctypes.cast(value_ptr, ctypes.POINTER(ctypes.c_double))[0] = value
 
 
-class NrnObjectPropertyRef(NrnRef):
+class NrnObjectPropertyRef(_ScalarRef):
     """Pointer reference to a HOC-object property (e.g. ``ic._ref_amp``).
 
     Obtained via ``obj._ref_<prop>``. Optional ``idx`` selects an entry
@@ -567,9 +583,8 @@ class NrnObjectPropertyRef(NrnRef):
         obj = self._obj()
         clsname = getattr(obj, "_class_name", "?")
         name = self._name.decode("utf-8")
-        if self._idx is None:
-            return f"<NrnRef to {clsname}.{name}>"
-        return f"<NrnRef to {clsname}.{name}[{self._idx}]>"
+        suffix = "" if self._idx is None else f"[{self._idx}]"
+        return f"<NrnRef to {clsname}.{name}{suffix}>"
 
     def _owner(self):
         """The object, checked before its property data is touched.
@@ -600,20 +615,15 @@ class NrnObjectPropertyRef(NrnRef):
         else:
             _property_array_push_checked(obj._obj, self._name, int(self._idx), count)
 
-    def __getitem__(self, idx):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
+    def _get(self):
         obj = self._owner()
         if self._idx is None:
             return _property_get_checked(obj._obj, self._name)
-        else:
-            return _property_array_get_checked(obj._obj, self._name, int(self._idx))
+        return _property_array_get_checked(obj._obj, self._name, int(self._idx))
 
-    def __setitem__(self, idx, value):
+    def _set(self, value):
         if value.__class__ is not float and value.__class__ is not int:
             value = _as_double(value)  # user code may run: before the checks
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
         obj = self._owner()
         if self._idx is None:
             _ref_property_set_checked(obj._obj, self._name, value)
@@ -621,65 +631,8 @@ class NrnObjectPropertyRef(NrnRef):
             _ref_property_array_set_checked(obj._obj, self._name, int(self._idx), value)
 
 
-class NrnHocTemplateVarRef(NrnRef):
-    """Safe scalar view of a user HOC template's numeric dataspace member.
-
-    The public property-pointer API is only valid for C++ template properties;
-    using it on a pure HOC template dereferences a null ``steer`` callback.
-    Python-side reads and writes therefore use the same HOC trampolines as
-    ``Object`` attribute access. A public dataspace-pointer API is still needed
-    before this ref can be pushed to HOC calls such as ``Vector.record``.
-    """
-
-    __slots__ = ("_obj", "_name", "_idx")
-
-    def __init__(self, obj, name, idx=None):
-        self._obj = weakref.ref(obj)
-        self._name = name
-        self._idx = idx
-
-    def _owner(self):
-        obj = self._obj()
-        if obj is None:
-            raise ReferenceError("Referenced object no longer exists")
-        return obj
-
-    def _push(self, count=_SCRATCH):
-        raise NotImplementedError(
-            "pushing a reference to a user HOC-template variable requires "
-            "a public object-dataspace pointer API (gap-34)"
-        )
-
-    def __getitem__(self, idx):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
-
-        return _PACKAGE.object._read_hoc_template_var(
-            self._owner(), self._name, self._idx
-        )
-
-    def __setitem__(self, idx, value):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
-
-        _PACKAGE.object._write_hoc_template_var(
-            self._owner(), self._name, value, self._idx
-        )
-
-    def __repr__(self):
-        obj = self._obj()
-        clsname = getattr(obj, "_class_name", "?")
-        suffix = "".join(f"[{i}]" for i in _subscripts(self._idx))
-        return f"<NrnRef to HOC template {clsname}.{self._name}{suffix}>"
-
-
-class NrnHocTemplateStrRef(NrnRef):
-    """``obj._ref_<strdef>`` of a HOC template object: ``[0]`` reads and
-    writes the strdef, as NEURON's string reference does.
-
-    It cannot be passed to HOC: that needs the strdef's ``char**``, which no
-    C API gives. Holds the object as a weakref.
-    """
+class _TemplateMemberRef(_ScalarRef):
+    """Weakref-backed view of a user HOC template member."""
 
     __slots__ = ("_obj", "_name")
 
@@ -693,27 +646,69 @@ class NrnHocTemplateStrRef(NrnRef):
             raise ReferenceError("Referenced object no longer exists")
         return obj
 
+
+class NrnHocTemplateVarRef(_TemplateMemberRef):
+    """Safe scalar view of a user HOC template's numeric dataspace member.
+
+    The public property-pointer API is only valid for C++ template properties;
+    using it on a pure HOC template dereferences a null ``steer`` callback.
+    Python-side reads and writes therefore use the same HOC trampolines as
+    ``Object`` attribute access. A public dataspace-pointer API is still needed
+    before this ref can be pushed to HOC calls such as ``Vector.record``.
+    """
+
+    __slots__ = ("_idx",)
+
+    def __init__(self, obj, name, idx=None):
+        super().__init__(obj, name)
+        self._idx = idx
+
+    def _push(self, count=_SCRATCH):
+        raise NotImplementedError(
+            "pushing a reference to a user HOC-template variable requires "
+            "a public object-dataspace pointer API (gap-34)"
+        )
+
+    def _get(self):
+        return _PACKAGE.object._read_hoc_template_var(
+            self._owner(), self._name, self._idx
+        )
+
+    def _set(self, value):
+        _PACKAGE.object._write_hoc_template_var(
+            self._owner(), self._name, value, self._idx
+        )
+
+    def __repr__(self):
+        clsname = getattr(self._obj(), "_class_name", "?")
+        suffix = "".join(f"[{i}]" for i in _subscripts(self._idx))
+        return f"<NrnRef to HOC template {clsname}.{self._name}{suffix}>"
+
+
+class NrnHocTemplateStrRef(_TemplateMemberRef):
+    """``obj._ref_<strdef>`` of a HOC template object: ``[0]`` reads and
+    writes the strdef, as NEURON's string reference does.
+
+    It cannot be passed to HOC: that needs the strdef's ``char**``, which no
+    C API gives. Holds the object as a weakref.
+    """
+
+    __slots__ = ()
+
     def _push(self, count=_SCRATCH):
         raise NotImplementedError(
             f"a reference to strdef '{self._name}' of a HOC template object "
             "cannot be passed to HOC"
         )
 
-    def __getitem__(self, idx):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
-
+    def _get(self):
         return _PACKAGE.object._read_hoc_template_string(self._owner(), self._name)
 
-    def __setitem__(self, idx, value):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
-
+    def _set(self, value):
         _PACKAGE.object._write_hoc_template_string(self._owner(), self._name, value)
 
     def __repr__(self):
-        obj = self._obj()
-        clsname = getattr(obj, "_class_name", "?")
+        clsname = getattr(self._obj(), "_class_name", "?")
         return f"<NrnRef to HOC template {clsname}.{self._name}>"
 
 
@@ -751,7 +746,7 @@ class NrnTopStrRef(NrnRef):
         return f'<hoc ref pstr "{self[0]}">'  # NEURON's text
 
 
-class NrnVectorElementRef(NrnRef):
+class NrnVectorElementRef(_ScalarRef):
     """Pointer to element ``i`` of a Vector, ``vec._ref_x[i]``.
 
     Pushed as the address in the Vector's data, as NEURON's pointer is; it
@@ -775,18 +770,12 @@ class NrnVectorElementRef(NrnRef):
         )
 
     def _push(self, count=_SCRATCH):
-        address = self._address()
-        count[0] += 1
-        _nrn_double_ptr_push(address)
+        _push_double_ptr(self._address(), count)
 
-    def __getitem__(self, idx):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
+    def _get(self):
         return self._address()[0]
 
-    def __setitem__(self, idx, value):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
+    def _set(self, value):
         self._address()[0] = float(value)
 
     def __repr__(self):
@@ -842,9 +831,7 @@ class NrnDoubleArrayElementRef(NrnRef):
         )
 
     def _push(self, count=_SCRATCH):
-        address = self._address()
-        count[0] += 1
-        _nrn_double_ptr_push(address)
+        _push_double_ptr(self._address(), count)
 
     def __getitem__(self, idx):
         return self._address(idx)[0]
@@ -899,8 +886,7 @@ class NrnMatrixElementRef(NrnRef):
             _ERR_BUF_SIZE,
         ):
             raise RuntimeError(err.value.decode("utf-8", "replace"))
-        count[0] += 1
-        _nrn_double_ptr_push(ptr)
+        _push_double_ptr(ptr, count)
 
     def __getitem__(self, idx):
         return float(self._matrix.getval(*self._element(idx)))
@@ -948,9 +934,6 @@ class NrnArrayPropertyRef(NrnRef):
     def _push(self, count=_SCRATCH):
         self[0]._push(count)
 
-    def _pop(self):
-        _nrn_double_ptr_pop()
-
     def __repr__(self):
         # Not owner.hname(): a template member named hname would be that.
 
@@ -959,7 +942,7 @@ class NrnArrayPropertyRef(NrnRef):
         )
 
 
-class NrnDoubleRef(NrnRef):
+class NrnDoubleRef(_ScalarRef):
     """Fresh anonymous double cell, like real NEURON's ``h.ref(3.0)``.
 
     Owns a Python ``c_double`` and pushes its address as a HOC ``$&1``
@@ -977,22 +960,19 @@ class NrnDoubleRef(NrnRef):
         return f"<NrnDoubleRef {self._cell.value!r}>"
 
     def _push(self, count=_SCRATCH):
-        ptr = ctypes.cast(ctypes.byref(self._cell), ctypes.POINTER(ctypes.c_double))
-        count[0] += 1
-        _nrn_double_ptr_push(ptr)
+        _push_double_ptr(
+            ctypes.cast(ctypes.byref(self._cell), ctypes.POINTER(ctypes.c_double)),
+            count,
+        )
 
-    def __getitem__(self, idx):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
+    def _get(self):
         return self._cell.value
 
-    def __setitem__(self, idx, value):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
+    def _set(self, value):
         self._cell.value = float(value)
 
 
-class NrnRawDoubleRef(NrnRef):
+class NrnRawDoubleRef(_ScalarRef):
     """A reference to a double at a raw address, e.g. a numpy array element.
 
     NEURON's ``numpy_element_ref(array, i)`` (no bounds checking). Holds the
@@ -1009,18 +989,14 @@ class NrnRawDoubleRef(NrnRef):
         return f"<NrnRawDoubleRef 0x{self._address:x}>"
 
     def _push(self, count=_SCRATCH):
-        ptr = ctypes.cast(self._address, ctypes.POINTER(ctypes.c_double))
-        count[0] += 1
-        _nrn_double_ptr_push(ptr)
+        _push_double_ptr(
+            ctypes.cast(self._address, ctypes.POINTER(ctypes.c_double)), count
+        )
 
-    def __getitem__(self, idx):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
+    def _get(self):
         return ctypes.c_double.from_address(self._address).value
 
-    def __setitem__(self, idx, value):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
+    def _set(self, value):
         ctypes.c_double.from_address(self._address).value = float(value)
 
 
@@ -1031,7 +1007,7 @@ def numpy_element_ref(numpy_array, index):
     return NrnRawDoubleRef(address, numpy_array)
 
 
-class NrnStrRef(NrnRef):
+class NrnStrRef(_ScalarRef):
     """Fresh anonymous string cell, like real NEURON's ``h.ref('')``.
 
     Backs a libc-``strdup`` ``char*`` (a ``c_void_p`` cell) and pushes the
@@ -1048,7 +1024,7 @@ class NrnStrRef(NrnRef):
     new. ``__del__`` frees the final buffer.
     """
 
-    __slots__ = ("_cell",)
+    __slots__ = ("_cell", "_nrn_guard", "__weakref__")  # see _release
 
     def __init__(self, value=""):
         if isinstance(value, bytes):
@@ -1057,6 +1033,8 @@ class NrnStrRef(NrnRef):
             data = str(value).encode("utf-8")
         libc = _get_libc()
         self._cell = ctypes.c_void_p(libc.strdup(data))
+        if type(self).__del__ is not _STR_REF_DEL:  # need not call ours
+            _release.keep(self, _free_str_cell, self._cell)
 
     def __repr__(self):
         return f"<NrnStrRef {self[0]!r}>"
@@ -1071,34 +1049,46 @@ class NrnStrRef(NrnRef):
     def _pop(self):
         _nrn_str_pop()
 
-    def __getitem__(self, idx):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
+    def _get(self):
         if not self._cell.value:
             return ""
         return ctypes.string_at(self._cell.value).decode("utf-8")
 
-    def __setitem__(self, idx, value):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
-        if isinstance(value, bytes):
-            data = value
-        else:
-            data = str(value).encode("utf-8")
+    def _set(self, value):
+        data = value if isinstance(value, bytes) else str(value).encode("utf-8")
         libc = _get_libc()
         old = self._cell.value
         self._cell.value = libc.strdup(data)
         if old:
             libc.free(old)
 
-    def __del__(self):
+    def __del__(self, _finalizing=sys.is_finalizing):
+        if _finalizing():  # as Object.__del__
+            return
         # Guarded for a half-constructed instance (strdup or _get_libc failed).
         cell = getattr(self, "_cell", None)
-        if cell is not None and cell.value:
-            try:
-                _get_libc().free(cell.value)
-            except Exception:
-                pass
+        if cell is None:
+            return
+        if type(self).__del__ is not _STR_REF_DEL and _release.has_token(self):
+            return  # a subclass __del__ called this; the token releases
+        if _release.IN_GC[0]:  # later finalizers of the pass may use or fill it
+            _release.defer(self, _free_str_cell, cell)
+        else:
+            _free_str_cell(cell)
+
+
+def _free_str_cell(cell):
+    ptr = cell.value
+    if ptr:
+        cell.value = None  # an explicit __del__() call frees once
+        try:
+            _get_libc().free(ptr)
+        except Exception:
+            pass
+
+
+_STR_REF_DEL = NrnStrRef.__del__
+_release.hide(NrnStrRef)
 
 
 def _release_object(obj):
@@ -1115,7 +1105,7 @@ def _release_object(obj):
         _PACKAGE._bump_model_epoch()
 
 
-class NrnObjectRef(NrnRef):
+class NrnObjectRef(_ScalarRef):
     """Fresh anonymous object cell, like real NEURON's ``h.ref(obj)`` / ``h.ref(None)``.
 
     Holds an ``Object*`` cell (NULL for ``None``) and pushes its address as a
@@ -1131,10 +1121,12 @@ class NrnObjectRef(NrnRef):
     as the original Python value, not a second HOC wrapper.
     """
 
-    __slots__ = ("_cell",)
+    __slots__ = ("_cell", "_nrn_guard", "__weakref__")  # see _release
 
     def __init__(self, value=None):
         self._cell = ctypes.c_void_p(0)
+        if type(self).__del__ is not _OBJECT_REF_DEL:  # need not call ours
+            _release.keep(self, _release_object_cell, self._cell)
         self[0] = value
 
     def __repr__(self):
@@ -1148,9 +1140,7 @@ class NrnObjectRef(NrnRef):
     def _pop(self):
         _discard_object_stack_value()
 
-    def __getitem__(self, idx):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
+    def _get(self):
         ptr = self._cell.value
         if not ptr:
             return None
@@ -1164,10 +1154,7 @@ class NrnObjectRef(NrnRef):
         # unequal to its source.
         return _PACKAGE.utils._wrap_owned_object(ptr)
 
-    def __setitem__(self, idx, value):
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
-
+    def _set(self, value):
         old = self._cell.value
         if value is None:
             new_ptr = None
@@ -1181,18 +1168,31 @@ class NrnObjectRef(NrnRef):
         if old:
             _release_object(old)  # release the old content
 
-    def __del__(self):
+    def __del__(self, _finalizing=sys.is_finalizing):
         # Release the cell's one reference. Guarded like Object.__del__ against
         # interpreter teardown and half-constructed instances.
-        if (
-            getattr(sys, "meta_path", None) is None
-            or getattr(sys, "modules", None) is None
-        ):
+        if _finalizing():
             return
         cell = getattr(self, "_cell", None)
-        if cell is None or not cell.value:
+        if cell is None:
             return
+        if type(self).__del__ is not _OBJECT_REF_DEL and _release.has_token(self):
+            return  # a subclass __del__ called this; the token releases
+        if _release.IN_GC[0]:  # later finalizers of the pass may use or fill it
+            _release.defer(self, _release_object_cell, cell)
+        elif cell.value:
+            _release_object_cell(cell)
+
+
+def _release_object_cell(cell):
+    ptr = cell.value
+    if ptr:
+        cell.value = None  # an explicit __del__() call releases once
         try:
-            _release_object(cell.value)
+            _release_object(ptr)
         except Exception:
             pass
+
+
+_OBJECT_REF_DEL = NrnObjectRef.__del__
+_release.hide(NrnObjectRef)

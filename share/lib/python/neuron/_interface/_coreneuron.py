@@ -15,11 +15,6 @@ import traceback
 
 _MODULE = "neuron.coreneuron"
 
-# Keep the callbacks alive for as long as the core can call them.
-_mn_nrncore_enable_cb = None
-_mn_nrncore_file_mode_cb = None
-_mn_nrncore_arg_cb = None
-
 
 def _opt_value(option):
     """int(neuron.coreneuron.<option>); 0 without the module, -1 on error."""
@@ -31,14 +26,6 @@ def _opt_value(option):
     except BaseException:
         traceback.print_exc()
         return -1
-
-
-def _enable_value():
-    return _opt_value("enable")
-
-
-def _file_mode_value():
-    return _opt_value("file_mode")
 
 
 def _nrncore_arg(tstop):
@@ -66,26 +53,25 @@ def _nrncore_arg(tstop):
 
 
 def register(libnrniv):
-    global _mn_nrncore_enable_cb, _mn_nrncore_file_mode_cb, _mn_nrncore_arg_cb
+    from .api import _CFUNCTYPE_KEEPALIVE
+
+    int_hook = ctypes.CFUNCTYPE(ctypes.c_int)
+    hooks = (
+        ("nrnpy_nrncore_enable_value_p_", int_hook, lambda: _opt_value("enable")),
+        ("nrnpy_nrncore_file_mode_value_p_", int_hook, lambda: _opt_value("file_mode")),
+        (
+            "nrnpy_nrncore_arg_p_",
+            ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_double),
+            _nrncore_arg,
+        ),
+    )
     try:
-        enable_slot = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_nrncore_enable_value_p_")
-        file_mode_slot = ctypes.c_void_p.in_dll(
-            libnrniv, "nrnpy_nrncore_file_mode_value_p_"
-        )
-        arg_slot = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_nrncore_arg_p_")
+        slots = [ctypes.c_void_p.in_dll(libnrniv, sym) for sym, _, _ in hooks]
     except ValueError:
         return  # a core built without dlfcn support has no CoreNEURON launcher
-    int_hook = ctypes.CFUNCTYPE(ctypes.c_int)
-    if not enable_slot.value:
-        _mn_nrncore_enable_cb = int_hook(_enable_value)
-        enable_slot.value = ctypes.cast(_mn_nrncore_enable_cb, ctypes.c_void_p).value
-    if not file_mode_slot.value:
-        _mn_nrncore_file_mode_cb = int_hook(_file_mode_value)
-        file_mode_slot.value = ctypes.cast(
-            _mn_nrncore_file_mode_cb, ctypes.c_void_p
-        ).value
-    if not arg_slot.value:
-        _mn_nrncore_arg_cb = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_double)(
-            _nrncore_arg
-        )
-        arg_slot.value = ctypes.cast(_mn_nrncore_arg_cb, ctypes.c_void_p).value
+    for slot, (_, ctype, fn) in zip(slots, hooks):
+        if not slot.value:
+            cb = ctype(fn)
+            # Keep the callbacks alive for as long as the core can call them.
+            _CFUNCTYPE_KEEPALIVE.append(cb)
+            slot.value = ctypes.cast(cb, ctypes.c_void_p).value

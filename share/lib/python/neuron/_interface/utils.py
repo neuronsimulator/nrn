@@ -1,5 +1,6 @@
 """Helpers: FuncWrapper, symbol table iteration, argument pushing."""
 import ctypes
+import inspect
 import operator
 from collections.abc import Mapping
 
@@ -136,6 +137,34 @@ class FuncWrapper:
         return _function_order(self, other, operator.ge)
 
 
+class _CallsFunc(property):
+    """_HocFunction.__call__. A call takes __call__ from the type and calls
+    what this property returns, the wrapper's _func: it runs with no
+    FuncWrapper.__call__ frame in front (property's own C __get__). Taken
+    from the class, as type(n.sin).__call__(n.sin, x), it is called itself."""
+
+    def __call__(self, wrapper, *args, **kwargs):
+        return wrapper._func(*args, **kwargs)
+
+
+# n.<name> of a top-level HOC function. Its _func is NEURON.__getattr__'s
+# nrn_func, which refuses a wrong keyword itself.
+class _HocFunction(FuncWrapper):
+    __slots__ = ()
+    # A class body sets __doc__ itself; keep FuncWrapper's help-text property.
+    __doc__ = FuncWrapper.__dict__["__doc__"]
+    __call__ = _CallsFunc(operator.attrgetter("_func"))
+    # inspect.signature's answer stays FuncWrapper's (and NEURON's).
+    __signature__ = inspect.signature(lambda *args, **kwargs: None)
+
+    def __init__(self, func, name):
+        self._func = func
+        self._name = name
+        self._doc = None
+        self._doc_key = self._key = name
+        self._fallback_doc = f"NEURON top-level function: n.{name}()"
+
+
 class _Singleton(type):
     # Standard singleton metaclass. Used by NEURON (see __init__.py).
     _instances = {}
@@ -205,9 +234,29 @@ def class_symbol(class_name):
 
 # Point-process status per HOC class name. The MechanismType scan runs once
 # per class; make_pointprocess turns a HOC template into one (forget_class).
-# MechanismType is seeded: the scan's own attribute reads on it come back
-# through this check.
-_IS_POINT_PROCESS = {"MechanismType": False}
+# Built-in non-point-process classes are seeded (HOC forbids redefining them):
+# avoids a ~450 us MechanismType(1) scan on first Vector/CVode/List wrap.
+_BUILTINS_NON_PP = frozenset(
+    (
+        "MechanismType",
+        "Vector",
+        "List",
+        "SectionList",
+        "CVode",
+        "NetCon",
+        "Random",
+        "Matrix",
+        "File",
+        "ParallelContext",
+        "FInitializeHandler",
+        "StringFunctions",
+        "RangeVarPlot",
+        "PlotShape",
+        "Shape",
+        "Graph",
+    )
+)
+_IS_POINT_PROCESS = dict.fromkeys(_BUILTINS_NON_PP, False)
 # ARTIFICIAL_CELL point processes, recorded by the same scan.
 _IS_ARTIFICIAL = set()
 
@@ -307,7 +356,7 @@ READ_ONLY_METHODS = {
 def forget_class(class_name):
     """Drop the cached method table and point-process status of a HOC class."""
     _CLASS_METHODS_CACHE.pop(class_name, None)
-    if class_name != "MechanismType":
+    if class_name not in _BUILTINS_NON_PP:
         _IS_POINT_PROCESS.pop(class_name, None)
         _IS_ARTIFICIAL.discard(class_name)
 
@@ -356,6 +405,10 @@ def list_methods(obj):
         class_name = obj
     else:
         class_name = obj._class_name
+    if _IS_POINT_PROCESS.get(class_name) is False:
+        cached = _CLASS_METHODS_CACHE.get(class_name)
+        if cached is not None:
+            return cached
     if is_point_process_class(class_name) and _nrn_method_symbol(obj._obj, b"nsingle"):
         # Only a KSChan point process has nsingle (member_func in kschan.cpp);
         # no public flag says "this class is a KSChan". Another class with a
@@ -408,6 +461,9 @@ def _new_python_object(value):
     return obj_ptr
 
 
+_FUNC_TYPES = (type(lambda: None), type(len))
+
+
 def _is_python_object_arg(value):
     # Preserve numeric coercion for scalar protocols, but not containers
     # (notably singleton numpy arrays, which float() can otherwise collapse).
@@ -418,6 +474,10 @@ def _is_python_object_arg(value):
         or hasattr(kind, "__len__")
         or not (hasattr(kind, "__float__") or hasattr(kind, "__index__"))
     )
+
+
+# The descriptors of 0 to 7 plain numbers, made once.
+_DOUBLE_DESCS = tuple((("double", None),) * i for i in range(8))
 
 
 def _push_args(args, state):
@@ -452,12 +512,23 @@ def _push_args(args, state):
     # runs before any push (an int too large to convert raises there). The
     # count in *state* rises right before each push, as in pass 2 below, so
     # the caller's ``_pop_args(state)`` rolls back whatever was pushed.
+    n = len(args)
+    if n == 1 and (a0 := args[0]).__class__ in (float, int):
+        v0 = float(a0)
+        state[:] = [0, _DOUBLE_DESCS[1]]
+        try:
+            state[0] = 1
+            _nrn_double_push(v0)
+        except BaseException:
+            _pop_args(state)
+            raise
+        return [], None
     for arg in args:
         if type(arg) is not float and type(arg) is not int:
             break
     else:
         values = [float(arg) for arg in args]
-        state[:] = [0, (("double", None),) * len(values)]
+        state[:] = [0, _DOUBLE_DESCS[n] if n < 8 else (("double", None),) * n]
         try:
             for value in values:
                 state[0] += 1
@@ -474,7 +545,23 @@ def _push_args(args, state):
     # PASS 1: resolve/validate only, no pushes.
     try:
         for arg in args:
-            if isinstance(arg, (int, float)):
+            arg_t = type(arg)
+            if arg_t is float or arg_t is int:
+                descriptors.append(("double", float(arg)))
+            elif arg_t in _FUNC_TYPES:
+                descriptors.append(("owned_object", _new_python_object(arg)))
+            elif arg is None:
+                descriptors.append(("object", None))
+            elif arg_t is str:
+                if not arg.isascii():
+                    # NEURON's hocobj_pushargs: HOC string arguments are ASCII.
+                    raise RuntimeError(
+                        "hoc_execerror: python string arg cannot decode into c_str"
+                    )
+                c_arg = ctypes.c_char_p(arg.encode("utf-8"))
+                temp_strs.append(c_arg)
+                descriptors.append(("str", ctypes.pointer(c_arg)))
+            elif isinstance(arg, (int, float)):
                 # bool is an int subclass, so it follows HOC's double path.
                 descriptors.append(("double", float(arg)))
             elif isinstance(arg, _PACKAGE.sections.Segment):
@@ -482,12 +569,8 @@ def _push_args(args, state):
                 _check_segment_arg(arg)
                 seg_sec = arg.sec
                 descriptors.append(("double", float(arg.x)))
-            elif arg is None:
-                descriptors.append(("object", None))
             elif isinstance(arg, _PACKAGE.object.Object):
                 descriptors.append(("object", arg._obj))
-            elif isinstance(arg, NrnRef):
-                descriptors.append(("ref", arg))
             elif isinstance(arg, (str, bytes)):
                 if isinstance(arg, str) and not arg.isascii():
                     # NEURON's hocobj_pushargs: HOC string arguments are ASCII.
@@ -498,6 +581,8 @@ def _push_args(args, state):
                 c_arg = ctypes.c_char_p(b)
                 temp_strs.append(c_arg)
                 descriptors.append(("str", ctypes.pointer(c_arg)))
+            elif isinstance(arg, NrnRef):
+                descriptors.append(("ref", arg))
             elif _is_python_object_arg(arg):
                 if isinstance(arg, _PythonObjectArg):
                     arg = arg.value

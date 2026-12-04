@@ -6,6 +6,7 @@ import builtins
 import contextlib
 import ctypes
 import numbers
+import operator
 import pkgutil
 import sys
 import traceback
@@ -20,11 +21,17 @@ from .api import (
     _decode_hoc_string,
     _user_tb,
     _is_hoc_number,
+    _CFUNCTYPE_KEEPALIVE,
     hoc_call_depth,
     hoc_locked,
     symbol_array_dims,
-    _ERR_BUF,
-    _ERR_BUF_SIZE,
+    _C_INTS,
+    _C_INT_0,
+    _ERR_BUFS,
+    _ERR_BUF_SIZE_C,
+    _HOC_DEPTH,
+    _AFTER_HOC,
+    _run_after_hoc,
     NRN_RUNNING,
     PROVIDER_HOOKS,
     _METHODS_CALL_FUNC_OFFSET,
@@ -71,6 +78,7 @@ from .api import (
     _nrn_symbol_is_array,
     _nrn_symbol_object_get,
     _nrn_symbol_str_get,
+    _nrn_symbol_subtype,
     _nrn_symbol_type,
     _structure_change_cnt,
     _top_level_symbol,
@@ -106,6 +114,7 @@ from .object import (
     Object,
     SectionList,
     Vector,
+    _HOC_STRING_ESCAPES,
     _TemplateSectionArray,
     _resolve_template_section,
 )
@@ -123,7 +132,7 @@ from .utils import (
     _name_error,
     READ_ONLY_FUNCTIONS,
     TEMPLATE_CONVERTERS,
-    FuncWrapper,
+    _HocFunction,
     _NO_SEC,
     _check_sec_kwarg,
     _is_python_object_arg,
@@ -146,6 +155,25 @@ from . import utils as _utils
 _template_section_capture = ctypes.c_void_p(0)
 
 
+def _reg_hoc_func(name_bytes, fn):
+    """Register a no-arg C callback as a type-280 HOC function and keep it alive."""
+    cb = ctypes.CFUNCTYPE(None)(fn)
+    # Keep-alive: NEURON stores only the raw pointer, so the trampoline must
+    # not be garbage-collected.
+    _CFUNCTYPE_KEEPALIVE.append(cb)
+    _nrn_register_function(ctypes.cast(cb, ctypes.c_void_p), name_bytes, 280)
+    return cb
+
+
+def _reg_methods_slot(offset, sig, fn):
+    """Wrap *fn* as a CFUNCTYPE(*sig), keep it alive (as _reg_hoc_func), and
+    install it into the methods slot at *offset*."""
+    cb = ctypes.CFUNCTYPE(*sig)(fn)
+    _CFUNCTYPE_KEEPALIVE.append(cb)
+    _install_methods_slot(offset, cb)
+    return cb
+
+
 def _register_template_section_callback():
     """Register `_mn_capture_cas()`, which stores cas() in _template_section_capture.
 
@@ -159,16 +187,7 @@ def _register_template_section_callback():
         _nrn_hoc_ret()
         _nrn_double_push(0.0)
 
-    cb_type = ctypes.CFUNCTYPE(None)
-    # Keep-alive: NEURON stores only the raw pointer, so the trampoline must
-    # not be garbage-collected.
-    global _mn_capture_cas_cb
-    _mn_capture_cas_cb = cb_type(_capture_cas)
-    _nrn_register_function(
-        ctypes.cast(_mn_capture_cas_cb, ctypes.c_void_p),
-        b"_mn_capture_cas",
-        280,
-    )
+    _reg_hoc_func(b"_mn_capture_cas", _capture_cas)
 
 
 _register_template_section_callback()
@@ -257,6 +276,21 @@ def _raise_pending_callback_exc():
             del exc  # its traceback holds this frame: a cycle until a gc
 
 
+def _drop_caught_callback_exc():
+    """After n.execute1(): it caught the HOC error of a callback that failed in
+    its call, as NEURON's execute1 does, so the exception that callback left is
+    printed, as NEURON printed it, and not raised; True then. Not one stashed
+    by an outer call's callback (at a lower depth), and not a SystemExit or a
+    KeyboardInterrupt, which the call raises."""
+    global _pending_callback_exc
+    exc = _pending_callback_exc
+    if isinstance(exc, Exception) and _pending_callback_depth >= hoc_call_depth():
+        _pending_callback_exc = None
+        _print_exception(exc)
+        return True
+    return False
+
+
 def _callback_failed(exc, hoc_error, other=_print_exception):
     """Handle *exc* from a Python callback core called, as nrnpy_p2h.cpp does.
 
@@ -326,15 +360,8 @@ def _register_nrnpython_callback():
             _nrn_hoc_ret()
             _nrn_double_push(status)
 
-    cb_type = ctypes.CFUNCTYPE(None)
-    global _mn_nrnpython_cb
-    _mn_nrnpython_cb = cb_type(_nrnpython_callback)
-    _nrn_register_function(
-        ctypes.cast(_mn_nrnpython_cb, ctypes.c_void_p),
-        b"nrnpython",
-        280,
-    )
-    _install_methods_slot(_METHODS_HOC_NRNPYTHON_OFFSET, _mn_nrnpython_cb)
+    cb = _reg_hoc_func(b"nrnpython", _nrnpython_callback)
+    _install_methods_slot(_METHODS_HOC_NRNPYTHON_OFFSET, cb)
 
 
 if not NRN_RUNNING:  # else the launcher's nrnpython()
@@ -412,11 +439,11 @@ def _register_mpi_alltoall_type():
                 _stash_callback_exc(exc)
             return None
 
-    global _mn_alltoall_type_cb
-    _mn_alltoall_type_cb = ctypes.CFUNCTYPE(
-        ctypes.c_void_p, ctypes.c_int, ctypes.c_int
-    )(_alltoall_type)
-    _install_methods_slot(_METHODS_MPI_ALLTOALL_TYPE_OFFSET, _mn_alltoall_type_cb)
+    _reg_methods_slot(
+        _METHODS_MPI_ALLTOALL_TYPE_OFFSET,
+        (ctypes.c_void_p, ctypes.c_int, ctypes.c_int),
+        _alltoall_type,
+    )
 
 
 _register_mpi_alltoall_type()
@@ -445,7 +472,7 @@ def _register_praxis_efun():
     a KeyboardInterrupt is printed and only scores the point 1e9.
     """
 
-    def _praxis_efun(callable_obj, vec_obj):
+    def _praxis_efun_inner(callable_obj, vec_obj):
         if _pending_callback_exc is None:
             try:
                 efun = _unwrap_pythonobject(callable_obj)
@@ -471,11 +498,20 @@ def _register_praxis_efun():
         _stoprun.value = 1
         return 1e9
 
-    global _mn_praxis_efun_cb
-    _mn_praxis_efun_cb = ctypes.CFUNCTYPE(
-        ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p
-    )(_at_top_level(_praxis_efun))
-    _install_methods_slot(_METHODS_PRAXIS_EFUN_OFFSET, _mn_praxis_efun_cb)
+    def _praxis_efun(callable_obj, vec_obj):
+        if _hoc_thisobject.value:
+            return _call_at_top_level(_praxis_efun_inner, (callable_obj, vec_obj))
+        global _MODEL_EPOCH
+        _MODEL_EPOCH += 1
+        if MEMB_COUNT.value != MEMB_SEEN[0]:
+            check_symbols()
+        return _praxis_efun_inner(callable_obj, vec_obj)
+
+    _reg_methods_slot(
+        _METHODS_PRAXIS_EFUN_OFFSET,
+        (ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p),
+        _praxis_efun,
+    )
 
 
 _register_praxis_efun()
@@ -498,11 +534,11 @@ def _register_opaque_obj2pyobj():
             pass
         return None
 
-    global _mn_opaque_obj2pyobj_cb
-    _mn_opaque_obj2pyobj_cb = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p)(
-        _opaque_obj2pyobj
+    _reg_methods_slot(
+        _METHODS_OPAQUE_OBJ2PYOBJ_OFFSET,
+        (ctypes.c_void_p, ctypes.c_void_p),
+        _opaque_obj2pyobj,
     )
-    _install_methods_slot(_METHODS_OPAQUE_OBJ2PYOBJ_OFFSET, _mn_opaque_obj2pyobj_cb)
 
 
 _register_opaque_obj2pyobj()
@@ -557,7 +593,9 @@ def _register_call_func():
                     perr[0] = 1
                 return 0.0
             result = _unwrap_pythonobject(func_obj)(*args)
-            value = float(result) if isinstance(result, numbers.Real) else 0.0
+            # The float check first: isinstance with an ABC costs ~250 ns.
+            real = result.__class__ is float or isinstance(result, numbers.Real)
+            value = float(result) if real else 0.0
             if perr:
                 perr[0] = 0
             return value
@@ -570,12 +608,11 @@ def _register_call_func():
                 _callback_failed(exc, _failed, _failed)
             return 0.0
 
-    # Its own name: _mn_call_func_cb keeps Vector.apply's callback alive.
-    global _mn_methods_call_func_cb
-    _mn_methods_call_func_cb = ctypes.CFUNCTYPE(
-        ctypes.c_double, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int)
-    )(_at_top_level(_call_func))
-    _install_methods_slot(_METHODS_CALL_FUNC_OFFSET, _mn_methods_call_func_cb)
+    _reg_methods_slot(
+        _METHODS_CALL_FUNC_OFFSET,
+        (ctypes.c_double, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int)),
+        _at_top_level(_call_func),
+    )
     return _pop_value
 
 
@@ -750,9 +787,7 @@ def _register_gui_methods():
             hoccommand_exec_strret,
         ),
     ):
-        callback = ctypes.CFUNCTYPE(*signature)(_at_top_level(function))
-        api._CFUNCTYPE_KEEPALIVE.append(callback)
-        api._install_methods_slot(offset, callback)
+        _reg_methods_slot(offset, signature, _at_top_level(function))
 
 
 _register_gui_methods()
@@ -970,11 +1005,7 @@ def _register_pc_pyjob():
         _nrn_hoc_ret()
         _nrn_double_push(token)
 
-    global _mn_pyjob_cb
-    _mn_pyjob_cb = ctypes.CFUNCTYPE(None)(_pyjob)
-    _nrn_register_function(
-        ctypes.cast(_mn_pyjob_cb, ctypes.c_void_p), b"_mn_pyjob", 280
-    )
+    _reg_hoc_func(b"_mn_pyjob", _pyjob)
 
 
 _register_pc_pyjob()
@@ -1204,9 +1235,7 @@ def _distance_location(arg):
     (an rxd NodeList), gives that Segment. Anything else is passed on, for
     HOC's distance to accept or reject in NEURON's order.
     """
-    from numbers import Number
-
-    if arg is _DISTANCE_MISSING or isinstance(arg, (Number, Segment)):
+    if arg is _DISTANCE_MISSING or isinstance(arg, (numbers.Number, Segment)):
         return arg
     item = arg[0] if isinstance(arg, list) and len(arg) == 1 else arg
     segment = getattr(item, "segment", None)
@@ -1409,11 +1438,212 @@ def _top_level_getattribute(self, name):
     return getattr(self, name)
 
 
+# Read through class properties (see _STATIC_GLOBALS), but values of the
+# instance: the class itself has no such attribute, as in NEURON.
+_STATIC_GLOBAL_NAMES = frozenset(("t", "dt", "celsius", "secondorder", "stoprun"))
+
+
 class _TopLevelMeta(_Singleton):
     def __getattribute__(cls, name):
         if name == "__getattribute__":
             return _top_level_getattribute
+        if name in _STATIC_GLOBAL_NAMES:
+            raise AttributeError(
+                f"type object {cls.__name__!r} has no attribute {name!r}"
+            )
         return super().__getattribute__(name)
+
+
+def _no_delete(self, name):
+    raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+
+def _top_level_function(name, _type):
+    """What ``n.<name>(...)`` runs for the HOC function *name* of type code
+    *_type* (one of NEURON._function_types). What depends only on the two is
+    decided here, once, not in each call."""
+    is_bltin = _type == TYPES.BLTIN
+    # Any call may change model structure (delete_section, insert, user procs,
+    # HOC an event runs inside fadvance, which no Python entry sees), so it
+    # bumps the epoch as NEURON.__call__ does. This also catches a warm
+    # allsec() after n.delete_section(sec=s), which may not move the head-link
+    # fingerprint. Not a math built-in or a call in utils.READ_ONLY_FUNCTIONS.
+    bumps = not is_bltin and name not in READ_ONLY_FUNCTIONS
+    # A failed math built-in has popped its argument, except on a core that
+    # reads it in place (nrn 6f7f23beb), which PROVIDER_HOOKS marks: it keeps
+    # it for _pop_args.
+    bltin_pops = is_bltin and not PROVIDER_HOOKS
+    # A PROCEDURE's result is the sentinel 0.0 hoc_procret pushes
+    # (oc/code.cpp:1540, "will be popped immediately"). The HOC parser pops it
+    # for statements; API-level calls must pop it here. Otherwise every
+    # continuerun/run/step/advance leaks a slot and the 1000-deep operand stack
+    # (hoc_nstack, oc/code.cpp:422) overflows after ~1000 calls. Covered by
+    # tests/stress/. Legacy returns the popped 0.0.
+    pops_double = _type not in (TYPES.STRINGFUNC, TYPES.OBJECTFUNC, TYPES.OBFUNCTION)
+    converted = TEMPLATE_CONVERTERS.get(name)
+    catches = name == "execute1"  # returns 0 when its statement fails
+    # The symbol each call would look up, looked up once: at the top level the
+    # answer never changes. Core never frees a function's symbol in the
+    # top-level or built-in table (hoc_free_list runs on parser, template and
+    # private tables only; KSChan frees range variables), a redefined proc or
+    # func keeps its symbol (hoc_define, oc/code.cpp), and a name is in the
+    # top-level table once, before the built-ins (hoc_lookup, oc/symbol.cpp;
+    # nrn_register_function appends a second one). A template may have a
+    # member of the name (even `proc fadvance()`), but the Python HOC runs
+    # from a template's method runs at the top level too
+    # (api._call_at_top_level).
+    symbol = _top_level_symbol(name.encode("utf-8"))
+    # A call with no arguments and no sec= of a function with a double result:
+    # nothing to check, push or roll back, so the path below is cut to that.
+    bare = pops_double and not is_bltin and not catches
+
+    def nrn_func(*args, sec=_NO_SEC, **kwargs):
+        if bare and not args and sec is _NO_SEC and not kwargs:
+            with HOC_LOCK:
+                depth = _HOC_DEPTH[0]  # as below
+                try:
+                    _HOC_DEPTH[0] = depth + 1
+                    err, err_ptr = _ERR_BUFS[depth + 1]
+                    err[0] = b"\x01"  # the call clears it
+                    try:
+                        ret = _nrn_function_call(
+                            symbol, _C_INT_0, err_ptr, _ERR_BUF_SIZE_C
+                        )
+                        if bumps:
+                            _bump_model_epoch()
+                        if ret:
+                            failed, err = err, None  # no result
+                            _check_nrn_error(ret, failed)
+                        err = None
+                        result = _nrn_double_pop()
+                        if (
+                            _pending_callback_exc is not None
+                            or _praxis_saved_stoprun[0] is not None
+                        ):
+                            _raise_pending_callback_exc()
+                        return result
+                    except BaseException:
+                        _drop_return_slot(err, _nrn_double_pop)
+                        raise
+                    finally:
+                        _hoc_unref_defer()
+                finally:
+                    _HOC_DEPTH[0] = depth
+                    if _AFTER_HOC and not depth:  # gap-107
+                        _run_after_hoc()
+        if kwargs:
+            raise RuntimeError("invalid keyword argument")  # checked first, as NEURON
+        if sec is _NO_SEC:
+            sec = None
+        elif sec is None:
+            raise TypeError("sec is not a Section")
+        # hoc_locked, inline: its frame cost ~0.2 us a call.
+        with HOC_LOCK:
+            # Set inside the try and restored from a local: an exception a
+            # trace function raises at the try line (pdb's quit) leaks nothing.
+            depth = _HOC_DEPTH[0]
+            try:
+                _HOC_DEPTH[0] = depth + 1
+                if is_bltin:
+                    if len(args) != 1:
+                        raise RuntimeError(
+                            "hocobj_call error: hoc_execerror: must be one "
+                            f"argument for {name}"
+                        )
+                    # Only a number is sure to be off the stack when a BLTIN
+                    # raises; see the rollback below.
+                    arg = args[0]
+                    if not isinstance(arg, (int, float)) and not _is_hoc_number(arg):
+                        raise RuntimeError(
+                            f"hocobj_call error: hoc_execerror: {name} takes "
+                            f"a number, not {type(arg).__name__}"
+                        )
+                if sec is not None:
+                    for arg in args:  # a loop: a generator costs ~0.4 us
+                        if isinstance(arg, Segment):
+                            raise ValueError(
+                                "Cannot specify both 'sec' and a Segment argument."
+                            )
+                    # Liveness check before any push; see utils._push_args.
+                    _check_sec_kwarg(sec)
+                err, err_ptr = _ERR_BUFS[depth + 1]
+                # Recorded before each push; see object._construct_hoc_object.
+                pushed = [0]
+                pushed_sec = None
+                narg = len(args)
+                err[0] = b"\x01"  # the call clears it
+                try:
+                    if args:
+                        temp_strs, seg_sec = _utils._push_args(args, pushed)
+                        if sec is None:
+                            sec = seg_sec
+                    if sec is not None:
+                        pushed_sec = [sec._sec]
+                        _nrn_section_push(pushed_sec[0])
+                    if bltin_pops:
+                        # It pops its argument even when it fails. Nothing that
+                        # can take an interrupt (a C call) comes after this.
+                        pushed[0] = 0
+                    ret = _nrn_function_call(
+                        symbol,
+                        _C_INTS[narg] if narg < 16 else narg,
+                        err_ptr,
+                        _ERR_BUF_SIZE_C,
+                    )
+                    if bumps:
+                        _bump_model_epoch()
+                    if converted is not None and narg > converted:
+                        forget_class(str(args[converted]))
+                    if ret:
+                        if not bltin_pops:
+                            # Nothrow restores the stack to after the arg push;
+                            # release those slots (gap-56). A BLTIN that pops
+                            # its argument (released cores) leaves nothing.
+                            _utils._pop_args(pushed)
+                        failed, err = err, None  # no result
+                        _check_nrn_error(ret, failed)
+                    # Each branch marks the result popped right before its raw
+                    # pop: on Python 3.10 a taken jump can take an interrupt,
+                    # and a Python pop wrapper's entry can too (gap-84).
+                    if pops_double:  # a PROCEDURE's sentinel too; see above
+                        err = None
+                        result = _nrn_double_pop()
+                    elif _type == TYPES.STRINGFUNC:
+                        err = None
+                        result = _decode_hoc_string(_nrn_str_pop0())
+                    else:
+                        # OBJECTFUNC (296) = C built-in obfunc, OBFUNCTION
+                        # (284) = HOC `obfunc`: the result is on the object stack.
+                        err = None
+                        result = _wrap_owned_object(_nrn_object_pop())
+                    # After the pop above; see _raise_pending_callback_exc.
+                    if catches and _drop_caught_callback_exc():
+                        # Failed, also where the core ran the statement on
+                        # (a callback a released core does not stop at).
+                        result = 0.0
+                    if (
+                        _pending_callback_exc is not None
+                        or _praxis_saved_stoprun[0] is not None
+                    ):
+                        _raise_pending_callback_exc()
+                    return result
+                except BaseException:
+                    _drop_return_slot(err, _return_slot_pop(_type), pushed)
+                    raise
+                finally:
+                    if pushed_sec:
+                        try:
+                            _pop_pushed_section(pushed_sec)
+                        finally:
+                            if pushed_sec:  # interrupted before the pop
+                                _pop_pushed_section(pushed_sec)
+                    _hoc_unref_defer()
+            finally:
+                _HOC_DEPTH[0] = depth
+                if _AFTER_HOC and not depth:  # gap-107
+                    _run_after_hoc()
+
+    return nrn_func
 
 
 class NEURON(metaclass=_TopLevelMeta):
@@ -1423,7 +1653,7 @@ class NEURON(metaclass=_TopLevelMeta):
     __reduce_ex__ = refuse_pickle
 
     def __init__(self):
-        # name -> (type code, FuncWrapper) of a top-level function; see __getattr__.
+        # name -> (type code, nrn_func) of a top-level function; see __getattr__.
         self._func_cache = {}
         self._nrn_hoc_call = _nrn_hoc_call
         # Instance entry, not a class one: gap-66 (a class entry slows every
@@ -1502,7 +1732,7 @@ class NEURON(metaclass=_TopLevelMeta):
         # Object.__getattr__). Real NEURON's type-code switch is
         # nrnpython/nrnpy_hoc.cpp:1302-1407. Covered here:
         #   263 (VAR, subtype 2) — global doubles (t, dt, celsius)
-        #   264/270/271/280 — callable functions/procedures (FuncWrapper)
+        #   264/270/271/280 — callable functions/procedures (_HocFunction)
         #   284/296 — OBFUNCTION / OBJECTFUNC, return wrapped Object
         #   295 — string-returning function
         #   311 — density mechanism (DensityMechanism)
@@ -1512,22 +1742,16 @@ class NEURON(metaclass=_TopLevelMeta):
         # RANGEOBJ is segment/object scoped and runtime-probed after a
         # RANDOM-bearing MOD is loaded; see gap-22.
 
-        # A function's wrapper depends on its name and type code alone (the
-        # symbol is looked up at each call), so it is kept: building one costs
-        # more than the lookup it follows. A changed type code rebuilds it.
+        # A function's call depends on its name and type code alone (see
+        # _top_level_function), so it is kept: building one costs more than
+        # the lookup it follows. A changed type code rebuilds it.
         cached = self._func_cache.get(name)
         if cached is not None:
             info = self._top_level.get(name)
             if info is not None and info[0] == cached[0]:
                 # A new wrapper each time, as NEURON's (h.sin is not h.sin);
                 # only the closure it calls is kept.
-                return FuncWrapper(
-                    cached[1],
-                    name,
-                    f"NEURON top-level function: n.{name}()",
-                    doc_key=name,
-                    key=name,
-                )
+                return _HocFunction(cached[1], name)
 
         # Two passes: the cached _top_level, then a fresh list_functions() scan
         # for HOC symbols defined after import.
@@ -1559,25 +1783,9 @@ class NEURON(metaclass=_TopLevelMeta):
                 if name in self._top_level:
                     _type, _subtype = self._top_level[name]
                     if _type == TYPES.VAR and _subtype in (1, 2):
-                        # subtype 2 = USERDOUBLE (t, dt, celsius), subtype 1 =
-                        # USERINT (stoprun, use_mcell_ran4). Both live at the
-                        # symbol's u.pval, read as double* or int*.
-
-                        sym = _top_level_symbol(name.encode("utf-8"))
-                        if not sym:
-                            raise AttributeError(f"Variable '{name}' not found.")
-                        value_ptr = _nrn_symbol_dataptr(sym)
-                        if not value_ptr:
-                            raise AttributeError(
-                                f"Could not get data pointer for '{name}'."
-                            )
-                        if _subtype == TYPES.USERINT:
-                            return int(
-                                ctypes.cast(value_ptr, ctypes.POINTER(ctypes.c_int))[0]
-                            )
-                        return ctypes.cast(value_ptr, ctypes.POINTER(ctypes.c_double))[
-                            0
-                        ]
+                        # subtype 2 = USERDOUBLE (clamp_resist), subtype 1 =
+                        # USERINT (diam_changed); t, dt, ... are properties.
+                        return _user_var(name).value
                     if _type == TYPES.VAR and _subtype == TYPES.USERPROPERTY:
                         # L, nseg, Ra, rallbranch read the accessed section's
                         # value. With none accessed, real NEURON raises
@@ -1618,147 +1826,9 @@ class NEURON(metaclass=_TopLevelMeta):
                         return ctypes.cast(ac_ptr, ctypes.POINTER(ctypes.c_double))[0]
 
                     elif _type in self._function_types:
-
-                        bumps = _type != TYPES.BLTIN and name not in READ_ONLY_FUNCTIONS
-                        # A failed math built-in has popped its argument, except
-                        # on a core that reads it in place (nrn 6f7f23beb), which
-                        # PROVIDER_HOOKS marks: it keeps it for _pop_args.
-                        bltin_pops = _type == TYPES.BLTIN and not PROVIDER_HOOKS
-
-                        @hoc_locked
-                        def nrn_func(*args, sec=_NO_SEC):
-                            if sec is _NO_SEC:
-                                sec = None
-                            elif sec is None:
-                                raise TypeError("sec is not a Section")
-                            if _type == TYPES.BLTIN:
-                                if len(args) != 1:
-                                    raise RuntimeError(
-                                        "hocobj_call error: hoc_execerror: must be one "
-                                        f"argument for {name}"
-                                    )
-                                # Only a number is sure to be off the stack
-                                # when a BLTIN raises; see the rollback below.
-                                if not isinstance(
-                                    args[0], (int, float)
-                                ) and not _is_hoc_number(args[0]):
-                                    raise RuntimeError(
-                                        f"hocobj_call error: hoc_execerror: {name} takes "
-                                        f"a number, not {type(args[0]).__name__}"
-                                    )
-                            if sec is not None:
-                                for arg in args:  # a loop: a generator costs ~0.4 us
-                                    if isinstance(arg, Segment):
-                                        raise ValueError(
-                                            "Cannot specify both 'sec' and a Segment argument."
-                                        )
-                            # Liveness check before any push; see utils._push_args.
-                            if sec is not None:
-                                _check_sec_kwarg(sec)
-                            # Recorded before each push; see
-                            # object._construct_hoc_object.
-                            pushed = [0]
-                            pushed_sec = None
-                            narg = len(args)
-                            _err_buf = _ERR_BUF()
-                            _err_buf[0] = b"\x01"  # the call clears it
-                            try:
-                                temp_strs, seg_sec = _utils._push_args(args, pushed)
-                                use_sec = sec if sec is not None else seg_sec
-                                if use_sec is not None:
-                                    pushed_sec = [use_sec._sec]
-                                    _nrn_section_push(pushed_sec[0])
-                                sym = _nrn_symbol(name.encode("utf-8"))
-                                if bltin_pops:
-                                    # It pops its argument even when it fails.
-                                    pushed[0] = 0
-                                ret = _nrn_function_call(
-                                    sym, narg, _err_buf, _ERR_BUF_SIZE
-                                )
-                                # Any call may change model structure
-                                # (delete_section, insert, user procs), so bump
-                                # the epoch as NEURON.__call__ does. This also
-                                # catches a warm allsec() after
-                                # n.delete_section(sec=s), which may not move the
-                                # head-link fingerprint. Not a math built-in or
-                                # a call in utils.READ_ONLY_FUNCTIONS.
-                                if bumps:
-                                    _bump_model_epoch()
-                                converted = TEMPLATE_CONVERTERS.get(name)
-                                if converted is not None and len(args) > converted:
-                                    forget_class(str(args[converted]))
-                                if ret and not bltin_pops:
-                                    # Nothrow restores the stack to after the
-                                    # arg push; release those slots (gap-56).
-                                    # A BLTIN that pops its argument (released
-                                    # cores) leaves nothing to release.
-                                    _utils._pop_args(pushed)
-                                if ret:
-                                    failed, _err_buf = _err_buf, None  # no result
-                                    _check_nrn_error(ret, failed)
-                                # Each branch marks the result popped right
-                                # before its raw pop: on Python 3.10 a taken
-                                # jump can take an interrupt, and a Python pop
-                                # wrapper's entry can too (gap-84).
-                                if _type in (
-                                    TYPES.BLTIN,
-                                    TYPES.FUNCTION,
-                                    TYPES.FUN_BLTIN,
-                                ):
-                                    _err_buf = None
-                                    result = _nrn_double_pop()
-                                elif _type == TYPES.STRINGFUNC:
-                                    _err_buf = None
-                                    result = _decode_hoc_string(_nrn_str_pop0())
-                                elif _type == TYPES.PROCEDURE:
-                                    # hoc_procret pushes a sentinel 0.0
-                                    # (oc/code.cpp:1540, "will be popped
-                                    # immediately"). The HOC parser pops it for
-                                    # statements; API-level calls must pop it
-                                    # here. Otherwise every continuerun/run/
-                                    # step/advance leaks a slot and the
-                                    # 1000-deep operand stack (hoc_nstack,
-                                    # oc/code.cpp:422) overflows after ~1000
-                                    # calls. Covered by tests/stress/. Legacy
-                                    # returns the popped 0.0.
-                                    _err_buf = None
-                                    result = _nrn_double_pop()
-                                elif _type in (TYPES.OBJECTFUNC, TYPES.OBFUNCTION):
-                                    # OBJECTFUNC (296) = C built-in obfunc.
-                                    # OBFUNCTION (284) = HOC `obfunc` definition.
-                                    # Both push the result onto the object stack.
-                                    _err_buf = None
-                                    result = _wrap_owned_object(_nrn_object_pop())
-                                else:
-                                    _err_buf = None
-                                    result = None
-                                # After the pop above; see
-                                # _raise_pending_callback_exc.
-                                _raise_pending_callback_exc()
-                                return result
-                            except BaseException:
-                                _drop_return_slot(
-                                    _err_buf, _return_slot_pop(_type), pushed
-                                )
-                                raise
-                            finally:
-                                if pushed_sec:
-                                    try:
-                                        _pop_pushed_section(pushed_sec)
-                                    finally:
-                                        if pushed_sec:  # interrupted before the pop
-                                            _pop_pushed_section(pushed_sec)
-
-                                _hoc_unref_defer()
-
+                        nrn_func = _top_level_function(name, _type)
                         self._func_cache[name] = (_type, nrn_func)
-                        return FuncWrapper(
-                            nrn_func,
-                            name,
-                            f"NEURON top-level function: n.{name}()",
-                            doc_key=name,
-                            key=name,
-                        )
+                        return _HocFunction(nrn_func, name)
                     elif _type == TYPES.TEMPLATE:
                         # Return the dynamic class: callable (``n.IClamp(seg)``
                         # runs Object.__init__'s construction path), indexable
@@ -1809,6 +1879,10 @@ class NEURON(metaclass=_TopLevelMeta):
         )
 
     def __setattr__(self, name, value):
+        cell = _STATIC_GLOBALS.get(name)
+        if cell is not None:  # t, dt, ...; ctypes converts with NEURON's errors
+            cell.value = _as_c_int(value) if type(cell) is ctypes.c_int else value
+            return
         # Internal state (`Section`, `hclass`, every underscore-prefixed name)
         # is a real attribute. Every other name is a top-level HOC variable and
         # is written to HOC, as in real NEURON, rather than shadowed by a Python
@@ -1835,20 +1909,10 @@ class NEURON(metaclass=_TopLevelMeta):
 
         _type, _subtype = info
 
-        # Built-in double globals (dt, celsius, t): direct pointer write.
+        # Built-in double and int globals: a write to their C variable.
         if _type == TYPES.VAR and _subtype in (1, 2):
-            sym = _top_level_symbol(name.encode("utf-8"))
-            if not sym:
-                raise AttributeError(f"Variable '{name}' not found.")
-            value_ptr = _nrn_symbol_dataptr(sym)
-            if not value_ptr:
-                raise AttributeError(f"Could not get data pointer for '{name}'.")
-            if _subtype == TYPES.USERINT:
-                ctypes.cast(value_ptr, ctypes.POINTER(ctypes.c_int))[0] = int(value)
-            else:
-                ctypes.cast(value_ptr, ctypes.POINTER(ctypes.c_double))[0] = _as_double(
-                    value
-                )
+            cell = _user_var(name)
+            cell.value = _as_c_int(value) if type(cell) is ctypes.c_int else value
             return
 
         # Section-level property (L, nseg, Ra, rallbranch): write the accessed
@@ -1889,14 +1953,7 @@ class NEURON(metaclass=_TopLevelMeta):
                 # quote; the assignment would fail silently and the strdef read
                 # back empty. Reject like real NEURON.
                 raise ValueError("embedded null character")
-            esc = (
-                s.replace("\\", "\\\\")
-                .replace('"', '\\"')
-                .replace("\n", "\\n")
-                .replace("\t", "\\t")
-                .replace("\r", "\\r")
-            )
-            self('%s = "%s"' % (name, esc))
+            self('%s = "%s"' % (name, s.translate(_HOC_STRING_ESCAPES)))
             return
 
         # Top-level objref: assign through a per-name proc trampoline
@@ -2057,8 +2114,6 @@ class NEURON(metaclass=_TopLevelMeta):
             except Exception as exc:
                 if raise_on_error:
                     raise
-                import traceback
-
                 traceback.print_exception(exc)
                 return False
             if ret != 0 and raise_on_error:
@@ -2072,6 +2127,14 @@ class NEURON(metaclass=_TopLevelMeta):
                     if pushed_sec:  # interrupted before the pop
                         _pop_pushed_section(pushed_sec)
 
+    def _cas_ptr(self):
+        # Not between another thread's section push and pop (gap-72).
+        with HOC_LOCK:
+            sec_ptr = _nrn_cas()
+        if not sec_ptr:
+            raise TypeError("Section access unspecified")
+        return sec_ptr
+
     def cas(self):
         """Return the currently accessed Section.
 
@@ -2079,22 +2142,13 @@ class NEURON(metaclass=_TopLevelMeta):
         section is on the access stack
         (``nrn/src/nrnpython/nrnpy_nrn.cpp:2967-2978``).
         """
-        # Not between another thread's section push and pop (gap-72).
-        with HOC_LOCK:
-            sec_ptr = _nrn_cas()
-        if not sec_ptr:
-            raise TypeError("Section access unspecified")
-        return _section_for(sec_ptr)
+        return _section_for(self._cas_ptr())
 
     def _cas_wrapper(self):
         """The accessed section as a plain wrapper, for the interface's own
         reads and writes: a Section subclass's attributes, properties and
         __setattr__ can't change them (NEURON does these in C)."""
-        with HOC_LOCK:  # as in cas()
-            sec_ptr = _nrn_cas()
-        if not sec_ptr:
-            raise TypeError("Section access unspecified")
-        return Section._from_ptr(sec_ptr)
+        return Section._from_ptr(self._cas_ptr())
 
     @hoc_locked
     def distance(
@@ -2161,7 +2215,7 @@ class NEURON(metaclass=_TopLevelMeta):
         pushed = [0]
         pushed_sec = None
         narg = len(args)
-        err = _ERR_BUF()
+        err, err_ptr = _ERR_BUFS[_HOC_DEPTH[0]]
         err[0] = b"\x01"  # the call clears it
         try:
             temp_strs, seg_sec = _utils._push_args(args, pushed)
@@ -2171,7 +2225,9 @@ class NEURON(metaclass=_TopLevelMeta):
             if call_sec is not None:
                 pushed_sec = [call_sec._sec]
                 _nrn_section_push(pushed_sec[0])
-            ret = _nrn_function_call(sym, narg, err, _ERR_BUF_SIZE)
+            ret = _nrn_function_call(
+                sym, _C_INTS[narg] if narg < 16 else narg, err_ptr, _ERR_BUF_SIZE_C
+            )
             if ret:
                 # Release the arg slots nothrow left on the stack (gap-56).
                 _utils._pop_args(pushed)
@@ -2238,6 +2294,16 @@ class NEURON(metaclass=_TopLevelMeta):
         """
         return _AllSecIterator(self._allsec_items)
 
+    def _refresh_allsec_cache(self, version):
+        new_ptrs, count = self._gather_section_ptrs()
+        self._allsec_wrappers = _kept_wrappers(
+            self._allsec_ptrs, self._allsec_wrappers, new_ptrs
+        )
+        self._allsec_ptrs = new_ptrs
+        self._allsec_count = count
+        self._allsec_version = version
+        return new_ptrs, count
+
     def _allsec_items(self):
         _from_ptr = Section._from_ptr
         # The weak references themselves: PYTHON_SECTIONS.get costs 170 ns here.
@@ -2249,15 +2315,8 @@ class NEURON(metaclass=_TopLevelMeta):
         # e.g. n("delete_section()") and n.delete_section(sec=s).
         version = (link, sc, _model_epoch())
 
-        ptrs = self._allsec_ptrs
-        if ptrs is None or self._allsec_version != version:
-            new_ptrs, count = self._gather_section_ptrs()
-            self._allsec_wrappers = _kept_wrappers(
-                ptrs, self._allsec_wrappers, new_ptrs
-            )
-            self._allsec_ptrs = new_ptrs
-            self._allsec_count = count
-            self._allsec_version = version
+        if self._allsec_ptrs is None or self._allsec_version != version:
+            self._refresh_allsec_cache(version)
         ptrs = self._allsec_ptrs
         wrappers = self._allsec_wrappers
         count = self._allsec_count
@@ -2283,13 +2342,7 @@ class NEURON(metaclass=_TopLevelMeta):
                 # Before gathering, as at the top: a section the garbage
                 # collector frees during the gather then moves the epoch past it.
                 new_epoch = _model_epoch()
-                all_ptrs, all_count = self._gather_section_ptrs()
-                self._allsec_wrappers = _kept_wrappers(
-                    self._allsec_ptrs, self._allsec_wrappers, all_ptrs
-                )
-                self._allsec_ptrs = all_ptrs
-                self._allsec_count = all_count
-                self._allsec_version = (new_link, new_sc, new_epoch)
+                all_ptrs, _ = self._refresh_allsec_cache((new_link, new_sc, new_epoch))
                 ptrs = [p for p in all_ptrs if p not in handed_out]
                 count = len(ptrs)
                 # This loop's own: its positions are not the cache's.
@@ -2404,6 +2457,58 @@ class NEURON(metaclass=_TopLevelMeta):
         finally:
             _nrn_sectionlist_iterator_free(iterator)
         return out
+
+
+def _user_var(name):
+    """The C variable of the USERDOUBLE or USERINT top-level variable *name*: a
+    c_double or c_int at the address its symbol holds now."""
+    sym = _top_level_symbol(name.encode("utf-8"))
+    if not sym:
+        raise AttributeError(f"Variable '{name}' not found.")
+    ptr = ctypes.cast(_nrn_symbol_dataptr(sym), ctypes.c_void_p).value
+    if not ptr:
+        raise AttributeError(f"Could not get data pointer for '{name}'.")
+    int_ = _nrn_symbol_subtype(sym) == TYPES.USERINT
+    return (ctypes.c_int if int_ else ctypes.c_double).from_address(ptr)
+
+
+_C_LONG_MAX = 2 ** (8 * ctypes.sizeof(ctypes.c_long) - 1) - 1
+
+
+def _as_c_int(value):
+    """*value* for an int global, with NEURON's errors: it parses the value as
+    PyArg_Parse "i" does (PyLong_AsLong, then the C int range), so a float, a
+    str or a Decimal is a TypeError and nothing is written."""
+    value = operator.index(value)
+    if not -_C_LONG_MAX - 1 <= value <= _C_LONG_MAX:
+        raise OverflowError("Python int too large to convert to C long")
+    if value > 2147483647:
+        raise OverflowError("signed integer is greater than maximum")
+    if value < -2147483648:
+        raise OverflowError("signed integer is less than minimum")
+    return value
+
+
+# Globals that core keeps in C variables of static storage, whose address never
+# moves: file-scope `double t, dt, ...`, `double celsius` and `int secondorder`
+# in nrnoc/init.cpp, and `int stoprun` in nrnoc/fadvance.cpp. Their HOC symbols
+# point there (hoc_register_var in oc/hocusr.cpp, and the table generated into
+# hocusr.h); HOC refuses to declare the names again. n.t is that `t`, which a
+# fixed step sets from nrn_threads[0]._t (nrn_fixed_step); it is not a
+# thread's _t. n.<name> reads one through a property; __setattr__ writes it.
+_STATIC_GLOBALS = {}
+for _name in _STATIC_GLOBAL_NAMES:
+    _cell = _STATIC_GLOBALS[_name] = _user_var(_name)
+    setattr(
+        NEURON,
+        _name,
+        property(
+            lambda self, cell=_cell: cell.value,
+            None,
+            lambda self, name=_name: _no_delete(self, name),
+        ),
+    )
+del _name, _cell
 
 
 class _NEURON_INTERFACE(NEURON):

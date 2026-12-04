@@ -13,7 +13,13 @@ from .api import (
     TYPES,
     _ensure_topology,
     _nrn_rangevar_get,
+    _nrn_rangevar_get_or_nan as _RANGEVAR_GET_OR_NAN,
     _nrn_rangevar_set,
+    _nrn_rangevar_set_nothrow as _RANGEVAR_SET_NOTHROW,
+    _RV_INDEX,
+    _RV_ERR,
+    _RV_ERR_SIZE,
+    _tree_changed as _TREE_CHANGED,
     _nrn_setpointer_pop,
     _N_MEMB_FUNC,
     _nrn_symbol,
@@ -38,6 +44,8 @@ from .utils import (
 # Mechanisms that are always present and should be skipped during iteration
 # (matches real NEURON's segment iteration behavior).
 _SKIP_MECHS = frozenset({"morphology", "capacitance"})
+_set_slot = object.__setattr__
+_NO_ENTRIES = {}
 
 
 # Per-mechanism attribute cache, shared across all instances of the same
@@ -253,29 +261,18 @@ class RangeVar:
         return 1 if array is None else len(array)
 
     def __getitem__(self, idx):
-        # HOC can delete the host section while this ref is held. Reject the
-        # read before it dereferences a freed Section*/node and aborts.
-        self._seg._sec._check_alive()
+        # HOC can delete the host section while this ref is held: _array
+        # rejects the read before it dereferences a freed Section*/node.
         array = self._array()
         if array is not None:
             return array[idx]  # checks the mechanism itself
         if idx not in (0, -1):  # a one-element sequence, as NEURON's
             raise IndexError("Only index 0 is supported")
         # As NEURON's, the variable is looked up at the segment on every
-        # access: an uninserted mechanism raises AttributeError (reading it
-        # would throw through ctypes), and one inserted again reads again.
-        self._seg._check_rangevar_mechanism(self._full_name)
-        sym = _nrn_symbol(self._full_name.encode("utf-8"))
-
-        if _PACKAGE.sections._is_pointer_rangevar(self._full_name, sym):
-            return _PACKAGE.sections._pointer_rangevar_get(
-                self._seg._sec, self._seg._x, self._full_name
-            )
-        if not 0.0 < self._seg._x < 1.0:  # a section loop throws in the read
-            _PACKAGE.sections._ensure_rangevar_topology(
-                self._seg._sec._sec, self._seg._x, self._full_name
-            )
-        return _nrn_rangevar_get(sym, self._seg._sec._sec, self._seg._x)
+        # access, which Segment does: an uninserted mechanism raises
+        # AttributeError (reading it would throw through ctypes), one inserted
+        # again reads again, and a POINTER and a section loop are checked.
+        return getattr(self._seg, self._full_name)
 
     def __setitem__(self, idx, value):
         value = _to_double(value, ValueError)
@@ -288,20 +285,7 @@ class RangeVar:
             return
         if idx not in (0, -1):  # a one-element sequence, as NEURON's
             raise IndexError("Only index 0 is supported")
-
-        self._seg._check_rangevar_mechanism(self._full_name)  # see __getitem__
-        sym = _nrn_symbol(self._full_name.encode("utf-8"))
-
-        if _PACKAGE.sections._is_pointer_rangevar(self._full_name, sym):
-            _PACKAGE.sections._pointer_rangevar_set(
-                self._seg._sec, self._seg._x, self._full_name, value
-            )
-            return
-        if not 0.0 < self._seg._x < 1.0:  # a section loop throws in the write
-            _PACKAGE.sections._ensure_rangevar_topology(
-                self._seg._sec._sec, self._seg._x, self._full_name
-            )
-        _nrn_rangevar_set(sym, self._seg._sec._sec, self._seg._x, value)
+        setattr(self._seg, self._full_name, value)  # see __getitem__
 
     def __repr__(self):
         return f"<RangeVar {self._full_name}>"
@@ -353,23 +337,25 @@ class Mechanism:
         raise TypeError("cannot pickle 'nrn.Mechanism' object")
 
     def __init__(self, seg, name):
+        # Slots set with object.__setattr__, past __setattr__'s name checks.
         # The segment it was taken from, which segment() returns; NEURON's
         # mechanism keeps it through nseg changes.
-        self._seg = seg
+        _set_slot(self, "_seg", seg)
         # Where its node is now: the variables are read and written there.
-        self._x = seg._x
-        self._name = name
-        self._is_ion = name.endswith("_ion")
+        _set_slot(self, "_x", seg._x)
+        _set_slot(self, "_name", name)
+        _set_slot(self, "_is_ion", name.endswith("_ion"))
         # Model epoch at which Segment.__getattr__ validated this wrapper as
         # inserted. A later mutation bumps the epoch and __getattr__ revalidates.
-        self._epoch = _PACKAGE._MODEL_EPOCH
+        _set_slot(self, "_epoch", _PACKAGE._MODEL_EPOCH)
         # The section's nseg generation when this wrapper was made. Fixed: a
         # Segment serves its cached wrapper only while it is current, since
         # after an nseg change the segment may be at another node.
-        self._nseg = _PACKAGE.sections.current_nseg_generation(seg._sec._sec)
+        generation = _PACKAGE.sections.current_nseg_generation(seg._sec._sec)
+        _set_slot(self, "_nseg", generation)
         # The generation _x was found for. An nseg change keeps some nodes
         # (sections.follow_node) and the wrapper follows its own.
-        self._x_nseg = self._nseg
+        _set_slot(self, "_x_nseg", generation)
 
     def _check_valid(self):
         """Raise ReferenceError if this mechanism's storage is gone, as NEURON.
@@ -383,7 +369,10 @@ class Mechanism:
         ep = _PACKAGE._MODEL_EPOCH
         if ep != self._epoch:
             sec = self._seg._sec
-            if not self._is_ion and not sec.has_membrane(self._name):
+            # Not has_membrane, whose HOC call through n moves the epoch.
+            if not self._is_ion and not _PACKAGE.sections._ismembrane(
+                sec._sec, self._name
+            ):
                 raise ReferenceError(
                     f"mechanism '{self._name}' is no longer inserted in {sec!r}"
                 )
@@ -501,6 +490,31 @@ class Mechanism:
 
     def __getattr__(self, name):
         """Resolve unsuffixed attribute name to a range variable read or an NMODL function wrapper."""
+        # The _MECH_ATTR_CACHE entry of a scalar range variable while the
+        # wrapper is known valid (the epoch has not moved since it was checked)
+        # and no tree setup is pending at its node. Then only the section's
+        # liveness is left to check: on a core with the one-call accessors
+        # (sections._SCALAR_RANGEVARS) the access itself checks it. Anything
+        # else is checked below.
+        entry = None
+        if self._epoch == _PACKAGE._MODEL_EPOCH and (
+            0.0 < self._x < 1.0 or not _TREE_CHANGED.value
+        ):
+            entry = _MECH_ATTR_CACHE.get(self._name, _NO_ENTRIES).get(name)
+        if entry is not None and entry[2] == TYPES.RANGEVAR:
+            sec_ptr = self._seg._sec._sec
+            if _RANGEVAR_GET_OR_NAN is None:
+                # The epoch after the check too (gap-96: sections._SCALAR_RANGEVARS).
+                if (
+                    _nrn_section_is_active(sec_ptr)
+                    and self._epoch == _PACKAGE._MODEL_EPOCH
+                ):
+                    return _nrn_rangevar_get(entry[1], sec_ptr, self._x)
+            else:
+                value = _RANGEVAR_GET_OR_NAN(entry[1], sec_ptr, self._x)
+                if value == value:
+                    return value
+                _set_slot(self, "_epoch", None)  # NaN: ismembrane too (gap-68)
         # HOC can delete the host section while this Mechanism is held; check
         # before touching freed Section*/node storage. Dunder probes
         # (copy/pickle) skip the check and raise AttributeError as usual, but
@@ -526,18 +540,13 @@ class Mechanism:
             full = var if self._is_ion else "%s_%s" % (var, self._name)
 
             info = _PACKAGE.sections._rangevar_info(full)
-            if info is None:
-                raise AttributeError(
-                    f"'nrn.Mechanism' object has no attribute '{name}'"
-                )
-            if info[1] == TYPES.RANGEVAR and not _declares(self._name, full):
+            if info is None or not _declares(self._name, full):
                 raise AttributeError(
                     f"'nrn.Mechanism' object has no attribute '{name}'"
                 )
             if info[2]:
                 return NrnRangeArrayRef(self._seg._sec, self._x, full)
-            sym = _nrn_symbol(full.encode("utf-8"))
-            if sym and _PACKAGE.sections._is_pointer_rangevar(full, sym):
+            if _PACKAGE.sections._is_pointer_rangevar(full, info[0]):
                 # raises if unset; an opaque POINTER is its own reference
                 value = _PACKAGE.sections._pointer_rangevar_get(
                     self._seg._sec, self._x, full
@@ -545,10 +554,7 @@ class Mechanism:
                 if isinstance(value, _PACKAGE.sections.OpaquePointer):
                     return value
             return NrnRangeVarRef(self._seg._sec, self._x, full)
-        cache = _MECH_ATTR_CACHE.get(self._name)
-        if cache is None:
-            cache = {}
-            _MECH_ATTR_CACHE[self._name] = cache
+        cache = _MECH_ATTR_CACHE.setdefault(self._name, {})
         entry = cache.get(name)
         if entry is not None:
             full_name, sym, sym_type = entry
@@ -571,10 +577,7 @@ class Mechanism:
         # Map unsuffixed name to the suffixed range variable.
         # For ions: "ena" → "ena" (no suffix)
         # For hh: "gnabar" → "gnabar_hh"
-        if self._is_ion:
-            full_name = name
-        else:
-            full_name = f"{name}_{self._name}"
+        full_name = name if self._is_ion else f"{name}_{self._name}"
 
         sym = _nrn_symbol(full_name.encode("utf-8"))
         if sym:
@@ -707,8 +710,11 @@ class Mechanism:
 
     def __setattr__(self, name, value):
         """Write unsuffixed range variable on the mechanism at the current segment; populates cache."""
-        # POINTER assignment: seg.mech._ref_PTR = src._ref_X.
-        if name.startswith("_ref_"):
+        if name.startswith("_"):
+            if not name.startswith("_ref_"):
+                super().__setattr__(name, value)
+                return
+            # POINTER assignment: seg.mech._ref_PTR = src._ref_X.
             if isinstance(value, NrnRef):
                 self._check_valid_for_assignment()  # HOC may have deleted it.
                 self._assign_pointer(name[5:], value)
@@ -716,37 +722,56 @@ class Mechanism:
             _reject_ref_assignment(
                 self, name, "%s_%s" % (name[5:], self._name), "nrn.Mechanism"
             )
-        if name.startswith("_"):
-            super().__setattr__(name, value)
-            return
+        entry = None  # the fast path of __getattr__
+        if self._epoch == _PACKAGE._MODEL_EPOCH and (
+            0.0 < self._x < 1.0 or not _TREE_CHANGED.value
+        ):
+            entry = _MECH_ATTR_CACHE.get(self._name, _NO_ENTRIES).get(name)
+        if (
+            entry is not None
+            and entry[2] == TYPES.RANGEVAR
+            and (value.__class__ is float or value.__class__ is int)
+        ):
+            sec_ptr = self._seg._sec._sec
+            try:
+                if _RANGEVAR_SET_NOTHROW is None:
+                    if (
+                        _nrn_section_is_active(sec_ptr)
+                        and self._epoch == _PACKAGE._MODEL_EPOCH  # see __getattr__
+                    ):
+                        return _nrn_rangevar_set(entry[1], sec_ptr, self._x, value)
+                elif not _RANGEVAR_SET_NOTHROW(
+                    entry[1], sec_ptr, self._x, _RV_INDEX, value, _RV_ERR, _RV_ERR_SIZE
+                ):
+                    return
+                else:
+                    _set_slot(self, "_epoch", None)  # ismembrane too (gap-68)
+            except ctypes.ArgumentError:
+                pass  # raised below, after the checks
 
         # The write below dereferences the mechanism's storage; raise cleanly
         # if HOC deleted the section, uninserted the mechanism or changed nseg.
         self._check_valid_for_assignment()
         if not 0.0 < self._x < 1.0 and self._name == "extracellular":
             _ensure_topology(self._seg._sec._sec, self._x)  # as __getattr__
-        cache = _MECH_ATTR_CACHE.get(self._name)
-        if cache is not None:
-            entry = cache.get(name)
-            if entry is not None:
-                full_name, sym, sym_type = entry
-                if sym_type == TYPES.RANGEVAR:
-                    if value.__class__ is not float and value.__class__ is not int:
-                        value = self._converted_for_assignment(value)
-                    try:
-                        _nrn_rangevar_set(sym, self._seg._sec._sec, self._x, value)
-                    except ctypes.ArgumentError as exc:
-                        raise _refused_double(exc, ValueError) from None
-                    return
-                if sym_type == TYPES.RANGEOBJ:
-                    raise ValueError(
-                        f"NMODL RANDOM variable '{full_name}' is not assignable"
-                    )
+        cache = _MECH_ATTR_CACHE.setdefault(self._name, {})
+        entry = cache.get(name)
+        if entry is not None:
+            full_name, sym, sym_type = entry
+            if sym_type == TYPES.RANGEVAR:
+                if value.__class__ is not float and value.__class__ is not int:
+                    value = self._converted_for_assignment(value)
+                try:
+                    _nrn_rangevar_set(sym, self._seg._sec._sec, self._x, value)
+                except ctypes.ArgumentError as exc:
+                    raise _refused_double(exc, ValueError) from None
+                return
+            if sym_type == TYPES.RANGEOBJ:
+                raise ValueError(
+                    f"NMODL RANDOM variable '{full_name}' is not assignable"
+                )
 
-        if self._is_ion:
-            full_name = name
-        else:
-            full_name = f"{name}_{self._name}"
+        full_name = name if self._is_ion else f"{name}_{self._name}"
 
         sym = _nrn_symbol(full_name.encode("utf-8"))
         sym_type = int(_NRN_SYMBOL_TYPE(sym)) if sym else None
@@ -766,9 +791,6 @@ class Mechanism:
                     self._seg._sec, self._x, full_name, value
                 )
                 return
-            if cache is None:
-                cache = {}
-                _MECH_ATTR_CACHE[self._name] = cache
             cache[name] = (full_name, sym, TYPES.RANGEVAR)
             try:
                 _nrn_rangevar_set(sym, self._seg._sec._sec, self._x, value)
@@ -781,9 +803,6 @@ class Mechanism:
                 self._seg._sec._sec, self._x, sym, sym_type
             )
             if wrapped is not None:
-                if cache is None:
-                    cache = {}
-                    _MECH_ATTR_CACHE[self._name] = cache
                 cache[name] = (full_name, sym, TYPES.RANGEOBJ)
                 raise ValueError(
                     f"NMODL RANDOM variable '{full_name}' is not assignable"

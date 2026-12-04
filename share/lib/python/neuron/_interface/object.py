@@ -23,8 +23,14 @@ from .api import (
     _PySequence_Check,
     libnrniv,
     hoc_locked,
+    _C_INTS,
     _ERR_BUF,
+    _ERR_BUFS,
     _ERR_BUF_SIZE,
+    _ERR_BUF_SIZE_C,
+    _HOC_DEPTH,
+    _AFTER_HOC,
+    _run_after_hoc,
     TYPES,
     _check_nrn_error,
     _hoc_return_type_code,
@@ -52,6 +58,7 @@ from .api import (
     _nrn_sectionlist_to_array,
     _nrn_symbol_array_length,
     _nrn_symbol_is_array,
+    _nrn_symbol_name,
     _nrn_vector_capacity,
     _nrn_vector_data,
     _object_is_builtin_class,
@@ -79,6 +86,7 @@ from .nrnref import (
     _subscripts,
 )
 from .utils import (
+    _HocFunction,
     _is_python_object_arg,
     _NO_SEC,
     _check_sec_kwarg,
@@ -100,6 +108,7 @@ from .utils import (
     _PythonObjectArg,
 )
 from . import utils as _utils
+from . import _release
 
 
 # ---------------------------------------------------------------------------
@@ -191,20 +200,33 @@ def _sectionlist_members(arg):
     return members
 
 
-@hoc_locked
-def _construct_hoc_object(class_name, args, sec=None):
-    """Create the HOC object backing a user-side construction call.
+_TEMPLATE_SYMBOLS = {}  # class name -> its Symbol*, of a class made once
 
-    Returns ``(obj_ptr, post_init)``; call ``post_init`` with the initialized
-    wrapper. Some classes take Python idioms that do not match the
+
+def _construct_hoc_object(wrapper, class_name, args, sec=None):
+    """Create the HOC object backing a user-side construction call, and make
+    it *wrapper*'s ``_obj`` before the caller releases HOC_LOCK.
+
+    Returns ``(obj_ptr, post_init)``; call ``post_init``, unless None, with the
+    initialized wrapper. Some classes take Python idioms that do not match the
     HOC constructor, such as Vector(iterable) and SectionList(iterable). Their
     args are rewritten here and the rest is finished by ``post_init``. All
     other args pass straight through.
 
-    Called from ``Object.__init__`` for direct construction
+    Called from ``Object._construct`` for direct construction
     (``n.IClamp(seg)``, ``MyIClamp(seg)``). ``Object._wrap`` does not use it.
     """
 
+    # Vector(), Vector(n) and Vector(n, x) for an exact int n and an exact int
+    # or float x: no rewrite and no check below applies, and a built-in
+    # class's symbol is never renamed.
+    plain = (
+        class_name == "Vector"
+        and sec is None
+        and len(args) < 3
+        and (not args or args[0].__class__ is int)
+        and (len(args) < 2 or args[1].__class__ is float or args[1].__class__ is int)
+    )
     initing_to_list_arg = None
     initing_sectionlist = None
     rvp_ends = ()
@@ -229,6 +251,7 @@ def _construct_hoc_object(class_name, args, sec=None):
     if (
         class_name == "Vector"
         and len(args) == 1
+        and type(args[0]) not in (int, float)
         and isinstance(args[0], collections.abc.Iterable)
         and not isinstance(args[0], str)
     ):
@@ -236,7 +259,10 @@ def _construct_hoc_object(class_name, args, sec=None):
         initing_to_list_arg = _vector_values(args[0])
         args_for_push = (len(initing_to_list_arg),)
     elif (
-        class_name == "Vector" and len(args) == 1 and _unreadable_vector_source(args[0])
+        class_name == "Vector"
+        and len(args) == 1
+        and type(args[0]) not in (int, float)
+        and _unreadable_vector_source(args[0])
     ):
         # Core reads a PythonObject argument through nrnpy_vec_from_python, a
         # hook only NEURON's module installs; without it core says "Python not
@@ -256,7 +282,7 @@ def _construct_hoc_object(class_name, args, sec=None):
     # other Segment arg's section in utils._push_args.
     if sec is not None:
         _check_sec_kwarg(sec)
-    if args_for_push and is_located_point_process_class(class_name):
+    if args_for_push and not plain and is_located_point_process_class(class_name):
         _check_location_arg(args_for_push[0])
     # Pushes are recorded before they happen, in *pushed* ([count, rollback],
     # see utils._push_args) and *pushed_sec*, because an interrupt can land
@@ -272,19 +298,44 @@ def _construct_hoc_object(class_name, args, sec=None):
         if use_sec is not None:
             pushed_sec = [use_sec._sec]
             _nrn_section_push(pushed_sec[0])
-        sym = class_symbol(class_name)
+        # A template is never redefined or freed (hoc_begintemplate), so its
+        # symbol is kept once found. A KSChan point process's is renamed in
+        # place (ks.name()), and a new KSChan can take the old name: once a
+        # KSChan exists (sections.MEMB_SEEN, gap-94) the name is checked: a
+        # class that now has the name wins, and with none the kept symbol is
+        # the class this one was made from (a class held across the rename
+        # builds the renamed channel, as NEURON's does).
+        sym = _TEMPLATE_SYMBOLS.get(class_name)
+        if not sym:
+            sym = class_symbol(class_name)
+        elif (
+            not plain
+            and _PACKAGE.sections.MEMB_SEEN[0] == -1
+            and _nrn_symbol_name(sym) != class_name.encode("utf-8")
+        ):
+            sym = class_symbol(class_name) or sym
         if not sym:
             raise LookupError(f"no HOC class named {class_name!r}")
         # Asked before the object exists: the first ask for a class runs HOC,
         # and an exception (a KeyboardInterrupt) after nrn_object_new would
         # leave the object with no owner.
-        is_template = _is_hoc_template(class_name)
-        _nrn_object_new(sym, len(args_for_push), result)
+        is_template = not plain and _is_hoc_template(class_name)
+        _TEMPLATE_SYMBOLS[class_name] = sym
+        _nrn_object_new(sym, len(args_for_push), result, _ERR_BUFS[_HOC_DEPTH[0]][0])
+        # The wrapper owns it from here, and releases it in __del__: an
+        # interrupt from now on, or as the caller leaves the lock, leaks nothing.
+        object.__setattr__(wrapper, "_obj", result.value)
     except BaseException:
         if result.value:
             # An interrupt after the core took the arguments and returned the
-            # object: release the object. Popping the arguments would throw.
-            _api._nrn_object_unref(result.value)
+            # object: release the object, unless the wrapper took it. Popping
+            # the arguments would throw.
+            try:
+                owner = object.__getattribute__(wrapper, "_obj")
+            except AttributeError:  # a new wrapper's slot is not set yet
+                owner = None
+            if owner != result.value:
+                _api._nrn_object_unref(result.value)
         elif pushed[0]:
             # Not called yet, or nrn_object_new_nothrow failed and restored
             # the args. Pop them or repeated failures hit "Stack too deep"
@@ -312,6 +363,9 @@ def _construct_hoc_object(class_name, args, sec=None):
 
             _PACKAGE._bump_model_epoch()
 
+    if initing_to_list_arg is None and initing_sectionlist is None and not rvp_ends:
+        return result.value, None  # nothing to finish
+
     def post_init(wrapper):
         if initing_to_list_arg is not None:
             _copy_into_vector(wrapper, initing_to_list_arg)
@@ -322,6 +376,292 @@ def _construct_hoc_object(class_name, args, sec=None):
             getattr(wrapper, method)(seg.x, sec=seg.sec)
 
     return result.value, post_init
+
+
+# (class name, member name) -> _MethodPlan of a callable member (Object.__getattr__).
+_METHOD_PLANS = {}
+
+
+class _MethodPlan:
+    """What a call of a HOC method needs that does not change per object or per
+    call. Valid while *methods*, the class's cached member table, is the one it
+    was made from (utils.forget_class replaces it)."""
+
+    def __init__(self, obj, methods, name, original_name, type_, scalar):
+        cls = obj._class_name
+        self.methods = methods
+        self.type = type_
+        self.name = name
+        self.encoded = name.encode("utf-8")
+        self.scalar = scalar  # a double property, not an array or a method
+        # The member's Symbol*: a template cannot be redefined or freed
+        # (hoc_begintemplate refuses, hoc_oop.cpp), so its symbol table and
+        # the symbols in it stay for the life of the process.
+        self.sym = _nrn_method_symbol(obj._obj, self.encoded)
+        self.qualified = f"{cls}.{original_name}"
+        self.doc = f"NEURON object method: {self.qualified}()"
+        self.doc_key = f"{cls}.{name}"
+        self.bumps = name not in READ_ONLY_METHODS.get(cls, ())
+        self.special = _special_method(cls, name)
+        # Built-in classes cannot be redefined, so asked once per class.
+        self.builtin = type_ == TYPES.FUNCTION and _object_is_builtin_class(obj._obj)
+        self.bound_cls = _VectorMethod if cls == "Vector" else _BoundMethod
+        self.pc_python = False
+        if cls == "ParallelContext":
+            from .parallel import PYTHON_METHODS
+
+            self.pc_python = name in PYTHON_METHODS
+
+
+def _special_method(cls, name):
+    """What method_func does for a method that takes more than pushed
+    arguments, or None: decided once per plan, not per call."""
+    if name in _PC_RAW_ARG_METHODS and cls == "ParallelContext":
+        # NEURON's py_allgather/py_gather/py_broadcast read the raw Python
+        # argument, so 5 stays an int; pass it as a PythonObject instead of a
+        # HOC double.
+        return "python_arg"
+    if name in _SECTION_ARG_METHODS.get(cls, ()):
+        return "section_arg"
+    if name == "loc" and is_located_point_process_class(cls):
+        return "loc"
+    # Python sections cannot be unnamed or renamed: core refuses for
+    # Python-owned sections (secref.cpp), which myneuron's are not in core
+    # until sections get a public owner (nrn fix 3).
+    return "rename" if cls == "SectionRef" and name in ("unname", "rename") else None
+
+
+def _remember_plan(obj, methods, asked, name, original_name, type_, scalar=False):
+    """The _MethodPlan of the member *asked* for, found in *methods* as *name*,
+    kept for the next access when it is a double property or a method of a known
+    kind (a type code not yet known, such as a point process's RANDOM before
+    RANGEOBJ is, always takes the full path)."""
+    plan = _MethodPlan(obj, methods, name, original_name, type_, scalar)
+    call_types = (
+        TYPES.FUNCTION,
+        TYPES.PROCEDURE,
+        TYPES.METHOD_OBFUNC,
+        TYPES.OBFUNCTION,
+        TYPES.METHOD_STRFUNC,
+    )
+    # Not a KSChan's per-object Mapping, nor a property named _x: __setattr__
+    # keeps underscore names for itself, read first or not.
+    if type(methods) is dict and (
+        (scalar and not asked.startswith("_")) or type_ in call_types
+    ):
+        _METHOD_PLANS[obj._class_name, asked] = plan
+    return plan
+
+
+def _get_scalar(self, plan):
+    self._check_located()
+    if plan.type == TYPES.VAR:
+        return _read_hoc_template_var(self, plan.name)
+    return _property_get_checked(self._obj, plan.encoded)
+
+
+def _set_scalar(self, plan, val):
+    if val.__class__ is not float and val.__class__ is not int:
+        # User code in the conversion may delete the section: convert, then
+        # check.
+        val = _to_double(val, TypeError)
+    self._check_located()
+    if plan.type == TYPES.VAR:
+        _write_hoc_template_var(self, plan.name, val)
+    else:
+        _property_set_checked(self._obj, plan.encoded, val)
+
+
+def method_func(bound, /, *args, sec=_NO_SEC, **kwargs):
+    if kwargs:
+        raise RuntimeError("invalid keyword argument")  # as FuncWrapper.__call__
+    if sec is _NO_SEC:
+        sec = None
+    elif sec is None:
+        raise TypeError("sec is not a Section")
+    self, plan = bound._self, bound._plan
+    # hoc_locked, inline: its frame cost ~0.2 us a call.
+    with HOC_LOCK:
+        depth = _HOC_DEPTH[0]  # set and restored as in nrn_func
+        try:
+            _HOC_DEPTH[0] = depth + 1
+            type_ = plan.type
+            special = plan.special
+            if special is not None:
+                if special == "rename":
+                    try:
+                        ref_sec = _steer_sectionref(self, "sec")
+                    except RuntimeError:
+                        ref_sec = None
+
+                    if (
+                        ref_sec is not None
+                        and ref_sec._sec in _PACKAGE.sections.PYTHON_SECTIONS
+                    ):
+                        return 0.0
+                elif special == "python_arg" and args:
+                    args = (_PythonObjectArg(args[0]),) + args[1:]
+                elif special == "section_arg":
+                    args, sec = _section_arg_as_sec(args, sec, plan.name == "remove")
+            obj = self._obj
+            # Liveness check before pushing (see utils._push_args).
+            if sec is not None:
+                _check_sec_kwarg(sec)
+            if special == "loc" and args:
+                _check_location_arg(args[0])
+            # Recorded before each push; see _construct_hoc_object.
+            pushed = [0]
+            pushed_sec = None
+            narg = len(args)
+            # One buffer per HOC call depth, shared with top-level calls
+            # (api._ERR_BUFS); this call is one level deeper than any in flight.
+            _err_buf, _err_ptr = _ERR_BUFS[depth + 1]
+            _err_buf[0] = b"\x01"  # the call clears it
+            try:
+                # No arguments: nothing to push, and pushed stays [0].
+                use_sec = sec
+                if args:
+                    temp_strs, seg_sec = _utils._push_args(args, pushed)
+                    if seg_sec is not None:
+                        use_sec = seg_sec
+                if use_sec is not None:
+                    pushed_sec = [use_sec._sec]
+                    _nrn_section_push(pushed_sec[0])
+                # Reset the return-type hint so an earlier call's value cannot leak in
+                # (real NEURON's fcall does too).
+                _hoc_return_type_code.value = 0
+                ret = _nrn_method_call(
+                    obj,
+                    plan.sym,
+                    _C_INTS[narg] if narg < 16 else narg,
+                    _err_ptr,
+                    _ERR_BUF_SIZE_C,
+                )
+
+                if plan.bumps:  # not utils.READ_ONLY_METHODS
+                    _PACKAGE._bump_model_epoch()
+                if ret:
+                    # A failed nothrow call restores the args (gap-56).
+                    _utils._pop_args(pushed)
+                    failed, _err_buf = _err_buf, None  # no result
+                    _check_nrn_error(ret, failed)
+                # Each branch marks the result popped right before its raw pop: on
+                # Python 3.10 a taken jump can take an interrupt, and a Python pop
+                # wrapper's entry can too.
+                if type_ == TYPES.FUNCTION:
+                    _err_buf = None
+                    val = _nrn_double_pop()
+                    # A built-in method returning int/bool set the hint. Trust it only
+                    # for built-in classes; then reset.
+                    code = _hoc_return_type_code.value
+                    result = val
+                    if code:
+                        _hoc_return_type_code.value = 0
+                        if plan.builtin:
+                            if code == 1:
+                                result = int(val)
+                            elif code == 2:
+                                result = bool(val)
+                elif type_ == TYPES.METHOD_OBFUNC or type_ == TYPES.OBFUNCTION:
+                    _err_buf = None
+                    result = _wrap_owned_object(_api._nrn_object_pop())
+                elif type_ == TYPES.METHOD_STRFUNC:
+                    _err_buf = None
+                    result = _api._decode_hoc_string(_api._nrn_str_pop0())
+                elif type_ == TYPES.PROCEDURE:
+                    # A template proc: hoc_call_ob_proc drops its 0.0 sentinel
+                    # (hoc_nopop) and NEURON returns 0.0.
+                    _err_buf = None
+                    result = 0.0
+                else:
+                    _err_buf = None
+                    warnings.warn(f"Ignoring unknown return type {type_}")
+                    result = None
+                # Raise a callback's pending exception here (e.g. a raising
+                # FInitializeHandler fired by finitialize()), after popping the return
+                # value, or failed callbacks leak operand-stack slots.
+                if (
+                    _PACKAGE._pending_callback_exc is not None
+                    or _PACKAGE._praxis_saved_stoprun[0] is not None
+                ):
+                    _PACKAGE._raise_pending_callback_exc()
+                return result
+            except BaseException:
+                # A template proc leaves no result: core drops its sentinel.
+                _drop_return_slot(
+                    _err_buf,
+                    None if type_ == TYPES.PROCEDURE else _return_slot_pop(type_),
+                    pushed,
+                )
+                raise
+            finally:
+                if pushed_sec:
+                    try:
+                        _pop_pushed_section(pushed_sec)
+                    finally:
+                        if pushed_sec:  # interrupted before the pop
+                            _pop_pushed_section(pushed_sec)
+
+                _hoc_unref_defer()
+        finally:
+            _HOC_DEPTH[0] = depth
+            if _AFTER_HOC and not depth:  # gap-107
+                _run_after_hoc()
+
+
+# The callable ``obj.name``: method_func is its __call__, so a call runs no
+# functools.partial or FuncWrapper.__call__ frame in front of it.
+class _BoundMethod(FuncWrapper):
+    __slots__ = ("_self", "_plan")
+    # A class body sets __doc__ itself; keep FuncWrapper's help-text property.
+    __doc__ = FuncWrapper.__dict__["__doc__"]
+    # inspect.signature's answer stays FuncWrapper's (and NEURON's).
+    __signature__ = _HocFunction.__signature__
+    __call__ = method_func
+
+
+# A Vector's uncalled method. NEURON's is a HocObject of the Vector, so
+# np.asarray(v.size) reads the Vector's data.
+class _VectorMethod(_BoundMethod):
+    __slots__ = ()
+    __doc__ = FuncWrapper.__dict__["__doc__"]
+
+    @property
+    def __array_interface__(self):
+        return self._self.__array_interface__
+
+
+# FuncWrapper.__init__ through the slot descriptors (as a bound method's).
+_NEW_BM = object.__new__
+_BM_SELF, _BM_PLAN = _BoundMethod._self.__set__, _BoundMethod._plan.__set__
+_BM_NAME, _BM_DOC = FuncWrapper._name.__set__, FuncWrapper._doc.__set__
+_BM_DKEY, _BM_FDOC, _BM_KEY = (
+    FuncWrapper._doc_key.__set__,
+    FuncWrapper._fallback_doc.__set__,
+    FuncWrapper._key.__set__,
+)
+
+
+def _bound_method(self, plan):
+    """The callable ``obj.name`` is: *plan*'s call bound to *self*."""
+    bound = _NEW_BM(plan.bound_cls)
+    _BM_SELF(bound, self)
+    _BM_PLAN(bound, plan)
+    _BM_NAME(bound, plan.qualified)
+    _BM_DOC(bound, None)
+    _BM_DKEY(bound, plan.doc_key)
+    _BM_FDOC(bound, plan.doc)
+    _BM_KEY(bound, None)
+    if plan.pc_python:
+        from .parallel import python_method
+
+        return FuncWrapper(
+            python_method(self, plan.name, bound),
+            plan.qualified,
+            plan.doc,
+            doc_key=plan.doc_key,
+        )
+    return bound
 
 
 # ---------------------------------------------------------------------------
@@ -479,6 +819,38 @@ def _unknown_name_error(obj, name):
     )
 
 
+def _object_may_own(obj, class_name):
+    """Whether freeing *obj* can delete sections, which allsec() would not
+    otherwise notice. A built-in class (Vector, IClamp, ...) owns none, and
+    moving the model epoch for every one would make each allsec() regather.
+    Decided per class, before the unref (it reads the object's template)."""
+    may_own = _MAY_OWN_SECTIONS.get(class_name)
+    if may_own is None:
+        if class_name is None:
+            may_own = not _object_is_builtin_class(obj)
+        else:
+            may_own = _may_own_sections(class_name)
+            _MAY_OWN_SECTIONS[class_name] = may_own
+    return may_own
+
+
+def _release_hoc_object(arg):
+    """Drop an Object wrapper's reference: (obj, whether it may own sections)."""
+    obj, may_own = arg
+    _api._nrn_object_unref(obj)
+    # _hoc_unref_defer: prompt deletion, as when NEURON releases a
+    # HocObject wrapper (api.py has the reason).
+    _hoc_unref_defer()
+    if may_own:
+        _PACKAGE._bump_model_epoch()
+
+
+def _keep_object(wrapper):
+    obj = object.__getattribute__(wrapper, "_obj")
+    class_name = object.__getattribute__(wrapper, "_class_name")
+    _release.keep(wrapper, _release_hoc_object, (obj, _object_may_own(obj, class_name)))
+
+
 class Object(metaclass=_HocClassMeta):
     """Wraps a HOC object (template instance) — IClamp, Vector, NetCon, etc.
 
@@ -497,6 +869,7 @@ class Object(metaclass=_HocClassMeta):
         "_methods",
         "_section_cache",
         "_plotshape_var",
+        "_nrn_guard",  # unset unless a token releases this wrapper (_release)
         "__weakref__",
     )
 
@@ -525,12 +898,23 @@ class Object(metaclass=_HocClassMeta):
 
     def _construct(self, class_name, args, sec=None):
         """Make the HOC object of class *class_name* for this wrapper."""
-        obj, post_init = _construct_hoc_object(class_name, args, sec=sec)
-        # Own the object before any step below can fail, as _wrap does: a
-        # partly built wrapper releases it in __del__.
-        self._obj = obj
+        # hoc_locked, inline. The wrapper owns the object before any step
+        # below can fail, as _wrap does: a partly built wrapper releases it in
+        # __del__.
+        with HOC_LOCK:
+            depth = _HOC_DEPTH[0]  # set and restored as in nrn_func
+            try:
+                _HOC_DEPTH[0] = depth + 1
+                obj, post_init = _construct_hoc_object(self, class_name, args, sec)
+            finally:
+                _HOC_DEPTH[0] = depth
+                if _AFTER_HOC and not depth:  # gap-107
+                    _run_after_hoc()
         self._init_from_ptr(obj)
-        post_init(self)
+        if type(self).__del__ is not _OBJECT_DEL:  # need not call ours
+            _keep_object(self)
+        if post_init is not None:
+            post_init(self)
 
     @classmethod
     def _wrap(cls, obj):
@@ -542,8 +926,10 @@ class Object(metaclass=_HocClassMeta):
         instance = cls.__new__(cls)
         # Establish ownership before initialization can fail. A partially
         # initialized wrapper then releases the caller-provided ref in __del__.
-        instance._obj = obj
+        object.__setattr__(instance, "_obj", obj)
         instance._init_from_ptr(obj)
+        if cls.__del__ is not _OBJECT_DEL:  # need not call ours
+            _keep_object(instance)
         return instance
 
     def _init_from_ptr(self, obj):
@@ -556,22 +942,29 @@ class Object(metaclass=_HocClassMeta):
         ``__del__`` calls nrn_object_unref.
         """
 
-        self._obj = obj
-        self._class_name = _api._nrn_class_name(obj).decode("utf-8")
-
-        self._methods = list_methods(self)
+        # Slots are set through object.__setattr__: Object.__setattr__ would
+        # run its HOC-property checks for every one of them.
+        put = object.__setattr__
+        put(self, "_obj", obj)
+        # The class's own name where it is fixed: the wrapper's class was
+        # picked by the object's name (_wrap_owned_object) or made the object
+        # (__init__). A point process (a KSChan's can be renamed) or a class not
+        # yet scanned reads the object's.
+        name = type(self)._hoc_class_name
+        if name is None or _IS_POINT_PROCESS.get(name) is not False:
+            name = _api._nrn_class_name(obj).decode("utf-8")
+        put(self, "_class_name", name)
+        put(self, "_methods", list_methods(self))
         # Pre-set lazy slots so reads do not fall into __getattr__.
-        self._section_cache = None
-        self._plotshape_var = None
+        put(self, "_section_cache", None)
+        put(self, "_plotshape_var", None)
 
-    def __del__(self):
+    def __del__(self, _finalizing=sys.is_finalizing):
         # Reference ownership: see _init_from_ptr.
         # During interpreter teardown meta_path/modules can be None, and
-        # importing from .api would crash.
-        if (
-            getattr(sys, "meta_path", None) is None
-            or getattr(sys, "modules", None) is None
-        ):
+        # importing from .api would crash; a daemon thread stopped there may
+        # hold HOC_LOCK. A default argument outlives the module's globals.
+        if _finalizing():
             return
         # The guard above covers the common case; libnrniv may still be torn
         # down in pathological atexit orders.
@@ -581,30 +974,25 @@ class Object(metaclass=_HocClassMeta):
             obj = self._obj
         except AttributeError:
             obj = None
-        if obj is not None:
-
-            # Freeing a template object deletes its sections, which allsec()
-            # would not otherwise notice, so that bumps the model epoch. A
-            # built-in class (Vector, IClamp, ...) owns none, and bumping for
-            # every one would make each allsec() regather. Decided per class,
-            # before the unref (it reads the object's template).
-            try:
-                class_name = self._class_name
-            except AttributeError:
-                class_name = None
-            may_own = _MAY_OWN_SECTIONS.get(class_name)
-            if may_own is None:
-                if class_name is None:
-                    may_own = not _object_is_builtin_class(obj)
-                else:
-                    may_own = _may_own_sections(class_name)
-                    _MAY_OWN_SECTIONS[class_name] = may_own
-            _api._nrn_object_unref(obj)
-            # _hoc_unref_defer: prompt deletion, as when NEURON releases a
-            # HocObject wrapper (api.py has the reason).
-            _hoc_unref_defer()
-            if may_own:
-                _PACKAGE._bump_model_epoch()
+        if obj is None:
+            return
+        if type(self).__del__ is not _OBJECT_DEL and _release.has_token(self):
+            return  # a subclass __del__ called this; the token releases
+        try:
+            class_name = self._class_name
+        except AttributeError:
+            class_name = None
+        may_own = _MAY_OWN_SECTIONS.get(class_name)
+        if may_own is None:
+            may_own = _object_may_own(obj, class_name)
+        if _release.IN_GC[0]:  # later finalizers of the pass may use this
+            _release.defer(self, _release_hoc_object, (obj, may_own))
+            return
+        # _release_hoc_object, inline: nothing runs before the unref
+        _api._nrn_object_unref(obj)
+        _hoc_unref_defer()  # prompt deletion (api.py has the reason)
+        if may_own:
+            _PACKAGE._bump_model_epoch()
 
     hname = _Hname()
 
@@ -907,6 +1295,15 @@ class Object(metaclass=_HocClassMeta):
             raise RuntimeError(msg or f"setpointer {member} failed")
 
     def __setattr__(self, name, val):
+        # A double property already resolved for this class (_MethodPlan).
+        try:
+            plan = _METHOD_PLANS.get((self._class_name, name))
+            hit = plan is not None and plan.scalar and plan.methods is self._methods
+        except AttributeError:  # not initialised yet
+            hit = False
+        if hit:
+            _set_scalar(self, plan, val)
+            return
         # POINTER assignment: obj._ref_PTR = src._ref_X wires an NMODL POINTER.
         # Must come before the generic underscore short-circuit below.
         if name.startswith("_ref_"):
@@ -964,15 +1361,10 @@ class Object(metaclass=_HocClassMeta):
                 name_encoded = actual_name.encode("utf-8")
                 sym = _nrn_method_symbol(self._obj, name_encoded)
                 if not _nrn_symbol_is_array(sym):
-                    if val.__class__ is not float and val.__class__ is not int:
-                        # User code in the conversion may delete the section:
-                        # convert, then check.
-                        val = _to_double(val, TypeError)
-                    self._check_located()
-                    if _type == TYPES.VAR:
-                        _write_hoc_template_var(self, actual_name, val)
-                    else:
-                        _property_set_checked(self._obj, name_encoded, val)
+                    plan = _remember_plan(
+                        self, self._methods, name, actual_name, name, _type, True
+                    )
+                    _set_scalar(self, plan, val)
                     return
                 if len(symbol_array_dims(sym)) > 1:
                     raise TypeError(f"'{name}' requires subscript for assignment")
@@ -1019,9 +1411,15 @@ class Object(metaclass=_HocClassMeta):
         # Bail here, or the unset-slot AttributeError re-enters __getattr__
         # and recurses.
         try:
-            object.__getattribute__(self, "_methods")
+            methods = object.__getattribute__(self, "_methods")
         except AttributeError:
             raise AttributeError(name) from None
+        # A member already resolved for this class: built again only if the
+        # class's method table was (_MethodPlan).
+        asked = name
+        plan = _METHOD_PLANS.get((self._class_name, name))
+        if plan is not None and plan.methods is methods:
+            return _get_scalar(self, plan) if plan.scalar else _bound_method(self, plan)
         if name.startswith("_ref_"):
             return self._property_ref(name[5:])
         # NEURON's Python module adds get_segment() to every point process
@@ -1089,9 +1487,12 @@ class Object(metaclass=_HocClassMeta):
                 name_encoded = name.encode("utf-8")
                 sym = _nrn_method_symbol(self._obj, name_encoded)
                 if not _nrn_symbol_is_array(sym):
-                    if _type == TYPES.VAR:
-                        return _read_hoc_template_var(self, name)
-                    return _property_get_checked(self._obj, name_encoded)
+                    return _get_scalar(
+                        self,
+                        _remember_plan(
+                            self, methods, asked, name, original_name, _type, True
+                        ),
+                    )
                 else:
                     return _array_property(self, name, sym, _type, qualified_name)
 
@@ -1118,158 +1519,10 @@ class Object(metaclass=_HocClassMeta):
             # --- all other callable types: FUNCTION, METHOD_OBFUNC/OBFUNCTION,
             #     METHOD_STRFUNC ---
             else:
-                # NEURON's py_allgather/py_gather/py_broadcast read the raw
-                # Python argument, so 5 stays an int; pass it as a
-                # PythonObject instead of a HOC double.
-                raw_first_arg = (
-                    name in _PC_RAW_ARG_METHODS
-                    and self._class_name == "ParallelContext"
+                return _bound_method(
+                    self,
+                    _remember_plan(self, methods, asked, name, original_name, _type),
                 )
-
-                # Python sections cannot be unnamed or renamed: core refuses for
-                # Python-owned sections (secref.cpp), which myneuron's are not
-                # in core until sections get a public owner (nrn fix 3).
-                section_arg = name in _SECTION_ARG_METHODS.get(self._class_name, ())
-                location_arg = name == "loc" and is_located_point_process_class(
-                    self._class_name
-                )
-                pysec_name_change = self._class_name == "SectionRef" and name in (
-                    "unname",
-                    "rename",
-                )
-
-                bumps = name not in READ_ONLY_METHODS.get(self._class_name, ())
-
-                @hoc_locked
-                def method_func(*args, sec=_NO_SEC):
-                    if sec is _NO_SEC:
-                        sec = None
-                    elif sec is None:
-                        raise TypeError("sec is not a Section")
-                    if pysec_name_change:
-                        try:
-                            ref_sec = _steer_sectionref(self, "sec")
-                        except RuntimeError:
-                            ref_sec = None
-
-                        if (
-                            ref_sec is not None
-                            and ref_sec._sec in _PACKAGE.sections.PYTHON_SECTIONS
-                        ):
-                            return 0.0
-                    if raw_first_arg and args:
-                        args = (_PythonObjectArg(args[0]),) + args[1:]
-                    if section_arg:
-                        args, sec = _section_arg_as_sec(
-                            args, sec, allow_object=name == "remove"
-                        )
-
-                    sym = _nrn_method_symbol(self._obj, name.encode("utf-8"))
-                    # Liveness check before pushing (see utils._push_args).
-                    if sec is not None:
-                        _check_sec_kwarg(sec)
-                    if location_arg and args:
-                        _check_location_arg(args[0])
-                    # Recorded before each push; see _construct_hoc_object.
-                    pushed = [0]
-                    pushed_sec = None
-                    narg = len(args)
-                    _err_buf = _ERR_BUF()
-                    _err_buf[0] = b"\x01"  # the call clears it
-                    try:
-                        temp_strs, seg_sec = _utils._push_args(args, pushed)
-                        use_sec = seg_sec if seg_sec is not None else sec
-                        if use_sec is not None:
-                            pushed_sec = [use_sec._sec]
-                            _nrn_section_push(pushed_sec[0])
-                        # Reset the return-type hint so an earlier call's
-                        # value cannot leak in (real NEURON's fcall does too).
-                        _hoc_return_type_code.value = 0
-                        ret = _nrn_method_call(
-                            self._obj, sym, narg, _err_buf, _ERR_BUF_SIZE
-                        )
-
-                        if bumps:  # not utils.READ_ONLY_METHODS
-                            _PACKAGE._bump_model_epoch()
-                        if ret:
-                            # A failed nothrow call restores the args (gap-56).
-                            _utils._pop_args(pushed)
-                            failed, _err_buf = _err_buf, None  # no result
-                            _check_nrn_error(ret, failed)
-                        # Each branch marks the result popped right before its
-                        # raw pop: on Python 3.10 a taken jump can take an
-                        # interrupt, and a Python pop wrapper's entry can too.
-                        if _type == TYPES.FUNCTION:
-                            _err_buf = None
-                            val = _nrn_double_pop()
-                            # A built-in method returning int/bool set the hint.
-                            # Trust it only for built-in classes; then reset.
-                            code = _hoc_return_type_code.value
-                            _hoc_return_type_code.value = 0
-                            if code and _object_is_builtin_class(self._obj):
-                                if code == 1:
-                                    result = int(val)
-                                elif code == 2:
-                                    result = bool(val)
-                                else:
-                                    result = val
-                            else:
-                                result = val
-                        elif _type == TYPES.METHOD_OBFUNC or _type == TYPES.OBFUNCTION:
-                            _err_buf = None
-                            result = _wrap_owned_object(_api._nrn_object_pop())
-                        elif _type == TYPES.METHOD_STRFUNC:
-                            _err_buf = None
-                            result = _api._decode_hoc_string(_api._nrn_str_pop0())
-                        elif _type == TYPES.PROCEDURE:
-                            # A template proc: hoc_call_ob_proc drops its 0.0
-                            # sentinel (hoc_nopop) and NEURON returns 0.0.
-                            _err_buf = None
-                            result = 0.0
-                        else:
-                            _err_buf = None
-                            warnings.warn(f"Ignoring unknown return type {_type}")
-                            result = None
-                        # Raise a callback's pending exception here (e.g. a
-                        # raising FInitializeHandler fired by finitialize()),
-                        # after popping the return value, or failed callbacks
-                        # leak operand-stack slots.
-
-                        _PACKAGE._raise_pending_callback_exc()
-                        return result
-                    except BaseException:
-                        # A template proc leaves no result: core drops its sentinel.
-                        _drop_return_slot(
-                            _err_buf,
-                            None
-                            if _type == TYPES.PROCEDURE
-                            else _return_slot_pop(_type),
-                            pushed,
-                        )
-                        raise
-                    finally:
-                        if pushed_sec:
-                            try:
-                                _pop_pushed_section(pushed_sec)
-                            finally:
-                                if pushed_sec:  # interrupted before the pop
-                                    _pop_pushed_section(pushed_sec)
-
-                        _hoc_unref_defer()
-
-                func = method_func
-                if self._class_name == "ParallelContext":
-                    from .parallel import PYTHON_METHODS, python_method
-
-                    if name in PYTHON_METHODS:
-                        func = python_method(self, name, method_func)
-                doc = f"NEURON object method: {self._class_name}.{name}()"
-                doc_key = f"{self._class_name}.{name}"
-                if self._class_name == "Vector":
-                    method = _VectorMethod(func, qualified_name, doc, doc_key=doc_key)
-                    method._vector = self
-                    return method
-                return FuncWrapper(func, qualified_name, doc, doc_key=doc_key)
         # StringFunctions alias (obj.aliasname): not in the class symbol
         # table. Resolve via a HOC trampoline, since the native property
         # accessors SIGSEGV on a non-member name.
@@ -1283,6 +1536,10 @@ class Object(metaclass=_HocClassMeta):
             name,
             f"'{self._class_name}' object has no attribute '{name}'",
         )
+
+
+_OBJECT_DEL = Object.__del__
+_release.hide(Object)
 
 
 # Members of a HOC template object (begintemplate), public or not: NEURON's
@@ -1382,16 +1639,15 @@ def _read_hoc_template_var(owner, name, idx=None):
     The array accessors take a position in the object's storage, the subscript
     when there is one; with more it depends on the object's own dimensions,
     which only HOC's subscripting applies."""
-    hoc_template = _is_hoc_template(owner._class_name)
     indices = _subscripts(idx)
     if _nrn_property_object_get is not None:
         if not indices:
             return _nrn_property_get(owner._obj, name.encode("utf-8"))
-        if hoc_template and len(indices) == 1:
+        if len(indices) == 1:
             return _property_array_get_checked(
                 owner._obj, name.encode("utf-8"), indices[0]
             )
-    if hoc_template:
+    if _is_hoc_template(owner._class_name):
         return _in_object_scope(
             owner,
             f"hoc_ac_ = {_member_expr(name, idx)}",
@@ -1407,18 +1663,17 @@ def _read_hoc_template_var(owner, name, idx=None):
 
 def _write_hoc_template_var(owner, name, value, idx=None):
     value = _as_double(value)
-    hoc_template = _is_hoc_template(owner._class_name)
     indices = _subscripts(idx)
     if _nrn_property_object_get is not None:
         if not indices:
             _nrn_property_set(owner._obj, name.encode("utf-8"), value)
             return
-        if hoc_template and len(indices) == 1:
+        if len(indices) == 1:
             _ref_property_array_set_checked(
                 owner._obj, name.encode("utf-8"), indices[0], value
             )
             return
-    if hoc_template:
+    if _is_hoc_template(owner._class_name):
         _in_object_scope(
             owner,
             f"{_member_expr(name, idx)} = hoc_ac_",
@@ -1817,16 +2072,24 @@ def _pkl(arg):
     return _PACKAGE._n.Vector(0)
 
 
-# A Vector's uncalled method. NEURON's is a HocObject of the Vector, so
-# np.asarray(v.size) reads the Vector's data.
-class _VectorMethod(FuncWrapper):
-    __slots__ = ("_vector",)
-    # A class body sets __doc__ itself; keep FuncWrapper's help-text property.
-    __doc__ = FuncWrapper.__dict__["__doc__"]
-
-    @property
-    def __array_interface__(self):
-        return self._vector.__array_interface__
+def _int_slice(s):
+    """*s* with int bounds. A bound's __index__ can run Python and resize a
+    Vector, so it runs before the size is read."""
+    start, stop, step = s.start, s.stop, s.step
+    if (
+        (start is None or start.__class__ is int)
+        and (stop is None or stop.__class__ is int)
+        and (step is None or step.__class__ is int)
+    ):
+        return s  # the usual slice: nothing to run
+    try:
+        return slice(
+            *[None if b is None else operator.index(b) for b in (start, stop, step)]
+        )
+    except TypeError:
+        raise TypeError(
+            "slice indices must be integers or None or have an __index__ method"
+        ) from None
 
 
 class Vector(Object):
@@ -1886,8 +2149,8 @@ class Vector(Object):
     # Element access reads and writes the data pointer directly, one ctypes
     # call instead of a HOC method call per element.
     def _index(self, i):
+        i = operator.index(i)  # can run Python; the size is read after it
         size = _nrn_vector_capacity(self._obj)
-        i = operator.index(i)
         if i < 0:
             i += size
         if i < 0 or i >= size:
@@ -1895,9 +2158,13 @@ class Vector(Object):
         return i
 
     def __getitem__(self, i):
+        if type(i) is int:  # in range; a fresh data pointer, used at once
+            obj = self._obj
+            if 0 <= i < _nrn_vector_capacity(obj):
+                return _nrn_vector_data(obj)[i]
         if isinstance(i, slice):
             # A new Vector holding a copy, as NEURON's slice (new_vect).
-            start, stop, step = i.indices(_nrn_vector_capacity(self._obj))
+            start, stop, step = _int_slice(i).indices(_nrn_vector_capacity(self._obj))
             count = len(range(start, stop, step))
             result = Vector(count)
             if count and step == 1:
@@ -1909,12 +2176,40 @@ class Vector(Object):
                 values = array.array("d", _nrn_vector_data(self._obj)[start:stop:step])
                 _copy_into_vector(result, values)
             return result
-        return _nrn_vector_data(self._obj)[self._index(i)]
+        i = self._index(i)
+        return _nrn_vector_data(self._obj)[i]
 
     def __setitem__(self, i, val):
+        # Whatever can run Python (a value's __float__, an index's __index__,
+        # iterating a sequence) runs before the size and the data pointer are
+        # read: it can resize the Vector, and storage moves with it.
+        # A float, a float subclass (its value is read directly) and an int
+        # run nothing.
+        if (
+            val.__class__ is not float
+            and val.__class__ is not int
+            and not isinstance(val, float)
+            and not isinstance(i, slice)
+        ):
+            try:
+                val = ctypes.c_double(val).value  # what the store would accept
+            except TypeError:
+                self._index(i)  # a bad index is reported first, as NEURON
+                raise
+        if type(i) is int:
+            obj = self._obj
+            if 0 <= i < _nrn_vector_capacity(obj):
+                _nrn_vector_data(obj)[i] = val
+                return
         if isinstance(i, slice):
-            indices = range(*i.indices(len(self)))
-            vals = list(val)
+            vals = array.array("d", val)
+            if (
+                i.start.__class__ is not int
+                or i.stop.__class__ is not int
+                or i.step is not None
+            ):
+                i = _int_slice(i)  # bounds that may run Python, or a step
+            indices = range(*i.indices(_nrn_vector_capacity(self._obj)))
             if len(vals) != len(indices):
                 raise IndexError(
                     f"attempt to assign sequence of size {len(vals)} "
@@ -1924,14 +2219,18 @@ class Vector(Object):
             for idx, v in zip(indices, vals):
                 data[idx] = v
             return
-        _nrn_vector_data(self._obj)[self._index(i)] = val
+        i = self._index(i)
+        _nrn_vector_data(self._obj)[i] = val
 
     def __iter__(self):
         # Live, as in NEURON: elements appended during the loop are visited.
+        # The size and the data pointer are read again for every element: the
+        # loop body can resize the Vector, and storage moves with it.
         obj = self._obj
+        size, data = _nrn_vector_capacity, _nrn_vector_data
         i = 0
-        while i < _nrn_vector_capacity(obj):
-            yield _nrn_vector_data(obj)[i]
+        while i < size(obj):
+            yield data(obj)[i]
             i += 1
 
     @property
@@ -2533,7 +2832,7 @@ class _HeldSection:
     can hold a new section, which nrn_section_is_active would then answer
     for. Released when this goes."""
 
-    __slots__ = ("ptr",)
+    __slots__ = ("ptr", "_nrn_guard", "__weakref__")  # see _release
 
     def __init__(self, ptr):
         _nrn_section_ref(ptr)
@@ -2542,15 +2841,20 @@ class _HeldSection:
     def alive(self):
         return bool(_nrn_section_is_active(self.ptr))
 
-    def __del__(self):
-        # Interpreter teardown: as in Object.__del__.
-        if getattr(sys, "meta_path", None) is None:
+    def __del__(self, _finalizing=sys.is_finalizing):
+        if _finalizing():  # as in Object.__del__
             return
         try:
             ptr = self.ptr
         except AttributeError:  # nrn_section_ref raised in __init__
             return
-        _nrn_section_unref(ptr)
+        if _release.IN_GC[0]:  # a later finalizer of the pass may ask alive()
+            _release.defer(self, _nrn_section_unref, ptr)
+        else:
+            _nrn_section_unref(ptr)
+
+
+_release.hide(_HeldSection)
 
 
 class _SectionEntry:

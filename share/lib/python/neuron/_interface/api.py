@@ -113,12 +113,7 @@ def _nrniv_candidates_from_neuron_wheel(own_only=False):
     candidates = []
     if base is not None:
         for libdir in (base / ".data" / "lib", base):
-            for name in (
-                "libnrniv.so",
-                "libnrniv.dylib",
-                "nrniv.dll",
-                "libnrniv.dll",
-            ):
+            for name in _LIBNRNIV_NAMES:
                 candidates.append(libdir / name)
     # Fallback locations: find_spec("neuron") may resolve to a shim package
     # that has no `.data/`.
@@ -151,10 +146,10 @@ def _extra_libnrniv_candidates():
     except (AttributeError, OSError):
         pass
     for sp in site_dirs:
-        if not isinstance(sp, str):
-            continue
-        for name in ("libnrniv.so", "libnrniv.dylib", "nrniv.dll", "libnrniv.dll"):
-            out.append(Path(sp) / "neuron" / ".data" / "lib" / name)
+        if isinstance(sp, str):
+            out.extend(
+                Path(sp) / "neuron" / ".data" / "lib" / n for n in _LIBNRNIV_NAMES
+            )
 
     try:
         import importlib.metadata as md
@@ -165,8 +160,6 @@ def _extra_libnrniv_candidates():
                 p = Path(str(dist.locate_file(f)))
                 if p not in out:
                     out.append(p)
-    except (ImportError, md.PackageNotFoundError):  # noqa: F821
-        pass
     except Exception:
         pass
 
@@ -186,24 +179,21 @@ def _load_cdll_or_raise(*, label, envvar, candidates, mode=None, loader=ctypes.C
     Raises ImportError listing the paths tried. ``loader`` is ``ctypes.CDLL``
     or ``ctypes.PyDLL``; libnrniv needs PyDLL (see the comment above its load).
     """
+    open_lib = loader if mode is None else (lambda p: loader(p, mode=mode))
     tried = []
     env_path = os.environ.get(envvar)
     if env_path:
         # An override that does not load is an error, not a reason to take
         # another library.
         try:
-            if mode is None:
-                return loader(env_path)
-            return loader(env_path, mode=mode)
+            return open_lib(env_path)
         except OSError as exc:
             raise ImportError(f"{envvar}={env_path!r} could not be loaded: {exc}")
 
     for p in _iter_existing(candidates):
         tried.append(p)
         try:
-            if mode is None:
-                return loader(p)
-            return loader(p, mode=mode)
+            return open_lib(p)
         except OSError:
             continue
 
@@ -212,9 +202,7 @@ def _load_cdll_or_raise(*, label, envvar, candidates, mode=None, loader=ctypes.C
     if libname:
         tried.append(libname)
         try:
-            if mode is None:
-                return loader(libname)
-            return loader(libname, mode=mode)
+            return open_lib(libname)
         except OSError:
             pass
 
@@ -301,6 +289,11 @@ def _bind(name, restype, *argtypes):
     return function
 
 
+def _bind_opt(name, restype, *argtypes):
+    """Like _bind, returning None if libnrniv does not export *name*."""
+    return _bind(name, restype, *argtypes) if hasattr(libnrniv, name) else None
+
+
 _REQUIRED_NIGHTLY_API = (
     "nrn_segment_node_index",
     "nrn_object_new_wrap",
@@ -342,8 +335,30 @@ if _missing_nightly_api:
 
 # Error buffer for nothrow C API calls
 _ERR_BUF_SIZE = 1024
+# The size and the small argument counts as objects of the argument types,
+# which ctypes passes without converting them.
+_ERR_BUF_SIZE_C = ctypes.c_size_t(_ERR_BUF_SIZE)
+_C_INTS = tuple(ctypes.c_int(i) for i in range(16))
+_C_INT_0 = _C_INTS[0]
 # _ERR_BUF() is create_string_buffer(_ERR_BUF_SIZE) without the function call.
 _ERR_BUF = ctypes.c_char * _ERR_BUF_SIZE
+
+
+class _ErrBufs(dict):
+    """(buf, addressof(buf)), the error buffer of a HOC call, by call depth
+    (_HOC_DEPTH), made on first use: making one costs ~0.1 us a call, and the
+    address passes to a c_void_p argument without c_char_p's conversion. No
+    two calls in flight share one. A call a callback makes is deeper than the
+    call that ran the callback, and no other thread calls until HOC_LOCK is
+    free, with the depth back at 0."""
+
+    def __missing__(self, depth):
+        buf = _ERR_BUF()
+        pair = self[depth] = (buf, ctypes.addressof(buf))
+        return pair
+
+
+_ERR_BUFS = _ErrBufs()
 
 
 def _check_nrn_error(ret, err_buf):
@@ -704,11 +719,11 @@ _public_component_hooks_installed = False
 _component_error = ctypes.create_string_buffer(1024)
 
 
-def _component_error_pointer(exc):
+def _component_error_pointer(exc, message=None):
     # Core copies this message after ctypes returns; temporary bytes would die
     # too early. Even a broken exception __str__ must not escape CFUNCTYPE.
     try:
-        message = str(exc).encode("utf-8", errors="replace")
+        message = (message or str(exc)).encode("utf-8", errors="replace")
         message = message[:1023].decode("utf-8", errors="ignore").encode("utf-8")
     except BaseException:
         message = b"Python component callback failed"
@@ -721,40 +736,36 @@ def _component_error_pointer(exc):
 # ownership.
 # nrn#3889 (NEURON 9.1): every dimension of an array symbol. Optional; without
 # it objref arrays are treated as one-dimensional.
-_nrn_symbol_array_dims = getattr(libnrniv, "nrn_symbol_array_dims", None)
-if _nrn_symbol_array_dims is not None:
-    _nrn_symbol_array_dims.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.c_int,
-    ]
-    _nrn_symbol_array_dims.restype = ctypes.c_int
-
+_nrn_symbol_array_dims = _bind_opt(
+    "nrn_symbol_array_dims",
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_int),
+    ctypes.c_int,
+)
 
 # nrn#3900 (pending): a pointer to one element of an object's array property,
 # with every index (Matrix.x takes two). Optional; without it an element of
 # Matrix.x cannot be passed as a pointer.
-_nrn_property_element_ptr = getattr(libnrniv, "nrn_property_element_ptr", None)
-if _nrn_property_element_ptr is not None:
-    _nrn_property_element_ptr.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_char_p,
-        ctypes.POINTER(ctypes.c_int),
-        ctypes.c_int,
-        ctypes.POINTER(ctypes.POINTER(ctypes.c_double)),
-        ctypes.c_char_p,
-        ctypes.c_size_t,
-    ]
-    _nrn_property_element_ptr.restype = ctypes.c_int
+_nrn_property_element_ptr = _bind_opt(
+    "nrn_property_element_ptr",
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.c_char_p,
+    ctypes.POINTER(ctypes.c_int),
+    ctypes.c_int,
+    ctypes.POINTER(ctypes.POINTER(ctypes.c_double)),
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+)
 
 # nrn#3888 (pending): the Object bound to an objref member of a HOC template
 # object, public or not, as NEURON's Python module reads it (borrowed; NULL
 # when nil or not an objref member). Optional; without it members are read
 # through HOC, which allows only public ones.
-_nrn_property_object_get = getattr(libnrniv, "nrn_property_object_get", None)
-if _nrn_property_object_get is not None:
-    _nrn_property_object_get.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-    _nrn_property_object_get.restype = ctypes.c_void_p
+_nrn_property_object_get = _bind_opt(
+    "nrn_property_object_get", ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p
+)
 
 _Dims8 = ctypes.c_int * 8
 
@@ -770,18 +781,15 @@ def symbol_array_dims(sym):
     return (int(_nrn_symbol_array_length(sym)),)
 
 
-_nrn_template_set_component_hooks = getattr(
-    libnrniv, "nrn_template_set_component_hooks", None
+_nrn_template_set_component_hooks = _bind_opt(
+    "nrn_template_set_component_hooks",
+    ctypes.c_bool,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_char_p,
+    ctypes.c_size_t,
 )
-if _nrn_template_set_component_hooks is not None:
-    _nrn_template_set_component_hooks.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_char_p,
-        ctypes.c_size_t,
-    ]
-    _nrn_template_set_component_hooks.restype = ctypes.c_bool
 
 
 def _pythonobject_payload_ptr(obj):
@@ -800,17 +808,31 @@ def _pythonobject_payload_ptr(obj):
     )
 
 
+# The memory readers the per-callback paths use: bound once, a from_address
+# call costs about half as much as the attribute walk to it.
+_pointer_at = ctypes.c_void_p.from_address
+_pyobject_at = ctypes.py_object.from_address
+
+
 def _unwrap_pythonobject(obj):
     """Return the Python payload borrowed from a live PythonObject."""
     if not obj:
         return None
+    # A registry key is the address of the _Py2Nrn buffer its own entry holds,
+    # and only _py_pyobj_to_hoc_cfunctype wraps a payload in an Object: a hit
+    # is one of our PythonObjects, without the class check. The registry is
+    # empty with a native provider (A, C); a miss takes the checked path.
+    if _PY2NRN_REGISTRY:
+        entry = _PY2NRN_REGISTRY.get(_pointer_at(obj + _OBJECT_U_OFFSET).value)
+        if entry is not None:
+            return entry[1]
     if _nrn_class_name(obj) != b"PythonObject":
         raise TypeError("expected a HOC PythonObject")
-    this_ptr = ctypes.c_void_p.from_address(obj + _OBJECT_U_OFFSET).value
+    this_ptr = _pointer_at(obj + _OBJECT_U_OFFSET).value
     if this_ptr:
         try:
             # The payload slot read as a PyObject*, without a cast.
-            return ctypes.py_object.from_address(this_ptr + _PY2NRN_PO_OFFSET).value
+            return _pyobject_at(this_ptr + _PY2NRN_PO_OFFSET).value
         except ValueError:  # a NULL payload
             pass
     return sys.modules["__main__"]
@@ -849,12 +871,13 @@ def _is_hoc_number(value):
 
     That is what PyNumber_Check accepts, unless it is a sequence or float()
     fails: a numpy scalar (numpy.bool_ too) or a Decimal is a number; complex,
-    a numpy array (even 0-d), str and None are not. Nor is an instance of a
-    class defined in Python: NEURON 9.0 rejects every type with a sequence
-    methods table, which each such class has. NEURON master asks
-    PySequence_Check instead, which accepts one that has __float__.
+    a numpy array (even 0-d), str and None are not. On a released core nor is
+    an instance of a class defined in Python: NEURON 9.0 rejects every type
+    with a sequence methods table, which each such class has. NEURON master,
+    which the core without libnrnpython goes with, asks PySequence_Check
+    instead, which accepts one that has __float__ (a Fraction too).
     """
-    if type(value).__flags__ & _Py_TPFLAGS_HEAPTYPE:
+    if not PROVIDER_HOOKS and type(value).__flags__ & _Py_TPFLAGS_HEAPTYPE:
         return False
     if not _PyNumber_Check(value) or _PySequence_Check(value):
         return False
@@ -956,6 +979,8 @@ def _install_cfunctype_methods():
         _pyobj_sym.value = _sym
     except ValueError:
         return
+    global _pyobj_sym_var
+    _pyobj_sym_var = _pyobj_sym
 
     # The stub template's destructor is a no-op. Replace it so the ctypes-owned
     # Py2Nrn payload and its Python object are released when the HOC object's
@@ -994,25 +1019,15 @@ def _install_cfunctype_methods():
         if not obj_ptr or package._pending_callback_exc is not None:
             return 0
         try:
-            this_ptr = ctypes.c_void_p.from_address(obj_ptr + _OBJECT_U_OFFSET).value
+            # Inside the handler: an interrupt is raised as each read returns.
+            this_ptr = _pointer_at(obj_ptr + _OBJECT_U_OFFSET).value
             if not this_ptr:
                 return 0
             try:
                 # The payload slot read as a PyObject*, without a cast.
-                callback = ctypes.py_object.from_address(
-                    this_ptr + _PY2NRN_PO_OFFSET
-                ).value
+                callback = _pyobject_at(this_ptr + _PY2NRN_PO_OFFSET).value
             except ValueError:  # a NULL payload
                 return 0
-        except BaseException as exc:
-            import sys
-
-            print(
-                f"myneuron CFUNCTYPE hoccommand_exec: " f"{type(exc).__name__}: {exc}",
-                file=sys.stderr,
-            )
-            return 0
-        try:
             # Same dispatch as NEURON's hoccommand_exec_help1: a
             # (callable, args) tuple calls callable(*args), with a non-tuple
             # args value passed as the single argument.
@@ -1121,34 +1136,48 @@ def _install_cfunctype_methods():
             return _owned_hoc_object_to_python(value)
         return value
 
+    import builtins as _builtins
+
+    _builtins_dict = _builtins.__dict__
+    _func_types = (type(lambda: None), type(_builtins.len))
+    _unset = object()
+
     def _push_py2n_result(result):
         """Push exactly one Python result using py2n_component semantics."""
 
-        if isinstance(result, bool):
-            _nrn_double_push(float(result))
-        elif isinstance(result, (int, float)):
+        r_type = type(result)
+        if r_type is float or r_type is int or r_type is bool:
             _nrn_double_push(float(result))
         elif result is None:
             # nrnpy_po2ho(None) is a nil HOC Object, not numeric zero. The
             # distinction is observable in objref versus numeric contexts.
             _nrn_object_push(None)
-        elif isinstance(result, (str, bytes)):
+        elif r_type not in _func_types and isinstance(result, (int, float)):
+            _nrn_double_push(float(result))
+        elif r_type not in _func_types and isinstance(result, (str, bytes)):
             encoded = result.encode("utf-8") if isinstance(result, str) else result
             c_buf = ctypes.c_char_p(encoded)
             _PY2N_STR_POOL.append(c_buf)
             _nrn_str_push(ctypes.pointer(c_buf))
-        elif isinstance(result, _PACKAGE.object.Object):
+        elif r_type not in _func_types and isinstance(result, _PACKAGE.object.Object):
             _nrn_object_push(result._obj)
-        elif _is_hoc_number(result):
+        elif r_type not in _func_types and _is_hoc_number(result):
             # A numpy scalar or a Decimal: a number in NEURON's py2n_component.
             _nrn_double_push(float(result))
         else:
-            obj_ptr = _py_pyobj_to_hoc_cfunctype(result)
-            if obj_ptr is None:
-                po2ho = _ensure_pyobj_to_hoc()
-                obj_ptr = po2ho(result) if po2ho is not None else None
+            obj_ptr = _py_pyobj_to_hoc_cfunctype(result, take_ref=False)
+            if obj_ptr is not None:
+                try:
+                    _nrn_object_push(obj_ptr)
+                except BaseException:
+                    _nrn_object_ref(obj_ptr)
+                    _nrn_object_unref(obj_ptr)
+                    raise
+                return
+            po2ho = _ensure_pyobj_to_hoc()
+            obj_ptr = po2ho(result) if po2ho is not None else None
             if not obj_ptr:
-                raise TypeError(f"cannot return Python {type(result).__name__} to HOC")
+                raise TypeError(f"cannot return Python {r_type.__name__} to HOC")
             try:
                 _nrn_object_push(obj_ptr)
             finally:
@@ -1157,16 +1186,25 @@ def _install_cfunctype_methods():
 
     _call_python_component = _call_at_top_level
 
-    def _python_component_target(py_obj, name, obj):
+    def _python_component_target(py_obj, name, has_payload):
         # The top-level PythonObject (no payload) evaluates the name in
         # __main__'s namespace like NEURON's py2n_component (PyRun_String),
         # so builtins such as `list` resolve too. Otherwise `._` is the
         # payload itself.
-        if not _pythonobject_payload_ptr(obj):
-            import __main__
-
+        if not has_payload:
+            main_ns = vars(sys.modules["__main__"])
+            val = main_ns.get(name, _unset)
+            if val is not _unset:
+                return val
+            # eval would use __main__'s own __builtins__; only the real ones
+            # (or none, which eval fills in) may take the shortcut.
+            b = main_ns.get("__builtins__", _builtins)
+            if b is _builtins or b is _builtins_dict:
+                val = _builtins_dict.get(name, _unset)
+                if val is not _unset:
+                    return val
             try:
-                return eval(name, vars(__main__))
+                return eval(name, main_ns)
             except NameError:
                 raise AttributeError(
                     f"module '__main__' has no attribute {name!r}"
@@ -1203,28 +1241,52 @@ def _install_cfunctype_methods():
 
     @_PY2N_COMPONENT_T
     def _py_py2n_component(ho, sym, nindex, isfunc):
+        failed = None  # NEURON's HOC error text for the step that runs Python
         object_popped = False
-        remaining_args = nindex
+        remaining = None
         marker_pending = bool(nindex and not isfunc)
-
-        def argument_popped():
-            nonlocal remaining_args
-            remaining_args -= 1
 
         try:
             if not ho:
                 raise TypeError("component target is not a live PythonObject")
-            if marker_pending:
-                ndim = _nrn_int_pop()
-                marker_pending = False
-            args = []
-            numeric_index = False
-            while remaining_args:
-                if not isfunc and remaining_args == 1:
-                    numeric_index = _nrn_stack_type() == _STACK_IS_NUM
-                args.append(_pop_hoc_python_value(on_pop=argument_popped))
-            args.reverse()
-            py_obj = _unwrap_pythonobject(ho)
+            if nindex:
+                rem = [nindex]
+                remaining = rem
+
+                def argument_popped(r=rem):
+                    r[0] -= 1
+
+                if marker_pending:
+                    ndim = _nrn_int_pop()
+                    marker_pending = False
+                args = []
+                numeric_index = False
+                while rem[0]:
+                    if not isfunc and rem[0] == 1:
+                        numeric_index = _nrn_stack_type() == _STACK_IS_NUM
+                    args.append(_pop_hoc_python_value(on_pop=argument_popped))
+                args.reverse()
+            else:
+                args = ()
+                numeric_index = False
+            this_ptr = _pointer_at(ho + _OBJECT_U_OFFSET).value
+            if this_ptr:
+                entry = _PY2NRN_REGISTRY.get(this_ptr) if _PY2NRN_REGISTRY else None
+                if entry is not None:
+                    py_obj = entry[1]
+                    has_payload = True
+                else:
+                    if _nrn_class_name(ho) != b"PythonObject":
+                        raise TypeError("expected a HOC PythonObject")
+                    try:
+                        py_obj = _pyobject_at(this_ptr + _PY2NRN_PO_OFFSET).value
+                        has_payload = True
+                    except ValueError:
+                        py_obj = sys.modules["__main__"]
+                        has_payload = False
+            else:
+                py_obj = sys.modules["__main__"]
+                has_payload = False
             raw_name = _nrn_symbol_name(sym)
             name = raw_name.decode("utf-8") if isinstance(raw_name, bytes) else raw_name
             if nindex and not isfunc:
@@ -1235,11 +1297,15 @@ def _install_cfunctype_methods():
                 _check_component_dimensions(ndim)
             # Attribute getters can re-enter HOC too, before __getitem__ or
             # a method starts. They need the same template-context boundary.
+            failed = "No attribute: " + name
             target = _call_python_component(
-                _python_component_target, (py_obj, name, ho)
+                _python_component_target, (py_obj, name, has_payload)
             )
+            failed = None
             if isfunc:
+                failed = "PyObject method call failed: " + name
                 result = _call_python_component(target, args)
+                failed = None
             elif nindex:
                 # Native HOC numeric subscripts truncate toward zero, not
                 # Python's usual rejection of float sequence indices. Its
@@ -1269,13 +1335,19 @@ def _install_cfunctype_methods():
                 # Return across ctypes first; core unwinds the interrupted
                 # frame. No placeholder or subsequent HOC statement executes.
                 # The frame may be only partly consumed; OcJump restores it.
-                return _component_error_pointer(exc)
+                return _component_error_pointer(exc, failed)
             try:
                 if marker_pending:
                     _nrn_int_pop()
-                while remaining_args:
-                    # Cleanup must not repeat a failing object conversion.
-                    _pop_hoc_python_value(discard=True, on_pop=argument_popped)
+                rem = remaining if remaining is not None else [nindex]
+                if rem[0]:
+
+                    def drain_popped(r=rem):
+                        r[0] -= 1
+
+                    while rem[0]:
+                        # Cleanup must not repeat a failing object conversion.
+                        _pop_hoc_python_value(discard=True, on_pop=drain_popped)
                 if not object_popped:
                     _pop_looked_at_object()
             except BaseException:
@@ -1381,7 +1453,8 @@ def _install_cfunctype_methods():
                 value = _decode_hoc_string(value)
             if nindex:
                 target = _call_python_component(
-                    _python_component_target, (py_obj, name, target_obj)
+                    _python_component_target,
+                    (py_obj, name, bool(_pythonobject_payload_ptr(target_obj))),
                 )
                 _call_python_component(operator.setitem, (target, key, value))
             else:
@@ -1446,6 +1519,7 @@ def _pop_looked_at_object():
         pass
 
 
+_pyobj_sym_var = None
 _install_cfunctype_methods()
 
 
@@ -1460,10 +1534,10 @@ def _py_pyobj_to_hoc_cfunctype(py_callable, take_ref=True):
     """
     if not _cfunctype_methods_installed:
         return None
-    try:
-        _pyobj_sym_value = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_pyobj_sym_").value
-    except ValueError:
+    sym_var = _pyobj_sym_var
+    if sym_var is None:
         return None
+    _pyobj_sym_value = sym_var.value
     if not _pyobj_sym_value:
         return None
 
@@ -1576,28 +1650,23 @@ _nrn_section_new = _bind("nrn_section_new", Section, ctypes.c_char_p)
 SECTION_OWNER_NAME_T = ctypes.CFUNCTYPE(ctypes.c_void_p, Section)
 SECTION_OWNER_CELL_T = ctypes.CFUNCTYPE(ctypes.c_void_p, Section)
 SECTION_OWNER_CELL_EQUALS_T = ctypes.CFUNCTYPE(ctypes.c_int, Section, ctypes.c_void_p)
-_nrn_section_owner_hooks_set = getattr(libnrniv, "nrn_section_owner_hooks_set", None)
-_nrn_section_new_owned = getattr(libnrniv, "nrn_section_new_owned", None)
-_nrn_section_owned_release = getattr(libnrniv, "nrn_section_owned_release", None)
+_nrn_section_owner_hooks_set = _bind_opt(
+    "nrn_section_owner_hooks_set",
+    ctypes.c_bool,
+    SECTION_OWNER_NAME_T,
+    SECTION_OWNER_CELL_T,
+    SECTION_OWNER_CELL_EQUALS_T,
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+)
+_nrn_section_new_owned = _bind_opt("nrn_section_new_owned", Section, ctypes.c_void_p)
+_nrn_section_owned_release = _bind_opt("nrn_section_owned_release", None, Section)
 if None in (
     _nrn_section_owner_hooks_set,
     _nrn_section_new_owned,
     _nrn_section_owned_release,
 ):
     _nrn_section_owner_hooks_set = None
-else:
-    _nrn_section_owner_hooks_set.argtypes = [
-        SECTION_OWNER_NAME_T,
-        SECTION_OWNER_CELL_T,
-        SECTION_OWNER_CELL_EQUALS_T,
-        ctypes.c_char_p,
-        ctypes.c_size_t,
-    ]
-    _nrn_section_owner_hooks_set.restype = ctypes.c_bool
-    _nrn_section_new_owned.argtypes = [ctypes.c_void_p]
-    _nrn_section_new_owned.restype = Section
-    _nrn_section_owned_release.argtypes = [Section]
-    _nrn_section_owned_release.restype = None
 
 _nrn_hoc_call_raw = _bind("nrn_hoc_call", ctypes.c_int, ctypes.c_char_p)
 
@@ -1606,10 +1675,9 @@ _nrn_hoc_call_raw = _bind("nrn_hoc_call", ctypes.c_int, ctypes.c_char_p)
 # level, so an error in n() called from a Python callback that HOC runs would
 # unwind through the callback (tests/regression/test_nested_hoc_error.py).
 # Its bool result is opposite the C API.
-_hoc_valid_stmt = getattr(libnrniv, "_Z14hoc_valid_stmtPKcP6Object", None)
-if _hoc_valid_stmt is not None:
-    _hoc_valid_stmt.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
-    _hoc_valid_stmt.restype = ctypes.c_bool
+_hoc_valid_stmt = _bind_opt(
+    "_Z14hoc_valid_stmtPKcP6Object", ctypes.c_bool, ctypes.c_char_p, ctypes.c_void_p
+)
 
 
 # NEURON's lookup of a StringFunctions alias on an object (getsym in
@@ -1619,10 +1687,12 @@ if _hoc_valid_stmt is not None:
 # not export it (Windows), and the caller then asks HOC.
 # TODO(gap-86): replace with a public lookup (a neuronapi.h function answering
 # whether an object has an alias of a name), which needs no mangled name.
-_ivoc_alias_lookup = getattr(libnrniv, "_Z17ivoc_alias_lookupPKcP6Object", None)
-if _ivoc_alias_lookup is not None:
-    _ivoc_alias_lookup.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
-    _ivoc_alias_lookup.restype = ctypes.c_void_p
+_ivoc_alias_lookup = _bind_opt(
+    "_Z17ivoc_alias_lookupPKcP6Object",
+    ctypes.c_void_p,
+    ctypes.c_char_p,
+    ctypes.c_void_p,
+)
 
 
 # One lock for every multi-step HOC interaction. A call from Python is several
@@ -1636,24 +1706,25 @@ HOC_LOCK = threading.RLock()
 
 
 # Nesting of hoc_locked calls: 1 in a call from user code, more in a call a
-# Python callback makes from inside HOC.
-_hoc_call_depth = 0
+# Python callback makes from inside HOC. Changed only under HOC_LOCK. A list,
+# so nrn_func (__init__.py) counts in it as hoc_locked does, without its frame.
+_HOC_DEPTH = [0]
 
 
 def hoc_call_depth():
-    return _hoc_call_depth
+    return _HOC_DEPTH[0]
 
 
 def in_hoc_call():
     """True in a callback core makes on this thread."""
-    return _hoc_call_depth and HOC_LOCK._is_owned()
+    return _HOC_DEPTH[0] and HOC_LOCK._is_owned()
 
 
 # HOC work of a finalizer that ran inside a HOC call, (func, arg) pairs. A gc
 # pass can run there, in a callback after it returned its value to HOC or
 # between pushes and their call, and HOC calls made then unbalance HOC's
-# stacks (the abort "oc_restore_code cannot summon stack entries"). They run
-# when the outermost call returns.
+# stacks (gap-107). They run when the outermost call returns: every place
+# that restores _HOC_DEPTH to 0 drains them.
 _AFTER_HOC = []
 
 
@@ -1661,27 +1732,45 @@ def after_hoc_call(func, arg):
     _AFTER_HOC.append((func, arg))
 
 
+_AFTER_HOC_RUNNING = [False]
+
+
 def _run_after_hoc():
-    while _AFTER_HOC:
-        func, arg = _AFTER_HOC.pop()
-        try:
-            func(arg)
-        except Exception:  # as a finalizer's error would be
-            pass
+    # Not again from inside: a queued deletion's own HOC calls set the depth
+    # back to 0 before its pop_section(), and each nested drain would hold one
+    # more section-stack slot (200 queued sections overflowed NSECSTACK).
+    if _AFTER_HOC_RUNNING[0]:
+        return
+    if sys.is_finalizing():  # a dead thread may hold HOC_LOCK
+        _AFTER_HOC.clear()
+        return
+    _AFTER_HOC_RUNNING[0] = True
+    error = None
+    try:
+        while _AFTER_HOC:
+            func, arg = _AFTER_HOC.pop()
+            try:
+                func(arg)
+            except BaseException as exc:  # the others still run, on Ctrl-C too
+                error = error or exc
+    finally:
+        _AFTER_HOC_RUNNING[0] = False
+    if error is not None and not isinstance(error, Exception):
+        raise error  # an Exception is dropped, as a finalizer's error would be
 
 
 def hoc_locked(func):
     """Run ``func`` holding HOC_LOCK."""
 
     def locked(*args, **kwargs):
-        global _hoc_call_depth
         with HOC_LOCK:
-            _hoc_call_depth += 1
+            depth = _HOC_DEPTH[0]  # restored, not decremented; see nrn_func
             try:
+                _HOC_DEPTH[0] = depth + 1
                 return func(*args, **kwargs)
             finally:
-                _hoc_call_depth -= 1
-                if _AFTER_HOC and not _hoc_call_depth:
+                _HOC_DEPTH[0] = depth
+                if _AFTER_HOC and not depth:
                     _run_after_hoc()
 
     locked.__name__ = func.__name__
@@ -1780,7 +1869,7 @@ _nrn_function_call = _bind(
     ctypes.c_int,
     Symbol,
     ctypes.c_int,
-    ctypes.c_char_p,
+    ctypes.c_void_p,
     ctypes.c_size_t,
 )
 
@@ -1792,21 +1881,29 @@ _nrn_object_new_nothrow = _bind(
     ctypes.c_int,
     Symbol,
     ctypes.c_int,
-    ctypes.POINTER(Object),
-    ctypes.c_char_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
     ctypes.c_size_t,
 )
 
 
-def _nrn_object_new(sym, narg, result=None):
+def _nrn_object_new(sym, narg, result=None, err=None):
     """Construct a HOC object without allowing C++ exceptions across ctypes.
 
     A caller that must release the object when an interrupt arrives as this
-    returns passes the ``Object`` out-parameter and reads it afterwards.
+    returns passes the ``Object`` out-parameter and reads it afterwards. A
+    caller holding HOC_LOCK passes its call depth's error buffer: the buffer
+    of its _ERR_BUFS entry, not the (buffer, address) pair.
     """
     result = Object() if result is None else result
-    err = _ERR_BUF()
-    rc = _nrn_object_new_nothrow(sym, narg, ctypes.byref(result), err, _ERR_BUF_SIZE)
+    err = _ERR_BUF() if err is None else err
+    rc = _nrn_object_new_nothrow(
+        sym,
+        _C_INTS[narg] if narg < 16 else narg,
+        ctypes.addressof(result),
+        ctypes.addressof(err),
+        _ERR_BUF_SIZE_C,
+    )
     if rc:
         msg = err.value.decode("utf-8", errors="replace")
         raise RuntimeError(
@@ -1845,7 +1942,7 @@ _nrn_method_call = _bind(
     Object,
     Symbol,
     ctypes.c_int,
-    ctypes.c_char_p,
+    ctypes.c_void_p,
     ctypes.c_size_t,
 )
 
@@ -1889,15 +1986,11 @@ def _nrn_str_pop():
 
 
 _nrn_object_pop = _bind("nrn_object_pop", Object)
-
 _nrn_stack_type = _bind("nrn_stack_type", ctypes.c_int)
-
 _nrn_symbol_pop = _bind("nrn_symbol_pop", Symbol)
-
-
-def _object_pop_safe():
-    """Pop an object value, returning an owned Object* or None for nil."""
-    return _nrn_object_pop()
+# Pops an object value: an owned Object* or None for nil.
+_object_pop_safe = _nrn_object_pop
+_symbol_pop = _nrn_symbol_pop
 
 
 def _discard_object_stack_value():
@@ -1908,10 +2001,6 @@ def _discard_object_stack_value():
 
 
 _nrn_int_pop = _bind("nrn_int_pop", ctypes.c_int)
-
-
-def _symbol_pop():
-    return _nrn_symbol_pop()
 
 
 _nrn_str_push = _bind("nrn_str_push", None, ctypes.POINTER(ctypes.c_char_p))
@@ -2067,23 +2156,18 @@ _nrn_segment_node_index = _bind(
 # A node's mechanisms in the order of its property list, the order NEURON's
 # `for mech in seg` follows. Optional: the pinned core lacks it; without it a
 # segment yields its mechanisms in registration order.
-_nrn_segment_mechanisms = getattr(libnrniv, "nrn_segment_mechanisms", None)
-if _nrn_segment_mechanisms is not None:
-    _nrn_segment_mechanisms.argtypes = [
-        Section,
-        ctypes.c_double,
-        ctypes.POINTER(Symbol),
-        ctypes.c_int,
-    ]
-    _nrn_segment_mechanisms.restype = ctypes.c_int
+_nrn_segment_mechanisms = _bind_opt(
+    "nrn_segment_mechanisms",
+    ctypes.c_int,
+    Section,
+    ctypes.c_double,
+    ctypes.POINTER(Symbol),
+    ctypes.c_int,
+)
 
 # Section-tree accessors (nrn#3835). Each returns a Section* or NULL.
 _nrn_section_parent = _bind("nrn_section_parent", Section, Section)
-
-_nrn_section_trueparent = _bind("nrn_section_trueparent", Section, Section)
-
 _nrn_section_child = _bind("nrn_section_child", Section, Section)
-
 _nrn_section_sibling = _bind("nrn_section_sibling", Section, Section)
 
 _nrn_property_get = _bind("nrn_property_get", ctypes.c_double, Object, ctypes.c_char_p)
@@ -2229,29 +2313,27 @@ _nrn_rangevar_set = _bind(
 # The text NEURON prints for a reference, e.g.
 # data_handle<double>{Node::field::Voltage row=0/2 val=-65} (gap-65). Optional:
 # merged after the pinned core.
-_nrn_rangevar_handle_str = getattr(libnrniv, "nrn_rangevar_handle_str", None)
-if _nrn_rangevar_handle_str is not None:
-    _nrn_rangevar_handle_str.argtypes = [
-        Symbol,
-        Section,
-        ctypes.c_double,
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_size_t,
-    ]
-    _nrn_rangevar_handle_str.restype = ctypes.c_int
+_nrn_rangevar_handle_str = _bind_opt(
+    "nrn_rangevar_handle_str",
+    ctypes.c_int,
+    Symbol,
+    Section,
+    ctypes.c_double,
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+)
 
-_nrn_rangevar_push_nothrow = getattr(libnrniv, "nrn_rangevar_push_nothrow", None)
-if _nrn_rangevar_push_nothrow is not None:
-    _nrn_rangevar_push_nothrow.argtypes = [
-        Symbol,
-        Section,
-        ctypes.c_double,
-        ctypes.c_int,
-        ctypes.c_char_p,
-        ctypes.c_size_t,
-    ]
-    _nrn_rangevar_push_nothrow.restype = ctypes.c_int
+_nrn_rangevar_push_nothrow = _bind_opt(
+    "nrn_rangevar_push_nothrow",
+    ctypes.c_int,
+    Symbol,
+    Section,
+    ctypes.c_double,
+    ctypes.c_int,
+    ctypes.c_char_p,
+    ctypes.c_size_t,
+)
 
 # Both return one owned Object* reference, or NULL for a non-live RANDOM member.
 _nrn_segment_nmodlrandom_get = _bind(
@@ -2328,9 +2410,6 @@ _nrn_property_array_push = _bind(
 )
 
 _nrn_double_ptr_pop = _bind("nrn_double_ptr_pop", ctypes.POINTER(ctypes.c_double))
-
-# Reserved: nrn_symbol_push is bound but not currently used in myneuron.
-_nrn_symbol_push = _bind("nrn_symbol_push", None, Symbol)
 
 _nrn_section_ref = _bind("nrn_section_ref", None, Section)
 
@@ -2486,6 +2565,11 @@ class TypeCodes:
             object.__setattr__(self, name, None)
         object.__setattr__(self, "_RAW", {})
 
+    def _set(self, attr, value):
+        code = int(value)
+        object.__setattr__(self, attr, code)
+        self._RAW[attr] = code
+
     def discover(self):
         """Probe known top-level symbols to populate type codes."""
         # FUNCTION (270) is probed via Vector.size in discover_template_scoped.
@@ -2502,9 +2586,7 @@ class TypeCodes:
         for attr, sym_name in probes.items():
             sym = _nrn_symbol(sym_name)
             if sym:
-                code = int(_nrn_symbol_type(sym))
-                object.__setattr__(self, attr, code)
-                self._RAW[attr] = code
+                self._set(attr, _nrn_symbol_type(sym))
 
         # VAR subtypes (hocdec.h:83-90). Stable across NEURON versions
         # but probed so we never embed the integer literal in dispatch
@@ -2519,9 +2601,7 @@ class TypeCodes:
         for attr, sym_name in subtype_probes.items():
             sym = _nrn_symbol(sym_name)
             if sym:
-                st = int(_nrn_symbol_subtype(sym))
-                object.__setattr__(self, attr, st)
-                self._RAW[attr] = st
+                self._set(attr, _nrn_symbol_subtype(sym))
 
     def discover_template_scoped(self, hoc_exec):
         """Discover template-scoped and method-level codes.
@@ -2539,34 +2619,23 @@ class TypeCodes:
         # PROCEDURE code. The body must stay empty: `local x` would leave a
         # global `x` that broke user code naming something x (SectionRef.rename).
         hoc_exec("proc _mn_type_probe_proc() { }")
-        sym = _nrn_symbol(b"_mn_type_probe_proc")
-        if sym:
-            code = int(_nrn_symbol_type(sym))
-            object.__setattr__(self, "PROCEDURE", code)
-            self._RAW["PROCEDURE"] = code
-
-        # OBJECTVAR (324): `hoc_obj_` is a built-in objref always present.
-        sym = _nrn_symbol(b"hoc_obj_")
-        if sym:
-            code = int(_nrn_symbol_type(sym))
-            object.__setattr__(self, "OBJECTVAR", code)
-            self._RAW["OBJECTVAR"] = code
-
         # STRING (260): define a throwaway strdef to probe.
         hoc_exec("strdef _mn_type_probe_str")
-        sym = _nrn_symbol(b"_mn_type_probe_str")
-        if sym:
-            code = int(_nrn_symbol_type(sym))
-            object.__setattr__(self, "STRING", code)
-            self._RAW["STRING"] = code
+        for attr, sym_name in (
+            ("PROCEDURE", b"_mn_type_probe_proc"),
+            # OBJECTVAR (324): `hoc_obj_` is a built-in objref always present.
+            ("OBJECTVAR", b"hoc_obj_"),
+            ("STRING", b"_mn_type_probe_str"),
+        ):
+            sym = _nrn_symbol(sym_name)
+            if sym:
+                self._set(attr, _nrn_symbol_type(sym))
 
         # SECTION follows the `create` keyword (parse.ypp: %token SECTIONKEYWORD
         # SECTION). No symbol has this type until a section exists, and a section
         # would mark the model changed: `import neuron` can follow finitialize (a
         # HOC run through CoreNEURON: "internal structures ... are out of date").
-        code = int(_nrn_symbol_type(_nrn_symbol(b"create"))) + 1
-        object.__setattr__(self, "SECTION", code)
-        self._RAW["SECTION"] = code
+        self._set("SECTION", int(_nrn_symbol_type(_nrn_symbol(b"create"))) + 1)
 
         # Obfunc method, read from the template's symbol table.
         if not _nrn_symbol(b"_MNTypeProbe"):  # a re-import: HOC keeps it
@@ -2594,9 +2663,7 @@ class TypeCodes:
                 ):
                     msym = _nrn_method_symbol(vec_obj, member)
                     if msym:
-                        code = int(_nrn_symbol_type(msym))
-                        object.__setattr__(self, attr, code)
-                        self._RAW[attr] = code
+                        self._set(attr, _nrn_symbol_type(msym))
             finally:
                 try:
                     _nrn_object_unref(vec_obj)
@@ -2612,9 +2679,7 @@ class TypeCodes:
             while not _nrn_symbol_table_iterator_done(iterator):
                 sym = _nrn_symbol_table_iterator_next(iterator)
                 if _nrn_symbol_name(sym) == member:
-                    code = int(_nrn_symbol_type(sym))
-                    object.__setattr__(self, attr, code)
-                    self._RAW[attr] = code
+                    self._set(attr, _nrn_symbol_type(sym))
                     break
         finally:
             _nrn_symbol_table_iterator_free(iterator)
@@ -2635,8 +2700,7 @@ class TypeCodes:
         current = self.RANGEOBJ
         if current is not None and current != code:
             raise RuntimeError(f"RANGEOBJ type code changed from {current} to {code}")
-        object.__setattr__(self, "RANGEOBJ", code)
-        self._RAW["RANGEOBJ"] = code
+        self._set("RANGEOBJ", code)
 
     # Names that are allowed to stay None after discovery (documented).
     # USERFLOAT (hocdec.h:86) has no obvious stock-symbol probe; no
@@ -2669,3 +2733,37 @@ TYPES = TypeCodes()
 TYPES.discover()
 # Top-level codes are discovered here. Template-scoped ones are filled by
 # __init__.py after the singleton exists; TYPES.SECTION etc. are None until then.
+
+
+# --- Range-variable access in one call ---
+# nrn_rangevar_get_or_nan (nrn#3969) reads a scalar range variable and
+# returns NaN, never throwing, for a deleted section, a mechanism absent at x,
+# an unset or opaque POINTER or i_membrane_ without fast_imem.
+# nrn_rangevar_set_nothrow writes it, with the same bookkeeping as
+# nrn_rangevar_set (rangevar_written), and returns nonzero for the same cases
+# (neuronapi.cpp). Neither is in the pinned dev121 core: None there.
+_i, _d, _p = ctypes.c_int, ctypes.c_double, ctypes.c_char_p
+_nrn_rangevar_get_or_nan = _bind_opt("nrn_rangevar_get_or_nan", _d, Symbol, Section, _d)
+_nrn_rangevar_set_nothrow = _bind_opt(
+    "nrn_rangevar_set_nothrow", _i, Symbol, Section, _d, _i, _d, _p, ctypes.c_size_t
+)
+if _nrn_rangevar_get_or_nan is None or _nrn_rangevar_set_nothrow is None:
+    _nrn_rangevar_get_or_nan = _nrn_rangevar_set_nothrow = None
+
+
+# nrn_section_change_counter gives the address of the core's count of section
+# deletions and nseg changes. A section found active when the count read N is
+# still active, with the same nseg, while it reads N; read through the
+# address, the count costs no call. None on a core without it (dev121).
+if hasattr(libnrniv, "nrn_section_change_counter"):
+    _section_changes = ctypes.c_size_t.from_address(
+        _bind("nrn_section_change_counter", ctypes.c_void_p)()
+    )
+else:
+    _section_changes = None
+# The write's constant arguments, as objects of the argument types, which
+# ctypes passes fastest (about 150 ns less a call). No error buffer: on a
+# failure the caller's checked path raises NEURON's error, and the core takes
+# NULL (about 30 ns less than a buffer it clears on every call).
+_RV_INDEX = ctypes.c_int(0)
+_RV_ERR, _RV_ERR_SIZE = None, ctypes.c_size_t(0)

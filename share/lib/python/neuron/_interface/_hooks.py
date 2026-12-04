@@ -21,21 +21,19 @@ if api.PROVIDER_HOOKS:
     _nrn_pickle_append = api._bind(
         "nrn_pickle_append", None, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t
     )
-    _temp_objptr = libnrniv._Z15hoc_temp_objptrP6Object
-    _temp_objptr.restype = ctypes.c_void_p
-    _temp_objptr.argtypes = [ctypes.c_void_p]
-    _lvappendsec = libnrniv._Z19lvappendsec_and_refPvP7Section
-    _lvappendsec.restype = None
-    _lvappendsec.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    _vector_resize = libnrniv._Z13vector_resizePvi
-    _vector_resize.restype = None
-    _vector_resize.argtypes = [ctypes.c_void_p, ctypes.c_int]
-    _vector_vec = libnrniv._Z10vector_vecPv
-    _vector_vec.restype = ctypes.POINTER(ctypes.c_double)
-    _vector_vec.argtypes = [ctypes.c_void_p]
-    _vector_capacity = libnrniv._Z15vector_capacityPv
-    _vector_capacity.restype = ctypes.c_int
-    _vector_capacity.argtypes = [ctypes.c_void_p]
+    _temp_objptr = api._bind(
+        "_Z15hoc_temp_objptrP6Object", ctypes.c_void_p, ctypes.c_void_p
+    )
+    _lvappendsec = api._bind(
+        "_Z19lvappendsec_and_refPvP7Section", None, ctypes.c_void_p, ctypes.c_void_p
+    )
+    _vector_resize = api._bind(
+        "_Z13vector_resizePvi", None, ctypes.c_void_p, ctypes.c_int
+    )
+    _vector_vec = api._bind(
+        "_Z10vector_vecPv", ctypes.POINTER(ctypes.c_double), ctypes.c_void_p
+    )
+    _vector_capacity = api._bind("_Z15vector_capacityPv", ctypes.c_int, ctypes.c_void_p)
 
 
 def exit_if_systemexit(exc):
@@ -90,9 +88,12 @@ class _Error(Exception):
 
 
 def _payload(obj, message):
-    if not obj or api._nrn_class_name(obj) != b"PythonObject":
+    if not obj:
         raise _Error(message)
-    return api._unwrap_pythonobject(obj)
+    try:
+        return api._unwrap_pythonobject(obj)
+    except TypeError:
+        raise _Error(message) from None
 
 
 def _temp_object(value):
