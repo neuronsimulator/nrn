@@ -1334,6 +1334,8 @@ int nrnthread_all_spike_vectors_return(std::vector<double>& spiketvec,
             all_spikegidvec->vec().insert(all_spikegidvec->end(),
                                           spikegidvec.begin(),
                                           spikegidvec.end());
+            all_spiketvec->changed();
+            all_spikegidvec->changed();
 
         } else {  // different underlying vectors for PreSyns
             for (size_t i = 0; i < spikegidvec.size(); ++i) {

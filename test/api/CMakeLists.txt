@@ -5,8 +5,8 @@ set(api_test_files
     hh_sim.cpp
     kschan_symbol_changes.cpp
     location_hook_errors.cpp
-    nlayer_extracellular.cpp
     netcon.cpp
+    nlayer_extracellular.cpp
     node_index.cpp
     object_new_nothrow.cpp
     object_new_wrap.cpp
@@ -21,14 +21,15 @@ set(api_test_files
     section_tree.cpp
     sectionlist_iterator_deleted.cpp
     sectionlist_to_array.cpp
+    sections.cpp
     segment_diam.cpp
     segment_mechanisms.cpp
-    sections.cpp
     stack_pops.cpp
     symbol_array_dims.cpp
     symbol_object_string.cpp
     template_property.cpp
-    vclamp.cpp)
+    vclamp.cpp
+    vector_change_counter.cpp)
 foreach(api_test_file ${api_test_files})
   string(REPLACE "." "_" api_test_name "${api_test_file}")
   add_executable(${api_test_name} ${api_test_file})
