@@ -877,6 +877,26 @@ Segments
 
     :returns: 0 on success, non-zero on error.
 
+.. c:function:: int nrn_rangevar_set_all(Symbol* sym, Section* sec, double value, char* error_msg, size_t error_msg_size)
+
+    Set a scalar range variable to ``value`` in every segment of ``sec``, as
+    ``sec.gnabar_hh = value`` does in Python: for ``v``, both end nodes too, and
+    a ``diam`` write updates the section as :c:func:`nrn_rangevar_set` does. One
+    call in place of one :c:func:`nrn_rangevar_set_nothrow` per segment.
+    Errors are reported as by :c:func:`nrn_rangevar_get_nothrow`, and an array
+    range variable or ``i_membrane_`` is an error. On error nothing is written.
+
+    :returns: 0 on success, non-zero on error.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        char err[256];
+        if (nrn_rangevar_set_all(nrn_symbol("gnabar_hh"), dend, 0.12, err, sizeof(err))) {
+            fprintf(stderr, "%s\n", err);
+        }
+
 .. c:function:: int nrn_rangevar_push_nothrow(Symbol* sym, Section* sec, double x, int index, char* error_msg, size_t error_msg_size)
 
     Push a pointer to element ``index`` of a range variable at position ``x``
