@@ -780,38 +780,6 @@ Segments
 
         names = [mech.name() for mech in soma(0.5)]  # density mechanisms only
 
-.. c:function:: int nrn_segment_point_processes(Section* sec, double x, Object** objects, int max)
-
-    List the point processes in the node of the segment at normalized position x, in the
-    order of the node's property list: the one placed there last first, and one moved
-    there with ``loc`` goes to the front. At a node that two Sections share (the 1 end of a
-    parent, the 0 end of its child) that includes those of the other Section.
-
-    :param sec: Pointer to the Section.
-    :param x: Normalized position along Section (0.0 to 1.0).
-    :param objects: Array that receives up to ``max`` borrowed ``Object*``, or ``NULL`` to
-        only count them.
-    :param max: Size of ``objects``.
-    :returns: The number of point processes in the node, which may exceed ``max``; -1 if
-        sec is NULL or has been deleted, or if x is outside 0 to 1 or NaN. At x = 0 and
-        x = 1 the node is the end node, as for :c:func:`nrn_segment_node_index`.
-
-    **C Usage:**
-
-    .. code-block:: c
-
-        Object* pps[8];
-        int n = nrn_segment_point_processes(soma, 0.5, pps, 8);
-        for (int i = 0; i < n && i < 8; ++i) {
-            printf("%s\n", nrn_class_name(pps[i]));
-        }
-
-    **Python Equivalent:**
-
-    .. code-block:: python
-
-        soma(0.5).point_processes()
-
 .. c:function:: void nrn_rangevar_push(Symbol* sym, Section* sec, double x)
 
     Push a range variable for a Section at position x onto the NEURON stack.
@@ -917,16 +885,6 @@ Segments
         # Set passive conductance at all segments of dend
         for seg in dend:
             seg.g_pas = 0.001  # S/cm²
-
-.. c:function:: const char* nrn_tree_setup(Section* sec, double x)
-
-    Set the section tree up, if the model has changed and the node at ``x`` needs it, as a call
-    with that location does: the one at the end of a section that is connected to its parent.
-    It is a HOC error if sections are connected in a loop; a call without ``_nothrow`` would
-    throw it.
-
-    :returns: NULL if the tree is set up, the error, or an empty string if the node at ``x``
-              does not need the tree. Valid until the next call.
 
 .. c:function:: int nrn_rangevar_get_nothrow(Symbol* sym, Section* sec, double x, int index, double* value, char* error_msg, size_t error_msg_size)
 
@@ -1879,18 +1837,6 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
         vec.fill(0)         # Fill vector with zeros
         length = vec.size() # Get vector size
 
-.. c:function:: int nrn_method_call_number(Object* obj, Symbol* method_sym, int narg, double* result, char* error_msg, size_t error_msg_size)
-
-    :c:func:`nrn_method_call_nothrow` of a method that returns a number, which is popped
-    from the stack.
-
-    :param result: Where to put it.
-    :returns: -1 on error, with the arguments left on the stack as
-              :c:func:`nrn_method_call_nothrow` leaves them. -2 if the method ran but did not
-              return a number: its arguments and what it returned are off the stack. Otherwise
-              what the number is: 1 an integer and 2 a boolean, if the class is built in and the
-              method says so, else 0.
-
 .. c:function:: int nrn_function_call_nothrow(Symbol* sym, int narg, char* error_msg, size_t error_msg_size)
 
     Call a function by symbol without throwing exceptions.
@@ -1983,14 +1929,6 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
     .. seealso::
 
         :c:func:`nrn_object_ref`
-
-.. c:function:: Symbol* nrn_object_alias(Object* obj, const char* name)
-
-    Look up an alias made with :meth:`StringFunctions.alias`. No HOC code runs.
-
-    :param obj: Pointer to the object.
-    :param name: Name of the alias.
-    :returns: The alias's symbol, or NULL if the object has no alias of that name.
 
 .. c:function:: char const* nrn_class_name(const Object* obj)
 
@@ -2184,43 +2122,6 @@ Miscellaneous
         When constructing language bindings for NEURON, support for ``nrn_hoc_call`` is an
         important function, because it allows you to see the effects of each newly added
         feature and it provides a validation comparison.
-
-.. c:function:: int nrn_hoc_call_nothrow(char const* command)
-
-    As :c:func:`nrn_hoc_call`, also inside a call from HOC (a callback): an error does not
-    propagate, and leaves the interpreter as it was.
-
-    :param command: Null-terminated string containing the HOC command.
-    :returns: 0 on success, 1 on error, whose message has been printed.
-
-.. c:function:: void nrn_str_assign(char** target, const char* value)
-
-    HOC's assignment to a string: a copy of ``value`` replaces ``*target``, which is
-    freed, or is NULL. For a variable whose address is pushed with
-    :c:func:`nrn_str_push`: HOC code that assigns to the argument frees the old string and
-    allocates the new one.
-
-    :param target: The variable.
-    :param value: The text, or NULL to free the string and leave NULL.
-
-.. c:function:: int nrn_structure_change_count(void)
-
-    How often NEURON has set the model's structure up, as
-    :meth:`CVode.structure_change_count`. What a client computed from it is out of date when
-    this changes.
-
-.. c:function:: int nrn_mechanism_type_count(void)
-
-    How many mechanism types have been registered. It rises with every one: of a mod file, a
-    :class:`KSChan` or ``make_mechanism``.
-
-.. c:function:: int nrn_mpiabort_on_error(int abort)
-
-    Whether a HOC error calls ``MPI_Abort`` if there is more than one rank, also one that a
-    ``_nothrow`` function reports. As :meth:`ParallelContext.mpiabort_on_error`.
-
-    :param abort: 1 for yes, as at the start, or 0.
-    :returns: The value before.
 
 .. c:function:: SectionListIterator* nrn_sectionlist_iterator_new(nrn_Item* my_sectionlist)
 

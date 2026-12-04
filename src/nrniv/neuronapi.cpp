@@ -406,26 +406,6 @@ int nrn_segment_mechanisms(Section* const sec,
     return count;
 }
 
-int nrn_segment_point_processes(Section* const sec,
-                                const double x,
-                                Object** const objects,
-                                const int max) {
-    if (!sec || !nrn_section_is_active(sec) || !(x >= 0.0 && x <= 1.0)) {
-        return -1;
-    }
-    // The node's property list, head first: the newest point process first.
-    int count = 0;
-    for (Prop* p = node_exact(sec, x)->prop; p; p = p->next) {
-        if (memb_func[p->_type].is_point) {
-            if (objects && count < max) {
-                objects[count] = p->dparam[1].get<Point_process*>()->ob;
-            }
-            ++count;
-        }
-    }
-    return count;
-}
-
 double nrn_rangevar_get(Symbol* sym, Section* sec, double x) {
     return *nrn_rangepointer(sec, sym, x);
 }
@@ -673,14 +653,6 @@ int nrn_rangevar_handle_str(Symbol* sym,
         }
         return -1;
     }
-}
-
-const char* nrn_tree_setup(Section* sec, double x) {
-    static std::array<char, 1024> error;
-    if (!nrn_nothrow([&] { node_exact(sec, x); }, error.data(), error.size())) {
-        return error.data();
-    }
-    return tree_changed ? "" : nullptr;
 }
 
 Object* nrn_segment_nmodlrandom_get(Section* sec, double x, Symbol* sym) {
@@ -1184,36 +1156,6 @@ int nrn_method_call_nothrow(Object* obj,
     return !call_method(obj, method_sym, narg, error_msg, error_msg_size, nullptr);
 }
 
-int nrn_method_call_number(Object* obj,
-                           Symbol* method_sym,
-                           int narg,
-                           double* result,
-                           char* error_msg,
-                           size_t error_msg_size) {
-    HocReturnType type;
-    if (!call_method(obj, method_sym, narg, error_msg, error_msg_size, &type)) {
-        return -1;
-    }
-    // The method ran and consumed its arguments. If it left something other than a number, drop
-    // that too, so the stack is as before the arguments were pushed.
-    int top{};
-    if (!nrn_nothrow([&] { top = hoc_stack_type(); }, error_msg, error_msg_size)) {
-        return -2;  // nothing on the stack
-    }
-    if (top != NUMBER) {
-        nrn_nothrow([] { hoc_nopop(); });
-        if (error_msg && error_msg_size) {
-            std::snprintf(error_msg,
-                          error_msg_size,
-                          "%s did not return a number",
-                          method_sym->name);
-        }
-        return -2;
-    }
-    *result = hoc_xpop();
-    return static_cast<int>(type);
-}
-
 int nrn_function_call_nothrow(Symbol* sym, int narg, char* error_msg, size_t error_msg_size) {
     bool const ok = nrn_nothrow([&] { OcJump::execute_throw_on_exception(sym, narg); },
                                 error_msg,
@@ -1241,10 +1183,6 @@ void nrn_object_unref(Object* obj) {
             obj,
             nullptr);
     });
-}
-
-Symbol* nrn_object_alias(Object* obj, const char* name) {
-    return ivoc_alias_lookup(name, obj);
 }
 
 char const* nrn_class_name(const Object* obj) {
@@ -1299,40 +1237,6 @@ float nrn_get_plotshape_high(ShapePlotInterface* spi) {
  ****************************************/
 int nrn_hoc_call(char const* const command) {
     return hoc_oc(command);
-}
-
-int nrn_hoc_call_nothrow(char const* command) {
-    auto line = std::string{command} + '\n';
-    return !nrn_nothrow([&] {
-        OcJump::fpycall(
-            [](void* stmt, void*) -> void* {
-                hoc_obj_run(static_cast<const char*>(stmt), nullptr);
-                return nullptr;
-            },
-            line.data(),
-            nullptr);
-    });
-}
-
-void nrn_str_assign(char** target, const char* value) {
-    if (value) {
-        hoc_assign_str(target, value);
-    } else {
-        hoc_free_string(*target);
-        *target = nullptr;
-    }
-}
-
-int nrn_structure_change_count() {
-    return structure_change_cnt;
-}
-
-int nrn_mechanism_type_count() {
-    return n_memb_func;
-}
-
-int nrn_mpiabort_on_error(int abort) {
-    return std::exchange(nrn_mpiabort_on_error_, abort);
 }
 
 SectionListIterator::SectionListIterator(nrn_Item* my_sectionlist)
