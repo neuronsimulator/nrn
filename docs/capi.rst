@@ -882,6 +882,30 @@ Segments
         double* v = nrn_double_ptr_pop();
         // ... while *changes == seen, *v is soma(0.5).v
 
+.. c:function:: double* nrn_rangevar_ptr_or_null(Symbol* sym, Section* sec, double x)
+
+    The address of a range variable's value at ``x``, for use while
+    :c:func:`nrn_data_change_counter`'s count stands, or ``NULL`` when there is
+    no such address to keep.
+
+    :param sym: Symbol of the range variable (e.g. ``v``, ``m_hh``).
+    :param sec: The section.
+    :param x: Normalized position, strictly between 0 and 1.
+    :returns: The address, or ``NULL``.
+
+    ``NULL`` is returned for a null or deleted Section, a Section with no
+    segment nodes, ``x`` at or outside the ends, a Symbol that is not a range
+    variable, a mechanism not inserted at ``x``, and for values outside the
+    counted storage or with side effects on write: ``diam``, extracellular
+    variables, ``i_membrane_``, ``POINTER`` variables, array variables and
+    mechanisms whose values live in an object. It is also ``NULL`` while an
+    ``nseg`` change frees a Section's nodes (code that runs then, such as a
+    Python finalizer, can call it). The caller reads those through
+    :c:func:`nrn_rangevar_get_or_nan` or :c:func:`nrn_rangevar_get_nothrow`.
+
+    A write through the address is the same as :c:func:`nrn_rangevar_set` for
+    the variables it is returned for.
+
 .. c:function:: size_t nrn_kschan_symbol_changes(void)
 
     How many times a ``KSChan`` has renamed one of its symbols in place
