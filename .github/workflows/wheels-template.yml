@@ -225,15 +225,24 @@ jobs:
         run: |
           # The wheel artifact is already uploaded. A mirror blip here used to
           # fail the cell and hold the nightly publish. Retry the fetch.
+          # A hung apt update sat until the 60-minute job limit, and GitHub
+          # marked that run cancelled. Healthy runs finish this step in about
+          # a minute. Five minutes is enough for a slow mirror, and three
+          # tries still fail the job inside that limit. timeout runs as root
+          # so it can kill apt, and KILL follows TERM so an ignored TERM
+          # cannot sit for the rest of the job.
+          apt_try_limit=5m
           apt_ok=0
           for try in 1 2 3; do
-            if sudo apt -o Acquire::Retries=5 update \
-              && sudo apt -o Acquire::Retries=5 install -y \
+            if sudo timeout --kill-after=30s "${apt_try_limit}" \
+                apt -o Acquire::Retries=5 update \
+              && sudo timeout --kill-after=30s "${apt_try_limit}" \
+                apt -o Acquire::Retries=5 install -y \
                 mpich openmpi-bin libopenmpi-dev libmpich-dev ninja-build; then
               apt_ok=1
               break
             fi
-            echo "apt failed (try ${try})"
+            echo "apt failed or timed out (try ${try})"
             sleep 15
           done
           if [ "${apt_ok}" -ne 1 ]; then
@@ -241,8 +250,13 @@ jobs:
             exit 1
           fi
           # Ubuntu 24.04: pin working mpich from ci/deps (no Launchpad download).
-          # See ci/deps/README.md and LP#2072338.
-          bash ci/deps/install_mpich_noble.sh
+          # See ci/deps/README.md and LP#2072338. The same bound covers a hung
+          # download in that script.
+          if ! sudo timeout --kill-after=30s "${apt_try_limit}" \
+              bash ci/deps/install_mpich_noble.sh; then
+            echo "pinned mpich install failed or timed out"
+            exit 1
+          fi
 
       - name: Set env vars for testing (Linux)
         if: startsWith(inputs.platform, 'ubuntu')
