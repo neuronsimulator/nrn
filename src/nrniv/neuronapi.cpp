@@ -1431,7 +1431,7 @@ double* nrn_vector_data(Object* vec) {
 
 const size_t* nrn_vector_change_counter(Object* vec) {
     // TODO: throw exception if vec is not a Vector
-    return &static_cast<IvocVect*>(vec->u.this_pointer)->changes_;
+    return &static_cast<IvocVect*>(vec->u.this_pointer)->changes();
 }
 
 namespace {
