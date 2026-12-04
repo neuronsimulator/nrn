@@ -2176,7 +2176,8 @@ static void hoc_object_number_binary_op_helper(const char* method_name) {
     }
 
     // Try Python first if available
-    if (nrnpy_call_obj_method_double && nrnpy_call(nrnpy_call_obj_method_double, obj, method_name, d) != 0) {
+    if (nrnpy_call_obj_method_double &&
+        nrnpy_call(nrnpy_call_obj_method_double, obj, method_name, d) != 0) {
         // Python handled the operation, result is on the stack
         hoc_tobj_unref(obj_ptr);
         return;
@@ -2209,7 +2210,8 @@ static void hoc_number_object_binary_op_helper(const char* method_name) {
     }
 
     // Try Python first if available
-    if (nrnpy_call_obj_method_double && nrnpy_call(nrnpy_call_obj_method_double, obj, method_name, d) != 0) {
+    if (nrnpy_call_obj_method_double &&
+        nrnpy_call(nrnpy_call_obj_method_double, obj, method_name, d) != 0) {
         // Python handled the operation, result is on the stack
         hoc_tobj_unref(obj_ptr);
         return;

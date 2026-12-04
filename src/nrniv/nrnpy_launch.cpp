@@ -49,29 +49,29 @@ extern const char* path_prefix_to_libnrniv();
 namespace {
 
 // The stable-ABI functions the launcher calls.
-#define NRNPY_FUNCTIONS(X)                                                             \
-    X(int, Py_IsInitialized, (void) )                                                  \
-    X(void, Py_Initialize, (void) )                                                    \
-    X(int, Py_FinalizeEx, (void) )                                                     \
-    X(void, Py_SetProgramName, (const wchar_t*) )                                      \
-    X(wchar_t*, Py_DecodeLocale, (const char*, size_t*) )                              \
-    X(int, PyGILState_Ensure, (void) )                                                 \
-    X(void, PyGILState_Release, (int) )                                                \
-    X(PyObject*, Py_CompileString, (const char*, const char*, int) )                   \
-    X(PyObject*, PyEval_EvalCode, (PyObject*, PyObject*, PyObject*) )                  \
-    X(PyObject*, PyEval_GetBuiltins, (void) )                                          \
-    X(PyObject*, PyImport_AddModule, (const char*) )                                   \
-    X(PyObject*, PyModule_GetDict, (PyObject*) )                                       \
-    X(PyObject*, PyDict_New, (void) )                                                  \
-    X(PyObject*, PyDict_GetItemString, (PyObject*, const char*) )                      \
-    X(int, PyDict_SetItemString, (PyObject*, const char*, PyObject*) )                 \
-    X(PyObject*, PyList_New, (ssize_t))                                                \
-    X(int, PyList_Append, (PyObject*, PyObject*) )                                     \
-    X(PyObject*, PyUnicode_DecodeFSDefault, (const char*) )                            \
-    X(PyObject*, PyObject_CallFunctionObjArgs, (PyObject*, ...))                       \
-    X(int, PyObject_IsTrue, (PyObject*) )                                              \
-    X(void, PyErr_Print, (void) )                                                      \
-    X(void, PyErr_Clear, (void) )                                                      \
+#define NRNPY_FUNCTIONS(X)                                             \
+    X(int, Py_IsInitialized, (void) )                                  \
+    X(void, Py_Initialize, (void) )                                    \
+    X(int, Py_FinalizeEx, (void) )                                     \
+    X(void, Py_SetProgramName, (const wchar_t*) )                      \
+    X(wchar_t*, Py_DecodeLocale, (const char*, size_t*) )              \
+    X(int, PyGILState_Ensure, (void) )                                 \
+    X(void, PyGILState_Release, (int) )                                \
+    X(PyObject*, Py_CompileString, (const char*, const char*, int) )   \
+    X(PyObject*, PyEval_EvalCode, (PyObject*, PyObject*, PyObject*) )  \
+    X(PyObject*, PyEval_GetBuiltins, (void) )                          \
+    X(PyObject*, PyImport_AddModule, (const char*) )                   \
+    X(PyObject*, PyModule_GetDict, (PyObject*) )                       \
+    X(PyObject*, PyDict_New, (void) )                                  \
+    X(PyObject*, PyDict_GetItemString, (PyObject*, const char*) )      \
+    X(int, PyDict_SetItemString, (PyObject*, const char*, PyObject*) ) \
+    X(PyObject*, PyList_New, (ssize_t))                                \
+    X(int, PyList_Append, (PyObject*, PyObject*) )                     \
+    X(PyObject*, PyUnicode_DecodeFSDefault, (const char*) )            \
+    X(PyObject*, PyObject_CallFunctionObjArgs, (PyObject*, ...))       \
+    X(int, PyObject_IsTrue, (PyObject*) )                              \
+    X(void, PyErr_Print, (void) )                                      \
+    X(void, PyErr_Clear, (void) )                                      \
     X(void, Py_DecRef, (PyObject*) )
 
 #ifndef NRNPYTHON_DYNAMICLOAD
@@ -99,11 +99,11 @@ bool bind_functions() {
     if (!library) {
         return false;
     }
-#define X(ret, name, args)                                                 \
-    py.name = reinterpret_cast<ret(*) args>(symbol(#name));                \
-    if (!py.name) {                                                        \
+#define X(ret, name, args)                                                    \
+    py.name = reinterpret_cast<ret(*) args>(symbol(#name));                   \
+    if (!py.name) {                                                           \
         Fprintf(stderr, fmt::format("libpython has no {}\n", #name).c_str()); \
-        return false;                                                      \
+        return false;                                                         \
     }
     NRNPY_FUNCTIONS(X)
 #undef X

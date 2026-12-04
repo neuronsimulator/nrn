@@ -409,12 +409,13 @@ void* nrnpy_open_libpython() {
     int major{}, minor{};
     std::sscanf(pyversion.c_str(), "%d.%d", &major, &minor);
     if (major != 3 || minor < 11) {
-        Fprintf(stderr,
-                fmt::format("Python {} is not supported by this NEURON installation (requires "
-                            "CPython 3.11 or a newer 3.x minor, with the GIL). If you set NRN_PYLIB, "
-                            "NRN_PYTHONEXE or NRN_PYTHONVERSION, try unsetting them.\n",
-                            pyversion)
-                    .c_str());
+        Fprintf(
+            stderr,
+            fmt::format("Python {} is not supported by this NEURON installation (requires "
+                        "CPython 3.11 or a newer 3.x minor, with the GIL). If you set NRN_PYLIB, "
+                        "NRN_PYTHONEXE or NRN_PYTHONVERSION, try unsetting them.\n",
+                        pyversion)
+                .c_str());
         return nullptr;
     }
     auto* const handle = dlopen(nrnpy_pylib.c_str(), RTLD_NOW | RTLD_GLOBAL);
