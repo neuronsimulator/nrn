@@ -18,6 +18,9 @@ class IvocVect {
     IvocVect(int, Object* obj = NULL);
     IvocVect(int, double, Object* obj = NULL);
     IvocVect(IvocVect&, Object* obj = NULL);
+    // The implicit one would copy label_ (freed twice) and changes_, which
+    // must never go back to a value a caller has seen.
+    IvocVect& operator=(const IvocVect&) = delete;
     ~IvocVect();
 
     Object** temp_objvar();
