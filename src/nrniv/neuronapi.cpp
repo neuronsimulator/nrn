@@ -316,6 +316,10 @@ bool nrn_section_is_active(const Section* sec) {
     return true;
 }
 
+const size_t* nrn_section_change_counter(void) {
+    return &nrn_sections_changed;
+}
+
 void nrn_section_ref(Section* sec) {
     section_ref(sec);
 }
@@ -445,6 +449,12 @@ double* nrn_rangevar_ptr_or_null(Symbol* sym, Section* sec, double x) {
 }
 
 double nrn_rangevar_get(Symbol* sym, Section* sec, double x) {
+    if (sym->u.rng.type == MORPHOLOGY && sec->recalc_area_) {
+        // As HOC's sec.diam(x): derive diam from the 3-d points first if that
+        // is pending, without HOC's error for a diam <= 0 (see
+        // nrn_segment_diam_get).
+        nrn_area_ri_no_diam_error(sec);
+    }
     return *nrn_rangepointer(sec, sym, x);
 }
 

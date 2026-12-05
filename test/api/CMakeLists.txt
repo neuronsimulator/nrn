@@ -15,10 +15,12 @@ set(api_test_files
     plotshape_interface.cpp
     property_array_steer.cpp
     property_element_ptr.cpp
+    rangevar_get_diam.cpp
     rangevar_get_or_nan.cpp
     rangevar_set_all.cpp
     raw_hoc_errors.cpp
     runtime_pythonobject_marshaling.cpp
+    section_change_counter.cpp
     section_owner.cpp
     section_tree.cpp
     sectionlist_iterator_deleted.cpp

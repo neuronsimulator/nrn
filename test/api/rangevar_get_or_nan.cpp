@@ -1,7 +1,7 @@
 // NOTE: this assumes neuronapi.h is on your CPLUS_INCLUDE_PATH
 // nrn_rangevar_get_or_nan reads a range variable in one call and returns NaN,
-// instead of throwing, when the value cannot be read. A valid read is the same
-// double nrn_rangevar_get returns.
+// instead of throwing, when the value cannot be read. A valid read matches HOC's
+// sec.var(x), nrn_rangevar_get and nrn_rangevar_get_nothrow at index 0.
 #include <array>
 #include <cmath>
 #include <cstring>

@@ -415,8 +415,8 @@ Sections
         nrn_Item* all_sections = nrn_allsec();
         // Use iterator to process all sections
         SectionListIterator* iter = nrn_sectionlist_iterator_new(all_sections);
-        while (!nrn_sectionlist_iterator_done(iter)) {
-            Section* sec = nrn_sectionlist_iterator_next(iter);
+        Section* sec;
+        while ((sec = nrn_sectionlist_iterator_next(iter)) != NULL) {
             // Process Section
         }
         nrn_sectionlist_iterator_free(iter);
@@ -549,6 +549,43 @@ Sections
     but is referenced in a SectionList. Each iteration over a SectionList
     checks for inactive Sections and removes them (they are not returned).
     Only after there are no references to a deleted Section will its memory be freed.
+
+.. c:function:: const size_t* nrn_section_change_counter(void)
+
+    The address of a count that goes up each time a Section is deleted and each
+    time an existing Section's ``nseg`` changes. Making or connecting a Section,
+    3-D point edits and :c:func:`nrn_finitialize` leave it as it is. Code that
+    runs during the change (a Python object freed with the Section's nodes, for
+    example) already sees a new count, and an ``nseg`` change moves it again
+    once the new nodes are set up. The address is the same for the life of the
+    process. The count is a plain ``size_t``, not atomic: read it on the
+    thread that changes the model.
+
+    A caller that read the count, then found a Section active with
+    :c:func:`nrn_section_is_active`, knows the Section is still active, with the
+    same ``nseg``, while the count still reads the same. Read the count before
+    the check, not after. Reading it through the pointer takes no function call,
+    which matters to a caller for whom each call is costly, such as Python's
+    ``ctypes``.
+
+    A caller that keeps a ``Section*`` to check again later must hold a
+    reference to it (:c:func:`nrn_section_ref`) for as long as it keeps the
+    pointer. Once the count moves, the Section may be deleted, and without a
+    reference its memory can be freed or reused by a new Section.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_section_change_counter();
+        nrn_section_ref(sec);  // held while sec is kept and checked again
+        size_t seen = *changes;
+        if (nrn_section_is_active(sec)) {
+            int nseg = nrn_nseg_get(sec);
+            // ... while *changes == seen, sec is active and has nseg segments
+        }
+        // ... when sec is no longer kept:
+        nrn_section_unref(sec);
 
 .. c:function:: void nrn_section_ref(Section* sec)
 
@@ -816,6 +853,12 @@ Segments
     :param x: Normalized position along Section (0.0 to 1.0).
     :returns: Value of the range variable at the specified position.
 
+    As with HOC's ``sec.diam(x)``, ``diam`` is first recomputed from the 3-d
+    points if they changed, so a read right after :func:`pt3dadd`,
+    :func:`pt3dchange` or an ``nseg`` change returns the diameter derived from
+    the points. A ``diam`` of 0 or less found then is set to 1e-6, as in HOC,
+    and read as 1e-6 without HOC's error, as in :c:func:`nrn_segment_diam_get`.
+
     **Usage Pattern:**
 
     Used to read spatially distributed properties such as:
@@ -930,11 +973,11 @@ Segments
     :param x: Normalized position, 0 to 1.
     :returns: The value, or NaN if it cannot be read.
 
-    A value that can be read is the same as HOC's ``sec.var(x)`` and
-    :c:func:`nrn_rangevar_get_nothrow` with index 0. As there, ``diam`` is
-    first recomputed from the 3-d points if they changed (which
-    :c:func:`nrn_rangevar_get` does not do). A ``diam`` of 0 or less found
-    then is set to 1e-6, as in HOC, and read as 1e-6 without HOC's error.
+    A value that can be read is the same as HOC's ``sec.var(x)``,
+    :c:func:`nrn_rangevar_get` and :c:func:`nrn_rangevar_get_nothrow` with
+    index 0. As there, ``diam`` is first recomputed from the 3-d points if they
+    changed. A ``diam`` of 0 or less found then is set to 1e-6, as in HOC, and
+    read as 1e-6 without HOC's error.
 
     NaN is returned for every case :c:func:`nrn_rangevar_get_nothrow` reports
     as an error: ``sym`` is null or not a range variable, ``sec`` is null or
@@ -2226,14 +2269,22 @@ Miscellaneous
     Get the next Section from a Section list iterator.
 
     :param sl: Pointer to the SectionListIterator.
-    :returns: Pointer to the next Section.
+    :returns: Pointer to the next Section, or NULL if no active sections are left.
 
     **Usage Pattern:**
 
-    Used in loops to process each Section in a list sequentially.
+    Used in loops to process each Section in a list sequentially. It returns
+    NULL at the end of the list, so the loop needs no other check.
 
-    Before calling, check with :c:func:`nrn_sectionlist_iterator_done` to ensure
-    there are more sections to process.
+    A deleted section in a SectionList is skipped and dropped from the list,
+    along with the list's reference to it. If that was the last reference the
+    Section is freed, so call :c:func:`nrn_section_ref` to keep a ``Section*``
+    across iterations.
+
+    The loop may delete the Section just returned, or remove it from the list,
+    but not a Section it hasn't reached yet: deleting a section frees its item
+    in :c:func:`nrn_allsec`'s list, removing one frees its item in a
+    SectionList, and the iterator may already point at that item.
 
     See :c:func:`nrn_allsec` for an example of iterating over all sections.
 
@@ -2241,23 +2292,18 @@ Miscellaneous
 
     Check if the Section list iterator has finished iterating.
 
+    .. note::
+
+        A loop does not need this. :c:func:`nrn_sectionlist_iterator_next`
+        returns NULL at the end of the list, so checking its result is enough:
+        see :c:func:`nrn_allsec` for the loop. This function is kept for
+        existing code.
+
     :param sl: Pointer to the SectionListIterator.
-    :returns: Non-zero if iteration is complete, 0 otherwise.
+    :returns: Non-zero at the end of the list, 0 otherwise.
 
-    **Usage Pattern:**
-
-    Used as a loop termination condition.
-
-    **Example iteration pattern:**
-    
-    .. code-block:: c
-    
-        SectionListIterator* iter = nrn_sectionlist_iterator_new(section_list);
-        while (!nrn_sectionlist_iterator_done(iter)) {
-            Section* sec = nrn_sectionlist_iterator_next(iter);
-            // Process Section
-        }
-        nrn_sectionlist_iterator_free(iter);
+    It does not look past deleted sections, so when only deleted sections are
+    left it returns 0 and :c:func:`nrn_sectionlist_iterator_next` returns NULL.
 
 .. c:function:: SymbolTableIterator* nrn_symbol_table_iterator_new(Symlist* my_symbol_table)
 

@@ -29,15 +29,15 @@ jobs:
       matrix:
         # Same Python versions on every OS. windows-2022 is MSVC win_amd64
         # (#3431), not MinGW setup.exe. DYNAMIC stays on in pyproject.toml.
-        # 3.11 is a versioned wheel. 3.12 is cp312-abi3, tested on 3.12-3.14.
+        # 3.11 is a versioned wheel. 3.12 is cp312-abi3, tested on 3.12-3.15.
         os: ['macos-15-intel', 'ubuntu-24.04', 'windows-2022']
         python_version: ['3.11', '3.12']
 
-  # Same-run cp312-abi3 wheel (built as Python 3.12) installed on 3.14.
+  # Same-run cp312-abi3 wheel (built as Python 3.12) installed on 3.14 and 3.15.
   # Artifact name is wheels-<py>-<os>. Runs in parallel with merge; merge
   # must not delete-merged those names. Serial foreign suite only; MPI later.
   foreign-ctest:
-    name: Foreign ctest 3.14 on ${{ matrix.os }}
+    name: Foreign ctest ${{ matrix.python }} on ${{ matrix.os }}
     needs: [build-test]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -45,6 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ['macos-15-intel', 'ubuntu-24.04', 'windows-2022']
+        python: ['3.14', '3.15']
     env:
       NEURON_MODULE_OPTIONS: '-nogui'
     steps:
@@ -57,10 +58,10 @@ jobs:
       - name: Init rxd testdata submodule
         run: git submodule update --init -- test/rxd/testdata
 
-      - name: Setup Python 3.14
+      - name: Setup Python ${{ matrix.python }}
         uses: actions/setup-python@v5
         with:
-          python-version: '3.14'
+          python-version: ${{ matrix.python }}
 
       - name: Download 3.12 abi3 wheel for this OS
         uses: actions/download-artifact@v4
@@ -75,10 +76,15 @@ jobs:
           unset PYTHONPATH NEURONHOME || true
           whl="$(ls wheelhouse/*.whl | head -n 1)"
           python -m pip install --force-reinstall "${whl}"
-          # Pins match ci/requirements.txt (matplotlib is the Python >= 3.14 pin).
+          # 3.10.7 has no cp315 wheel. 3.15 uses the lockfile pin.
+          if [ "${{ matrix.python }}" = "3.15" ]; then
+            mpl='matplotlib==3.11.2'
+          else
+            mpl='matplotlib==3.10.7'
+          fi
           python -m pip install --only-binary=:all: \
             'pytest==9.1.1' \
-            'matplotlib==3.10.7' \
+            "${mpl}" \
             'plotly==7.1.0' \
             'anywidget==0.11.0'
           python -c "import neuron; print(neuron.__file__); print(neuron.h.nrnversion())"

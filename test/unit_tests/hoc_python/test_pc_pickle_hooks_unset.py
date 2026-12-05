@@ -49,7 +49,7 @@ def test_hoc_calls_without_pickle_hooks_do_not_crash():
     assert "done" in proc.stdout
     for line in ("post:", "upkpyobj:"):
         assert line in proc.stdout
-    if "needs the Python pickle hooks" in proc.stderr:
+    if "without NEURON's Python module" in proc.stderr:
         return  # no hooks: each call failed with the HOC error
     # hooks set: both calls succeeded
     assert "post: 1" in proc.stdout or "post: True" in proc.stdout, proc.stdout

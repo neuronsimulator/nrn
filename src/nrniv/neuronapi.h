@@ -94,6 +94,7 @@ NRN_DLLSYM Section* nrn_section_child(Section* sec);
 NRN_DLLSYM Section* nrn_section_sibling(Section* sec);
 NRN_DLLSYM int nrn_sectionlist_to_array(nrn_Item* sl, Section** buf, int maxlen);
 NRN_DLLSYM bool nrn_section_is_active(const Section* sec);
+NRN_DLLSYM const size_t* nrn_section_change_counter(void);
 NRN_DLLSYM void nrn_section_ref(Section* sec);
 NRN_DLLSYM void nrn_section_unref(Section* sec);
 NRN_DLLSYM Section* nrn_cas(void);
