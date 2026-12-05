@@ -1117,9 +1117,9 @@ Vector
             The default relationship between ``index`` and 
             ``t`` is ``t = index*dt``. 
     
-            In the second form, ``t = index*Dt``. 
+            With ``Dt``, ``t = index*Dt``.
     
-            In the third form, ``t = tvec[index]``. 
+            With ``tvec``, ``t = tvec[index]``.
             
             For the local variable timestep method, :meth:`CVode.use_local_dt` and/or multiple 
             threads, :meth:`ParallelContext.nthread` , it is 
@@ -1132,7 +1132,7 @@ Vector
             a good idea to supply it if possible. 
 
             When recording time, use ``sec=section`` to associate the recording with a
-            specific section. For example, ``time = n.Vector().record(n._ref_t, sec=soma)``
+            specific section. The keyword also works with ``Dt`` or ``tvec``. For example, ``time = n.Vector().record(n._ref_t, sec=soma)``
             associates it with ``soma``. If ``sec`` is omitted, a time recording can be
             associated with the currently accessed section. Deleting that section
             also removes the recording. A pointer to a range variable such as
