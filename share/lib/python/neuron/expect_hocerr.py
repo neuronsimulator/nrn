@@ -1,6 +1,5 @@
 import sys
 from io import StringIO
-import inspect
 from neuron import h
 
 pc = h.ParallelContext()
@@ -68,8 +67,7 @@ def expect_err(stmt):
     expect_err('stmt')
     stmt is expected to raise an error
     """
-    here = inspect.currentframe()
-    caller = here.f_back
+    caller = sys._getframe(1)
     err = False
     checking(stmt)
     try:
