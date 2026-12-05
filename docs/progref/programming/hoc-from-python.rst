@@ -697,7 +697,11 @@ Mechanism
 Class Hierarchy
 ^^^^^^^^^^^^^^^
 
-All NEURON's internal interpreter objects are instances of a global top-level type: `HocObject`.
+.. class:: neuron.hoc.HocObject
+
+    Base class for NEURON's internal HOC interpreter objects exposed to Python,
+    including instances such as ``n.Vector()``.
+
 Until NEURON 9, they were considered direct instances, without any intermediate hierarchy.
 
 With #1858 Hoc classes are now associated with actual Python types, created dynamically. Such
