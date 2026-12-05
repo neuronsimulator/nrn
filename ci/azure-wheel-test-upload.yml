@@ -64,15 +64,29 @@ steps:
     condition: eq(variables['python.version'], '3.12')
     displayName: 'Test abi3 wheel with Python 3.14'
 
+  # UsePythonVersion only sees Pythons preinstalled on the hosted image.
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '3.15'
+    condition: eq(variables['python.version'], '3.12')
+    displayName: 'Use Python 3.15'
+
+  - script: |
+      export SKIP_EMBEDED_PYTHON_TEST=true
+      export CMAKE_BUILD_PARALLEL_LEVEL=4
+      packaging/python/test_wheels.sh $(which python) $(ls -t wheelhouse/*.whl)
+    condition: eq(variables['python.version'], '3.12')
+    displayName: 'Test abi3 wheel with Python 3.15'
+
   - task: TwineAuthenticate@1
     inputs:
       pythonUploadServiceConnection: AzureNeuronPypiNightly
-    condition: and(succeeded(), in(variables['Build.Reason'], 'Manual', 'Schedule'), ne(variables['NRN_NIGHTLY_UPLOAD'], 'false'), eq(variables['Build.SourceBranch'], 'refs/heads/master'))
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'), ne(variables['NRN_NIGHTLY_UPLOAD'], 'false'), eq(variables['Build.SourceBranch'], 'refs/heads/master'))
 
   - script: |
       python -m pip install twine
       python -m twine upload --verbose --skip-existing -r NeuronPypiNightly --config-file $(PYPIRC_PATH) wheelhouse/*.whl
-    condition: and(succeeded(), in(variables['Build.Reason'], 'Manual', 'Schedule'), ne(variables['NRN_NIGHTLY_UPLOAD'], 'false'), eq(variables['Build.SourceBranch'], 'refs/heads/master'))
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'), ne(variables['NRN_NIGHTLY_UPLOAD'], 'false'), eq(variables['Build.SourceBranch'], 'refs/heads/master'))
     displayName: 'Upload nightly wheel to pypi.org'
 
   - task: TwineAuthenticate@1

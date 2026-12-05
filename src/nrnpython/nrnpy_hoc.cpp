@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <climits>
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <sstream>
 #include <unordered_map>
@@ -805,8 +806,20 @@ static void* fcall(void* vself, void* vargs) {
 }
 
 static PyObject* curargs_;
+// The HOC function curargs_ are for, and the object it is called on. HOC code that a
+// call runs (h("...") or a HOC procedure) can call one of those methods with HOC
+// arguments.
+static Symbol* cursym_;
+static Object* curobj_;
 
-PyObject* hocobj_call_arg(int i) {
+// Python's argument i when Python called the ParallelContext method name directly,
+// else nullptr.
+PyObject* hocobj_call_arg(const char* name, int i) {
+    if (!curargs_ || !cursym_ || !curobj_ || std::strcmp(cursym_->name, name) != 0 ||
+        std::strcmp(curobj_->ctemplate->sym->name, "ParallelContext") != 0 ||
+        i >= PyTuple_Size(curargs_)) {
+        return nullptr;
+    }
     return PyTuple_GetItem(curargs_, i);
 }
 
@@ -816,6 +829,17 @@ static PyObject* hocobj_call(PyHocObject* self, PyObject* args, PyObject* kwrds)
     // eg pc.py_broadcast, pc.py_gather, pc.py_allgather
     PyObject* prevargs_ = curargs_;
     curargs_ = args;
+    struct RestoreCall {
+        Symbol* sym;
+        Object* obj;
+        ~RestoreCall() {
+            cursym_ = sym;
+            curobj_ = obj;
+        }
+    } restore_call{cursym_, curobj_};
+    const bool function = self->type_ == PyHoc::HocFunction;
+    cursym_ = function ? self->sym_ : nullptr;
+    curobj_ = function ? self->ho_ : nullptr;
 
     PyObject* section = nullptr;
     nb::object result;
@@ -1489,6 +1513,11 @@ static PyObject* hocobj_getattro(PyObject* subself, PyObject* name) {
     if (!refuse_to_look) {
         return hocobj_getattr(subself, name);
     }
+    // tp_getattro must set an exception when it returns NULL. Python 3.15
+    // PyObject_HasAttr treats a missing exception as a failed lookup and calls
+    // PyErr_FormatUnraisable, which crashes when none is set. AttributeError
+    // means the Python object has no such attribute, so HOC assignment proceeds.
+    PyErr_SetString(PyExc_AttributeError, "no attribute");
     return nullptr;
 }
 
@@ -2735,8 +2764,11 @@ static void nrnpy_decref_(void* pyobj) {
 }
 
 static PyObject* gui_helper_3_helper_(const char* name, Object* obj, int handle_strptr) {
+    // A destructor (e.g. "~Graph") runs when the object is freed, possibly outside any HOC call,
+    // so there is no argument frame to read.
+    const bool destructor = name[0] == '~';
     int narg = 1;
-    while (ifarg(narg)) {
+    while (!destructor && ifarg(narg)) {
         narg++;
     }
     narg--;
@@ -2778,7 +2810,7 @@ static PyObject* gui_helper_3_helper_(const char* name, Object* obj, int handle_
     }
     PyTuple_SetItem(args.ptr(), 1, my_obj.release().ptr());  // steals a reference
     nb::object my_obj2;
-    if (hoc_thisobject && name[0] != '~') {
+    if (hoc_thisobject && !destructor) {
         my_obj2 = nb::steal(nrnpy_ho2po(hoc_thisobject));  // in the case of a HOC object, such as
                                                            // happens with List.browser, the ref
                                                            // count will be 1
