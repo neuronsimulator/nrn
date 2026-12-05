@@ -290,6 +290,7 @@ static void hocobj_dealloc(PyHocObject* self) {
 static PyObject* hocobj_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
     PyObject* base;
     PyHocObject* hbase = nullptr;
+    nb::object owned_hbase;  // owns hbase when it is created here
 
     auto subself = nb::steal(nrnpy_tp_alloc(subtype, 0));
     // printf("hocobj_new %s %p %p\n", subtype->tp_name, subtype, subself.ptr());
@@ -315,7 +316,8 @@ static PyObject* hocobj_new(PyTypeObject* subtype, PyObject* args, PyObject* kwd
         PyObject* item = PyTuple_GetItem(mro.ptr(), i);
         auto symbol_result = type_to_sym_map.find((PyTypeObject*) item);
         if (symbol_result != type_to_sym_map.end()) {
-            hbase = (PyHocObject*) hocobj_new(hocobject_type, 0, 0);
+            owned_hbase = nb::steal(hocobj_new(hocobject_type, 0, 0));
+            hbase = (PyHocObject*) owned_hbase.ptr();
             hbase->type_ = PyHoc::HocFunction;
             hbase->sym_ = symbol_result->second;
             break;
