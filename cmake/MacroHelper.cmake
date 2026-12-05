@@ -174,7 +174,6 @@ macro(nrn_install_dir_symlink source_dir symlink_dir)
   # Create variables for substitution (@arg@ not allowed for CONFIGURE)
   set(src_dir "${source_dir}")
   set(link_dir "${symlink_dir}")
-  get_filename_component(parent_symlink_dir "${link_dir}" DIRECTORY)
 
   # ~~~
   # Define CODE block with placeholders
@@ -183,23 +182,21 @@ macro(nrn_install_dir_symlink source_dir symlink_dir)
   # ~~~
   set(code
       [[
-    execute_process(
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_INSTALL_PREFIX}/@parent_symlink_dir@"
-      COMMAND_ECHO STDOUT
-    )
+    get_filename_component(install_prefix "${CMAKE_INSTALL_PREFIX}" ABSOLUTE)
     if(IS_ABSOLUTE "@src_dir@")
       set(abs_source_dir "@src_dir@")
     else()
-      file(TO_CMAKE_PATH "${CMAKE_INSTALL_PREFIX}/@src_dir@" abs_source_dir)
+      set(abs_source_dir "${install_prefix}/@src_dir@")
     endif()
     if(IS_ABSOLUTE "@link_dir@")
       set(abs_symlink_dir "@link_dir@")
     else()
-      file(TO_CMAKE_PATH "${CMAKE_INSTALL_PREFIX}/@link_dir@" abs_symlink_dir)
+      set(abs_symlink_dir "${install_prefix}/@link_dir@")
     endif()
     # Compute relative path from symlink's parent to source
     get_filename_component(abs_parent_symlink_dir "${abs_symlink_dir}" DIRECTORY)
     file(RELATIVE_PATH rel_path "${abs_parent_symlink_dir}" "${abs_source_dir}")
+    file(MAKE_DIRECTORY "${abs_parent_symlink_dir}")
 
     execute_process(
       COMMAND ${CMAKE_COMMAND} -E create_symlink "${rel_path}" "${abs_symlink_dir}"
