@@ -476,6 +476,59 @@ int nrn_rangevar_set_nothrow(Symbol* sym,
     }
 }
 
+int nrn_rangevar_set_all(Symbol* sym,
+                         Section* sec,
+                         double value,
+                         char* error_msg,
+                         size_t error_msg_size) {
+    if (error_msg && error_msg_size) {
+        error_msg[0] = '\0';
+    }
+    auto fail = [&](const std::string& message) {
+        if (error_msg && error_msg_size) {
+            std::strncpy(error_msg, message.c_str(), error_msg_size - 1);
+            error_msg[error_msg_size - 1] = '\0';
+        }
+        return 1;
+    };
+    try {
+        if (sym && sym->type == RANGEVAR) {
+            if (is_array(*sym)) {
+                return fail(std::string(sym->name) + ": missing index");
+            }
+            if (sym->u.rng.type == IMEMFAST) {
+                // nrn_rangeconst would raise a HOC error.
+                return fail("i_membrane_ cannot be assigned a value");
+            }
+        }
+        if (sec && sec->prop && sec->pnode) {
+            // A node is null while an nseg change with keep_nseg_parm(0)
+            // frees the nodes one by one.
+            for (int i = 0; i < sec->nnode; ++i) {
+                if (!sec->pnode[i]) {
+                    return fail("the section's nodes are being changed");
+                }
+            }
+        }
+        // As NEURON's Python module does for sec.name = value: write the
+        // middle of the section, with the checks of nrn_rangevar_set_nothrow,
+        // then let nrn_rangeconst copy it to every segment (and for v, to both
+        // end nodes).
+        auto handle = rangevar_handle(sym, sec, 0.5, 0, error_msg, error_msg_size);
+        if (!handle) {
+            return 1;
+        }
+        if (sym->u.rng.type == VINDEX && !node_ptr(sec, 0.0, nullptr)) {
+            return fail("v: the section has no node at 0");
+        }
+        *handle = value;
+        nrn_rangeconst(sec, sym, handle, 0);
+        return 0;
+    } catch (const std::exception& e) {
+        return fail(e.what());
+    }
+}
+
 int nrn_rangevar_push_nothrow(Symbol* sym,
                               Section* sec,
                               double x,
