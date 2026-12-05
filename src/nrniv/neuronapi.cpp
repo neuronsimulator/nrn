@@ -277,6 +277,43 @@ int nrn_segment_mechanisms(Section* const sec,
     return count;
 }
 
+const size_t* nrn_data_change_counter(void) {
+    return &nrn_data_changed;
+}
+
+double* nrn_rangevar_ptr_or_null(Symbol* sym, Section* sec, double x) {
+    try {
+        if (!sym || sym->type != RANGEVAR || !sec || !sec->prop || !sec->pnode || sec->nnode <= 1 ||
+            !(0.0 < x && x < 1.0)) {
+            return nullptr;
+        }
+        // Null while an nseg change with keep_nseg_parm(0) frees the nodes one
+        // by one, which can run Python.
+        Node* const nd = sec->pnode[node_index(sec, x)];
+        if (!nd) {
+            return nullptr;
+        }
+        if (sym->u.rng.type == VINDEX) {
+            auto handle = nd->v_handle();
+            return handle ? static_cast<double*>(handle) : nullptr;
+        }
+        // diam's writes have side effects; extracellular and fast_imem values
+        // and object-dataspace mechanisms are not in the counted storage.
+        if (sym->u.rng.type == MORPHOLOGY || sym->u.rng.type == EXTRACELL ||
+            sym->u.rng.type == IMEMFAST || sym->subtype == NRNPOINTER || is_array(*sym)) {
+            return nullptr;
+        }
+        Prop* const m = nrn_mechanism(sym->u.rng.type, nd);
+        if (!m || m->ob) {
+            return nullptr;
+        }
+        auto handle = m->param_handle_legacy(sym->u.rng.index);
+        return handle ? static_cast<double*>(handle) : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 double nrn_rangevar_get(Symbol* sym, Section* sec, double x) {
     if (sym->u.rng.type == MORPHOLOGY && sec->recalc_area_) {
         // As HOC's sec.diam(x): derive diam from the 3-d points first if that
