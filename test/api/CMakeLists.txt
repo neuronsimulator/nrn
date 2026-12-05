@@ -6,6 +6,7 @@ foreach(
   hh_sim.cpp
   kschan_symbol_changes.cpp
   location_hook_errors.cpp
+  long_section_name.cpp
   nlayer_extracellular.cpp
   netcon.cpp
   node_index.cpp
