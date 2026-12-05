@@ -120,10 +120,8 @@ Sections
     ``precelllist``, :meth:`CVode.statename`, the ``_pysec`` name lookup and
     :class:`BBSaveState`. They must not raise HOC errors. :class:`BBSaveState`
     saves an owned section's cell only if it is a ``PythonObject`` known to an
-    installed Python provider; for any other cell the save stops with a HOC
-    error. It drops a reference to what the cell hook returned, so the hook
-    must return a new wrapper each time (a cell that is a long-lived HOC object
-    loses a reference).
+    installed Python provider; for any other cell, including a HOC cell that
+    also has HOC sections, the save stops with a HOC error.
 
     In a Python-enabled build, :c:func:`nrn_init` starts NEURON's Python module
     unless given ``-nopython``, and the module's hooks are then installed.
@@ -135,9 +133,9 @@ Sections
     Remove the installed section owner hooks, whoever installed them, so that
     :c:func:`nrn_section_owner_hooks_set` can install others. An interface that
     replaces NEURON's Python module in a running ``nrniv -python`` takes over
-    its hooks this way. While other hooks are installed, the still-loaded
-    module raises ``RuntimeError`` instead of creating a Python section or
-    wrapping an owned one (``h.allsec()``, ``h.cas()``).
+    its hooks this way. From then on, with no hooks or another interface's,
+    the still-loaded module raises ``RuntimeError`` instead of creating a
+    Python section or wrapping an owned one (``h.allsec()``, ``h.cas()``).
 
     :param error_msg: Buffer for a diagnostic if the hooks are not removed.
     :param error_msg_size: Size of ``error_msg``.

@@ -177,14 +177,15 @@ bool nrnpy_pysec_hooks_foreign() {
     return nrnpy_pysec_name_p_ && nrnpy_pysec_name_p_ != pysec_name;
 }
 
-// While another provider's hooks are installed (it took them over with
-// nrn_section_owner_hooks_clear), this module must not own sections, or wrap
-// that provider's, whose owner it would read as a Python Section.
+// Unless this module's hooks are installed, it must not own sections, or wrap
+// owned ones: with no hooks (nrn_section_owner_hooks_clear removed them) secname
+// has no name hook for its section, and another provider's hooks would read its
+// owner as theirs, as this module would read theirs as a Python Section.
 static bool pysec_hooks_foreign_err() {
-    if (nrnpy_pysec_hooks_foreign()) {
+    if (nrnpy_pysec_name_p_ != pysec_name) {
         PyErr_SetString(PyExc_RuntimeError,
-                        "another interface's section owner hooks are installed "
-                        "(nrn_section_owner_hooks_set)");
+                        "this module's section owner hooks are not installed "
+                        "(nrn_section_owner_hooks_clear, nrn_section_owner_hooks_set)");
         return true;
     }
     return false;

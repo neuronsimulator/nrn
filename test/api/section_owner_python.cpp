@@ -34,9 +34,7 @@ static Object* section_cell(Section*) {
     if (!cell_is_list) {
         return nullptr;
     }
-    Object* cell = nrn_object_new(nrn_symbol("List"), 0);
-    nrn_object_ref(cell);
-    return cell;
+    return nrn_object_new(nrn_symbol("List"), 0);  // the new object's one reference
 }
 static int section_cell_equals(Section*, Object*) {
     return 0;
@@ -77,6 +75,10 @@ int main(void) {
                 "clear refused while a Python section exists");
     ok &= check(run_python("del s") == 1.0, "delete the Python section");
     ok &= check(nrn_section_owner_hooks_clear(err, sizeof(err)), "clear the module's hooks");
+    // Without its hooks the module must not create a section: secname would
+    // have no name hook, and hooks installed next would read its owner as theirs.
+    ok &= check(run_python("s = neuron.h.Section(name='nohooks')") == 0.0,
+                "the module refuses to create a section with no hooks installed");
     ok &= check(nrn_section_owner_hooks_set(
                     section_name, section_cell, section_cell_equals, err, sizeof(err)),
                 "install hooks after the clear");

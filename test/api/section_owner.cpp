@@ -60,9 +60,7 @@ static char* section_name(Section* sec) {
 static Object* section_cell(Section* sec) {
     Owner* owner = owner_of(sec);
     if (owner && owner->new_cell_each) {
-        Object* cell = nrn_object_new(nrn_symbol("List"), 0);
-        nrn_object_ref(cell);
-        return cell;
+        return nrn_object_new(nrn_symbol("List"), 0);  // the new object's one reference
     }
     if (!owner || !owner->cell) {
         return nullptr;
@@ -222,9 +220,8 @@ int main(void) {
     nrn_section_owned_release(owned);
 
     // BBSaveState saves an owned section only as part of a Python cell; a cell
-    // that is a plain HOC object stops the save with an error. BBSaveState drops
-    // a reference to what the cell hook returns, so that hook makes a new object
-    // each time.
+    // that is a plain HOC object stops the save with an error. Here the cell
+    // hook makes a new object each time, which BBSaveState frees.
     Owner owner_b{"cellB.soma", nullptr, true};
     owned = nrn_section_new_owned(&owner_b);
     nrn_hoc_call(
@@ -243,6 +240,60 @@ int main(void) {
     nrn_object_unref(bbss);
     nrn_hoc_call("pc_bbss.gid_clear()\nobjref nc_bbss, pc_bbss\n");
     nrn_section_owned_release(owned);
+
+    // A cell someone holds, returned by the hook with a new reference, keeps
+    // its references through the save. RefCell's unref procedure records the
+    // count an unref leaves; the test holds extra references so that a wrong
+    // unref shows there instead of freeing the cell during the save.
+    nrn_hoc_call(
+        "begintemplate RefCell\npublic refs\nproc init() { refs = -1 }\n"
+        "proc unref() { refs = $1 }\nendtemplate RefCell\n");
+    Owner owner_c{"cellC.soma", nrn_object_new(nrn_symbol("RefCell"), 0)};
+    for (int i = 0; i < 4; ++i) {
+        nrn_object_ref(owner_c.cell);
+    }
+    owned = nrn_section_new_owned(&owner_c);
+    nrn_hoc_call(
+        "objref pc_bbss, nc_bbss\n"
+        "pc_bbss = new ParallelContext()\n"
+        "pc_bbss.set_gid2node(8, pc_bbss.id())\n"
+        "_pysec.cellC.soma nc_bbss = new NetCon(&v(0.5), nil)\n"
+        "pc_bbss.cell(8, nc_bbss)\n");
+    bbss = nrn_object_new(nrn_symbol("BBSaveState"), 0);
+    ok &= check(nrn_method_call_nothrow(
+                    bbss, nrn_method_symbol(bbss, "save_test"), 0, err, sizeof(err)) != 0 &&
+                    std::strstr(err, "only as part of a Python cell") != nullptr,
+                "BBSaveState refuses a held HOC cell");
+    nrn_object_unref(bbss);
+    ok &= check(nrn_property_get(owner_c.cell, "refs") == -1.0,
+                "BBSaveState does not unref a cell the hook holds");
+    nrn_hoc_call("pc_bbss.gid_clear()\nobjref nc_bbss, pc_bbss\n");
+    nrn_section_owned_release(owned);
+    for (int i = 0; i < 5; ++i) {
+        nrn_object_unref(owner_c.cell);
+    }
+
+    // A HOC cell with HOC sections: BBSaveState would write only those, so a
+    // cell that also has owned sections stops the save.
+    nrn_hoc_call("begintemplate MixCell\npublic soma\ncreate soma\nendtemplate MixCell\n");
+    Owner owner_d{"cellD.dend", nrn_object_new(nrn_symbol("MixCell"), 0)};
+    owned = nrn_section_new_owned(&owner_d);
+    nrn_hoc_call(
+        "objref pc_bbss, nc_bbss\n"
+        "pc_bbss = new ParallelContext()\n"
+        "pc_bbss.set_gid2node(9, pc_bbss.id())\n"
+        "_pysec.cellD.dend nc_bbss = new NetCon(&v(0.5), nil)\n"
+        "pc_bbss.cell(9, nc_bbss)\n"
+        "finitialize(-65)\n");
+    bbss = nrn_object_new(nrn_symbol("BBSaveState"), 0);
+    ok &= check(nrn_method_call_nothrow(
+                    bbss, nrn_method_symbol(bbss, "save_test"), 0, err, sizeof(err)) != 0 &&
+                    std::strstr(err, "owned sections as well as HOC sections") != nullptr,
+                "BBSaveState refuses a HOC cell that also has owned sections");
+    nrn_object_unref(bbss);
+    nrn_hoc_call("pc_bbss.gid_clear()\nobjref nc_bbss, pc_bbss\n");
+    nrn_section_owned_release(owned);
+    nrn_object_unref(owner_d.cell);
 
     // With no owned section left the hooks can be cleared, and then replaced.
     ok &= check(nrn_section_owner_hooks_clear(err, sizeof(err)), "clear the hooks");

@@ -1518,15 +1518,22 @@ void BBSaveState::finish() {
     }
 }
 
+// Done with a cell from nrn_gid2obj or nrn_sec2cell. For an owned section
+// nrn_sec2cell gives back the reference the cell hook returned, so a cell made
+// for the call (a Python cell's PythonObject wrapper) is left with none and is
+// freed here; a cell someone holds (any HOC object) is left alone.
+static void release_cell(Object* obj) {
+    if (obj && obj->refcount == 0 && !is_point_process(obj)) {
+        hoc_obj_unref(obj);
+    }
+}
+
 static void base2spgid_item(int spgid, Object* obj) {
     int base = spgid % 10000000;
     if (spgid == base || !base2spgid->count(base)) {
         (*base2spgid)[base] = spgid;
     }
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        // must be Python Cell
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
 }
 
 void BBSaveState::mk_base2spgid() {
@@ -1567,12 +1574,6 @@ int BBSaveState::counts(int** gids, int** cnts) {
 #endif
         }
     }
-    // nrn_gid2obj returns a new reference for a Python cell.
-    auto release_cell = [](Object* obj) {
-        if (obj && !obj->secelm_ && !is_point_process(obj)) {
-            hoc_obj_unref(obj);
-        }
-    };
     gidcnt = 0;
     Object* obj = nullptr;
     try {
@@ -1630,9 +1631,7 @@ void BBSaveState::gid2buffer(int gid, char* buffer, int size) {
     f = new BBSS_BufferOut(buffer, size);
     Object* obj = nrn_gid2obj(gid);
     gidobj(gid, obj);
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
     delete f;
     f = 0;
 }
@@ -1645,18 +1644,14 @@ void BBSaveState::buffer2gid(int gid, char* buffer, int size) {
     f = new BBSS_BufferIn(buffer, size);
     Object* obj = nrn_gid2obj(gid);
     gidobj(gid, obj);
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
     delete f;
     f = 0;
 }
 
 static void cb_gidobj(int gid, Object* obj) {
     bbss->gidobj(gid, obj);
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
 }
 
 void BBSaveState::gids() {
@@ -1679,9 +1674,7 @@ void BBSaveState::gidobj(int basegid) {
     spgid = spgiditer->second;
     obj = nrn_gid2obj(spgid);
     gidobj(spgid, obj);
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
 }
 
 void BBSaveState::gidobj(int gid, Object* obj) {
@@ -1739,9 +1732,35 @@ int BBSaveState::cellsize(Object* c) {
 typedef std::unordered_map<std::string, Section*> SecName2Sec;
 static std::unordered_map<void*, SecName2Sec> pycell_name2sec_maps;
 
+// HOC cells (with HOC sections) that owned sections also give as their cell.
+// cell() takes a HOC cell's sections from secelm_ and would leave the owned
+// ones out, so it refuses such a cell. Found in one pass on first request.
+static std::unordered_set<Object*> mixed_cells;
+static bool mixed_cells_found;
+
 // clean up after a restore
 static void pycell_name2sec_maps_clear() {
     pycell_name2sec_maps.clear();
+    mixed_cells.clear();
+    mixed_cells_found = false;
+}
+
+static bool hoc_cell_has_owned_sections(Object* c) {
+    if (!mixed_cells_found) {
+        mixed_cells_found = true;
+        hoc_Item* qsec;
+        ITERATE(qsec, section_list) {
+            Section* sec = hocSEC(qsec);
+            if (sec->prop && sec->prop->dparam[PROP_PY_INDEX].get<void*>()) {
+                Object* ho = nrn_sec2cell(sec);
+                if (ho && ho->secelm_) {
+                    mixed_cells.insert(ho);
+                }
+                release_cell(ho);
+            }
+        }
+    }
+    return mixed_cells.count(c) > 0;
 }
 
 extern Symbol* nrnpy_pyobj_sym_;  // hoc_oop.cpp
@@ -1769,7 +1788,7 @@ static void pycell_name2sec_maps_fill() {
             Object* ho = nrn_sec2cell(sec);
             if (ho) {
                 void* pycell = pycell_of(ho);
-                hoc_obj_unref(ho);
+                release_cell(ho);
                 if (pycell) {
                     SecName2Sec& sn2s = pycell_name2sec_maps[pycell];
                     std::string name = secname(sec);
@@ -1828,7 +1847,13 @@ void BBSaveState::cell(Object* c) {
     char buf[256];
     Sprintf(buf, "%s", hoc_object_name(c));
     f->s(buf);
-    if (!is_point_process(c)) {          // must be cell object
+    if (!is_point_process(c)) {  // must be cell object
+        if (c->secelm_ && hoc_cell_has_owned_sections(c)) {
+            hoc_execerr_ext(
+                "BBSaveState cannot save the cell %s: it has owned sections as well as HOC "
+                "sections",
+                hoc_object_name(c));
+        }
         if (f->type() != BBSS_IO::IN) {  // writing, counting
             // from forall_section in cabcode.cpp
             // count, and iterate from first to last
