@@ -474,6 +474,43 @@ Sections
     checks for inactive Sections and removes them (they are not returned).
     Only after there are no references to a deleted Section will its memory be freed.
 
+.. c:function:: const size_t* nrn_section_change_counter(void)
+
+    The address of a count that goes up each time a Section is deleted and each
+    time an existing Section's ``nseg`` changes. Making or connecting a Section,
+    3-D point edits and :c:func:`nrn_finitialize` leave it as it is. Code that
+    runs during the change (a Python object freed with the Section's nodes, for
+    example) already sees a new count, and an ``nseg`` change moves it again
+    once the new nodes are set up. The address is the same for the life of the
+    process. The count is a plain ``size_t``, not atomic: read it on the
+    thread that changes the model.
+
+    A caller that read the count, then found a Section active with
+    :c:func:`nrn_section_is_active`, knows the Section is still active, with the
+    same ``nseg``, while the count still reads the same. Read the count before
+    the check, not after. Reading it through the pointer takes no function call,
+    which matters to a caller for whom each call is costly, such as Python's
+    ``ctypes``.
+
+    A caller that keeps a ``Section*`` to check again later must hold a
+    reference to it (:c:func:`nrn_section_ref`) for as long as it keeps the
+    pointer. Once the count moves, the Section may be deleted, and without a
+    reference its memory can be freed or reused by a new Section.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_section_change_counter();
+        nrn_section_ref(sec);  // held while sec is kept and checked again
+        size_t seen = *changes;
+        if (nrn_section_is_active(sec)) {
+            int nseg = nrn_nseg_get(sec);
+            // ... while *changes == seen, sec is active and has nseg segments
+        }
+        // ... when sec is no longer kept:
+        nrn_section_unref(sec);
+
 .. c:function:: void nrn_section_ref(Section* sec)
 
     Increase the Section's reference count. Sections with active references will

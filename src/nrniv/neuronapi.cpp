@@ -188,6 +188,10 @@ bool nrn_section_is_active(const Section* sec) {
     return true;
 }
 
+const size_t* nrn_section_change_counter(void) {
+    return &nrn_sections_changed;
+}
+
 void nrn_section_ref(Section* sec) {
     section_ref(sec);
 }
