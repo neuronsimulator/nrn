@@ -120,9 +120,8 @@ Sections
     ``precelllist``, :meth:`CVode.statename`, the ``_pysec`` name lookup and
     :class:`BBSaveState`. They must not raise HOC errors. :class:`BBSaveState`
     saves an owned section's cell only if it is a ``PythonObject``; for any other
-    cell the save stops with a HOC error. It drops a reference to what the cell hook returned, so the hook
-    must return a new wrapper each time (a cell that is a long-lived HOC object
-    loses a reference).
+    cell, including a HOC cell that also has HOC sections, the save stops with a
+    HOC error.
 
 .. c:function:: bool nrn_section_owner_hooks_clear(char* error_msg, size_t error_msg_size)
 
