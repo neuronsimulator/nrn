@@ -1,7 +1,8 @@
 // NOTE: this assumes neuronapi.h is on your CPLUS_INCLUDE_PATH
 // nrn_data_change_counter: the count goes up whenever range-variable storage
 // can move or be freed (instances made or removed, the storage sorted, an
-// optional field switched on), and only then. While it reads the same, a
+// optional field switched on) or a section's end can be another node (connect,
+// disconnect), and only then. While it reads the same, a
 // pointer to a value taken before stays valid: writing values, finitialize and
 // fadvance on an unchanged model leave it as it is.
 #include "neuronapi.h"
@@ -97,6 +98,24 @@ int main(void) {
     nrn_hoc_call("delete_section()\n");
     nrn_hoc_call("pop_section()\n");  // HOC's pop: the C one checks the section
     ok &= check(*changes > n, "deleting a section counts");
+
+    // Connecting can make a section's end another node: c(0) is a(1), then b(1).
+    Symbol* v = nrn_symbol("v");
+    Section* a = nrn_section_new("a");
+    Section* b = nrn_section_new("b");
+    Section* c = nrn_section_new("c");
+    nrn_section_connect(c, 0, a, 1);
+    nrn_rangevar_set(v, a, 1.0, 11.0);
+    nrn_rangevar_set(v, b, 1.0, 22.0);
+    ok &= check(*value_ptr(v, c, 0.0) == 11.0, "c(0) is a(1)");
+    n = *changes;
+    nrn_section_connect(c, 0, b, 1);  // no storage moves
+    ok &= check(*changes > n, "connecting a connected section again counts");
+    double* end = value_ptr(v, c, 0.0);
+    ok &= check(*end == 22.0 && *end == hoc_read(c, "v(0)"), "c(0) taken again is b(1)");
+    n = *changes;
+    hoc_in(c, "disconnect()\n");
+    ok &= check(*changes > n, "disconnect counts");
 
     // A pointer taken again reads what HOC reads.
     nrn_hoc_call("finitialize(-65)\n");
