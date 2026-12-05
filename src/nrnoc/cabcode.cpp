@@ -1492,6 +1492,9 @@ void keep_nseg_parm(void) {
 }
 #endif
 
+// Deletions (sec_free) and nseg changes of sections, for nrn_section_change_counter.
+size_t nrn_sections_changed{};
+
 void nrn_change_nseg(Section* sec, int n) {
     if (n > 32767.) {
         n = 1;
@@ -1508,8 +1511,13 @@ void nrn_change_nseg(Section* sec, int n) {
         int i;
         int nold = sec->nnode;
         // Counted before and after the change: freeing the old nodes can run
-        // Python (a NetCon's recorded callable), which must see a new count,
-        // and what it takes then is taken again once the nodes are set up.
+        // Python (a NetCon's callable, a make_mechanism instance's object),
+        // which must see a new count, and what it checks or takes then is
+        // checked or taken again once the nodes are set up. A new section's
+        // first nodes are not a section change.
+        if (nold) {
+            ++nrn_sections_changed;
+        }
         ++nrn_data_changed;
         node_alloc(sec, (short) n + 1);
         tree_changed = 1;
@@ -1523,6 +1531,9 @@ void nrn_change_nseg(Section* sec, int n) {
                 NRN_IGNORE(prop_alloc(&(pnd[i]->prop), MORPHOLOGY, pnd[i]));
                 NRN_IGNORE(prop_alloc(&(pnd[i]->prop), CAP, pnd[i]));
             }
+        if (nold) {
+            ++nrn_sections_changed;
+        }
         ++nrn_data_changed;
     }
 }
