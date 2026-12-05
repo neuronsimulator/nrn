@@ -1147,6 +1147,18 @@ A :class:`rxd.node.Node` represents a particular state value or :class:`rxd.Para
         ``ValueError``. A reference to a variable deleted later stops the next step
         with an error.
 
+        A function that raises or returns something other than a number also stops
+        the step with an error (in Python a ``RuntimeError`` from, for example,
+        ``n.continuerun``). Call ``finitialize`` after such an error before running
+        again: with the fixed step method the step has been partly applied, so the
+        states have had that step's diffusion, currents and intracellular reactions
+        but not the fluxes.
+
+        With more than one MPI rank, an error ends the whole job with ``MPI_Abort``,
+        as any HOC error does, unless ``pc.mpiabort_on_error(0)`` was called. With
+        the abort turned off, an error on only some ranks leaves the other ranks
+        waiting in the next collective operation.
+
         Warning:
 
             Flux denotes a change in *mass* not a change in concentration.
