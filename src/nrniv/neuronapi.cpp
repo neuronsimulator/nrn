@@ -2,6 +2,7 @@
 
 #include "../../nrnconf.h"
 #include "hocdec.h"
+#include "membfunc.h"
 #include "oc_ansi.h"
 #include "cabcode.h"
 #include "nrniv_mf.h"
@@ -59,6 +60,7 @@ extern NRN_DLLSYM char* (*nrnpy_pysec_name_p_)(Section*);
 extern NRN_DLLSYM Object* (*nrnpy_pysec_cell_p_)(Section*);
 extern NRN_DLLSYM int (*nrnpy_pysec_cell_equals_p_)(Section*, Object*);
 extern std::tuple<int, const char**> nrn_mpi_setup(int argc, const char** argv);
+extern std::size_t nrn_kschan_symbols_changed;
 
 extern "C" {
 
@@ -296,6 +298,10 @@ bool nrn_section_is_active(const Section* sec) {
     return true;
 }
 
+const size_t* nrn_section_change_counter(void) {
+    return &nrn_sections_changed;
+}
+
 void nrn_section_ref(Section* sec) {
     section_ref(sec);
 }
@@ -362,7 +368,32 @@ int nrn_segment_node_index(Section* const sec, const double x) {
     return node_exact(sec, x)->v_node_index;
 }
 
+int nrn_segment_mechanisms(Section* const sec,
+                           const double x,
+                           Symbol** const mechanisms,
+                           const int max) {
+    // Same x rule as nrn_segment_nmodlrandom_get; NaN would index past the node array.
+    if (!sec || !nrn_section_is_active(sec) || !(x >= 0.0 && x <= 1.0)) {
+        return -1;
+    }
+    // The node's property list, head first, as Python's segment iterator walks it.
+    int count = 0;
+    for (Prop* p = node_exact(sec, x)->prop; p; p = p->next) {
+        if (mechanisms && count < max) {
+            mechanisms[count] = memb_func[p->_type].sym;
+        }
+        ++count;
+    }
+    return count;
+}
+
 double nrn_rangevar_get(Symbol* sym, Section* sec, double x) {
+    if (sym->u.rng.type == MORPHOLOGY && sec->recalc_area_) {
+        // As HOC's sec.diam(x): derive diam from the 3-d points first if that
+        // is pending, without HOC's error for a diam <= 0 (see
+        // nrn_segment_diam_get).
+        nrn_area_ri_no_diam_error(sec);
+    }
     return *nrn_rangepointer(sec, sym, x);
 }
 
@@ -497,6 +528,35 @@ int nrn_rangevar_get_nothrow(Symbol* sym,
         }
         return 1;
     }
+}
+
+double nrn_rangevar_get_or_nan(Symbol* sym, Section* sec, double x) {
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    try {
+        if (!sym || sym->type != RANGEVAR || !sec || !sec->prop || !(x >= 0.0 && x <= 1.0)) {
+            return nan;
+        }
+        if (sym->u.rng.type == VINDEX) {
+            return node_ptr(sec, x, nullptr)->v();
+        }
+        if (sym->u.rng.type == MORPHOLOGY && sec->recalc_area_) {
+            // As nrn_segment_diam_get: recompute diam from 3-d points without
+            // the HOC error (and its object-stack reset) for a diam <= 0.
+            nrn_area_ri_no_diam_error(sec);
+        }
+        // Unset or opaque POINTERs, a mechanism not inserted at x and
+        // i_membrane_ without fast_imem all give a handle that holds no double*.
+        int err = 0;
+        auto const handle = nrnpy_rangepointer(sec, sym, x, &err, 0);
+        double* const pd = handle.holds<double*>() ? handle.get<double*>() : nullptr;
+        return pd ? *pd : nan;
+    } catch (...) {
+        return nan;
+    }
+}
+
+size_t nrn_kschan_symbol_changes(void) {
+    return nrn_kschan_symbols_changed;
 }
 
 int nrn_rangevar_set_nothrow(Symbol* sym,

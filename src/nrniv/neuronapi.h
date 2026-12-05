@@ -94,6 +94,7 @@ NRN_DLLSYM Section* nrn_section_child(Section* sec);
 NRN_DLLSYM Section* nrn_section_sibling(Section* sec);
 NRN_DLLSYM int nrn_sectionlist_to_array(nrn_Item* sl, Section** buf, int maxlen);
 NRN_DLLSYM bool nrn_section_is_active(const Section* sec);
+NRN_DLLSYM const size_t* nrn_section_change_counter(void);
 NRN_DLLSYM void nrn_section_ref(Section* sec);
 NRN_DLLSYM void nrn_section_unref(Section* sec);
 NRN_DLLSYM Section* nrn_cas(void);
@@ -106,6 +107,7 @@ NRN_DLLSYM void nrn_nseg_set(Section* sec, int nseg);
 NRN_DLLSYM void nrn_segment_diam_set(Section* sec, double x, double diam);
 NRN_DLLSYM double nrn_segment_diam_get(Section* sec, double x);
 NRN_DLLSYM int nrn_segment_node_index(Section* sec, double x);
+NRN_DLLSYM int nrn_segment_mechanisms(Section* sec, double x, Symbol** mechanisms, int max);
 NRN_DLLSYM void nrn_rangevar_push(Symbol* sym, Section* sec, double x);
 NRN_DLLSYM double nrn_rangevar_get(Symbol* sym, Section* sec, double x);
 NRN_DLLSYM void nrn_rangevar_set(Symbol* sym, Section* sec, double x, double value);
@@ -116,6 +118,8 @@ NRN_DLLSYM int nrn_rangevar_get_nothrow(Symbol* sym,
                                         double* value,
                                         char* error_msg,
                                         size_t error_msg_size);
+NRN_DLLSYM double nrn_rangevar_get_or_nan(Symbol* sym, Section* sec, double x);
+NRN_DLLSYM size_t nrn_kschan_symbol_changes(void);
 NRN_DLLSYM int nrn_rangevar_set_nothrow(Symbol* sym,
                                         Section* sec,
                                         double x,
