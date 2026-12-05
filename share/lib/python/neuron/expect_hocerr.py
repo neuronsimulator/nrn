@@ -1,4 +1,5 @@
 import sys
+import inspect
 from io import StringIO
 from neuron import h
 
@@ -67,7 +68,7 @@ def expect_err(stmt):
     expect_err('stmt')
     stmt is expected to raise an error
     """
-    caller = sys._getframe(1)
+    caller = inspect.currentframe().f_back
     err = False
     checking(stmt)
     try:

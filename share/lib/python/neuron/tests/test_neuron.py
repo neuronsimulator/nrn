@@ -13,6 +13,29 @@ from neuron import n
 class NeuronTestCase(unittest.TestCase):
     """Tests of neuron"""
 
+    def testExpectErrReleasesPointProcess(self):
+        """An expected error should not retain the caller's point process."""
+        import gc
+
+        from neuron.expect_hocerr import expect_err
+
+        def make_error():
+            section = n.Section()
+            clamp = n.IClamp(section(0.5))
+            n.delete_section(sec=section)
+            expect_err("clamp.amp = 0.1")
+
+        clamps = n.List("IClamp")
+        before = int(clamps.count())
+        gc_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            make_error()
+            assert int(clamps.count()) == before
+        finally:
+            if gc_enabled:
+                gc.enable()
+
     def testHClass(self):
         """Test subclass of hoc class."""
 
