@@ -1012,17 +1012,27 @@ Segments
     removed (``insert``, ``uninsert``, point processes, ``nseg`` changes,
     deleting a Section), the storage sorted into a new order (as
     :c:func:`nrn_finitialize` does after such a change), and an optional field
-    switched on or off (``cvode.use_fast_imem``). Writing values,
+    switched on or off (``cvode.use_fast_imem``). It also goes up when a
+    section is connected or disconnected, which can make the node at a
+    section's end (``x`` of 0 or 1) another node. A deletion or an ``nseg``
+    change counts before anything is freed, so code that runs during it (a
+    NetCon's recorded callable) sees a new count. Writing values,
     :c:func:`nrn_finitialize` and ``fadvance`` on an unchanged model leave it as
     it is. The address is the same for the life of the process. The count is a
     plain ``size_t``, not atomic: read it on the thread that changes the model.
 
-    A caller that took a pointer to a range variable's value (see
-    :c:func:`nrn_rangevar_ptr_or_null`) can read and write through it while the
-    count reads what it read before taking the pointer, and takes it again when
-    the count has moved. Reading the count through the pointer takes no function
-    call, which matters to a caller for whom each call is costly, such as
-    Python's ``ctypes``.
+    It covers the values of ``v`` and of mechanisms' range variables. It does
+    not cover ``diam``, whose writes have side effects, extracellular variables,
+    ``i_membrane_``, mechanisms whose values live in an object, or ``POINTER``
+    variables, which ``setpointer`` can point at another value without moving
+    any storage.
+
+    A caller that took a pointer to one of those values (for example with
+    :c:func:`nrn_rangevar_push` and :c:func:`nrn_double_ptr_pop`) can read and
+    write through it while the count reads what it read before taking the
+    pointer, and takes it again when the count has moved. Reading the count
+    through the pointer takes no function call, which matters to a caller for
+    whom each call is costly, such as Python's ``ctypes``.
 
     **C Usage:**
 
@@ -1030,7 +1040,8 @@ Segments
 
         const size_t* changes = nrn_data_change_counter();
         size_t seen = *changes;
-        double* v = nrn_rangevar_ptr_or_null(nrn_symbol("v"), soma, 0.5);
+        nrn_rangevar_push(nrn_symbol("v"), soma, 0.5);
+        double* v = nrn_double_ptr_pop();
         // ... while *changes == seen, *v is soma(0.5).v
 
 .. c:function:: double* nrn_rangevar_ptr_or_null(Symbol* sym, Section* sec, double x)

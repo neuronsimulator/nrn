@@ -607,6 +607,7 @@ void nrn_disconnect(Section* sec) {
         }
     section_unref(oldpsec);
     tree_changed = 1;
+    ++nrn_data_changed;  // the section's end (x = 0 or 1) is another node now
     neuron::model().node_data().mark_as_unsorted();
 }
 
@@ -657,6 +658,7 @@ static void connectsec_impl(Section* parent, Section* sec) {
     }
     tree_changed = 1;
     diam_changed = 1;
+    ++nrn_data_changed;  // the section's ends (x = 0 and 1) can be other nodes now
 }
 
 void simpleconnectsection(void) /* 2 expr on stack and two sections on section stack */
@@ -1507,12 +1509,14 @@ void nrn_change_nseg(Section* sec, int n) {
         int i;
         int nold = sec->nnode;
         // Counted before and after the change: freeing the old nodes can run
-        // Python (a NetCon's callable), which must see a new count, and what it
-        // checks then is checked again once the nodes are set up. A new
-        // section's first nodes are not a change.
+        // Python (a NetCon's callable, a make_mechanism instance's object),
+        // which must see a new count, and what it checks or takes then is
+        // checked or taken again once the nodes are set up. A new section's
+        // first nodes are not a section change.
         if (nold) {
             ++nrn_sections_changed;
         }
+        ++nrn_data_changed;
         node_alloc(sec, (short) n + 1);
         tree_changed = 1;
         diam_changed = 1;
@@ -1528,6 +1532,7 @@ void nrn_change_nseg(Section* sec, int n) {
         if (nold) {
             ++nrn_sections_changed;
         }
+        ++nrn_data_changed;
     }
 }
 
