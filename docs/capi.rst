@@ -2275,6 +2275,34 @@ Miscellaneous
             vec_data[i] = i * 0.1;  // Set values
         }
 
+.. c:function:: const size_t* nrn_vector_change_counter(Object* vec)
+
+    The address of a count, kept by the Vector, that goes up each time the
+    Vector's size changes or its data may have moved: a resize, an append or
+    insert, a record or ``buffer_size`` call, and the operations that swap in
+    new storage. Writing an element leaves it as it is. The address is valid
+    while the Vector exists. The count is a plain ``size_t``, not atomic: read
+    it on the thread that changes the Vector.
+
+    :param vec: Pointer to the Vector object.
+    :returns: Address of the Vector's change count.
+
+    A caller that keeps the pointer from :c:func:`nrn_vector_data` and the
+    size can use them while the count reads what it read when it took them, and
+    takes them again when it has moved. Reading the count through the pointer
+    takes no function call, which matters to a caller for whom each call is
+    costly, such as Python's ``ctypes``.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_vector_change_counter(vec);
+        size_t seen = *changes;
+        double* data = nrn_vector_data(vec);
+        int n = nrn_vector_capacity(vec);
+        // ... while *changes == seen, data[0] to data[n - 1] are the Vector's
+
 .. c:function:: double nrn_property_get(const Object* obj, const char* name)
 
     Get a property value from an object by name.

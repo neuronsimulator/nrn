@@ -18,6 +18,9 @@ class IvocVect {
     IvocVect(int, Object* obj = NULL);
     IvocVect(int, double, Object* obj = NULL);
     IvocVect(IvocVect&, Object* obj = NULL);
+    // The implicit one would copy label_ (freed twice) and changes_, which
+    // must never go back to a value a caller has seen.
+    IvocVect& operator=(const IvocVect&) = delete;
     ~IvocVect();
 
     Object** temp_objvar();
@@ -29,7 +32,7 @@ class IvocVect {
         return vec_.at(n);
     }
 
-    inline std::vector<double>& vec() {
+    inline const std::vector<double>& vec() const {
         return vec_;
     }
 
@@ -50,6 +53,7 @@ class IvocVect {
             notify_freed_val_array(vec_.data(), vec_.size());
         }
         vec_.resize(n);
+        changed();
     }
 
     inline void resize(size_t n, double fill_value) {
@@ -57,6 +61,7 @@ class IvocVect {
             notify_freed_val_array(vec_.data(), vec_.size());
         }
         vec_.resize(n, fill_value);
+        changed();
     }
 
     inline double& operator[](size_t index) {
@@ -81,6 +86,27 @@ class IvocVect {
 
     inline void push_back(double v) {
         vec_.push_back(v);
+        changed();
+    }
+
+    // Append the values in [first, last) at the end.
+    template <typename InputIterator>
+    void append(InputIterator first, InputIterator last) {
+        vec_.insert(vec_.end(), first, last);
+        changed();
+    }
+
+    // Exchange the values with another Vector's.
+    void swap(IvocVect& other) {
+        vec_.swap(other.vec_);
+        changed();
+        other.changed();
+    }
+
+    // Goes up each time the size changes or the data may have moved
+    // (nrn_vector_change_counter).
+    inline const std::size_t& changes() const {
+        return changes_;
     }
 
 #if NRN_ENABLE_THREADS
@@ -102,7 +128,21 @@ class IvocVect {
     // intended as friend static Object** temp_objvar(IvocVect*);
     Object* obj_;  // so far only needed by record and play; not reffed
     char* label_;
+
+  private:
+    // Private so that every change of size goes through a method above, which
+    // calls changed().
     std::vector<double> vec_;  // std::vector holding data
+    std::size_t changes_{};    // see changed()
+
+    // Call after anything that can change the size or move the data, so a
+    // caller that keeps data() and size() knows to read them again
+    // (nrn_vector_change_counter).
+    void changed() {
+        ++changes_;
+    }
+
+  public:
     MUTDEC
 };
 
