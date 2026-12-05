@@ -1082,6 +1082,7 @@ Vector
         .. code-block:: python
 
             vdest = vdest.record(var_reference)
+            vdest = vdest.record(var_reference, sec=section)
             vdest = vdest.record(var_reference, Dt)
             vdest = vdest.record(var_reference, tvec)
             vdest = vdest.record(point_process_object, var_reference, ...)
@@ -1129,6 +1130,13 @@ Vector
             variable time step method do not need or use this information for the 
             local step method but will use it for multiple threads. It is therefore 
             a good idea to supply it if possible. 
+
+            When recording time, use ``sec=section`` to associate the recording with a
+            specific section. For example, ``time = n.Vector().record(n._ref_t, sec=soma)``
+            associates it with ``soma``. If ``sec`` is omitted, a time recording can be
+            associated with the currently accessed section. Deleting that section
+            also removes the recording. A pointer to a range variable such as
+            ``soma(0.5)._ref_v`` already identifies its section.
 
             Prior to version 7.7, the record method returned 1.0 .
 
