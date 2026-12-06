@@ -482,9 +482,12 @@ namespace {
 // parent's nseg change frees its old nodes, sec->parentnode can be one of them.
 Node* current_parent_node(Section* sec) {
     for (Section* psec = sec->parentsec; psec; sec = psec, psec = sec->parentsec) {
+        if (!psec->prop) {
+            return nullptr;
+        }
         double const x = nrn_connection_position(sec);
         if (x != nrn_section_orientation(psec)) {
-            if (!psec->prop || !psec->pnode) {
+            if (!psec->pnode) {
                 return nullptr;
             }
             return (x == 0.0 || x == 1.0) ? psec->pnode[psec->nnode - 1]

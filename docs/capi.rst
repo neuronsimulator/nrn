@@ -963,14 +963,15 @@ Segments
     ``diam`` write updates the section's area and 3-d points. One call in place
     of one :c:func:`nrn_rangevar_set_nothrow` per segment.
 
-    Every node to be written is checked first; on error nothing is written.
-    Errors are reported as by :c:func:`nrn_rangevar_get_nothrow` for any
-    segment (e.g. a POINTER not set in one segment), and these are also errors:
-    an array range variable, ``i_membrane_``, ``diam`` while ``pt3dconst(1)``
-    is in effect (HOC's assignment then writes nothing, Python's writes the
-    middle segment only), and a node of ``sec``, or for ``v`` the parent's
-    node, that an nseg change in progress is freeing (code run by a
-    destructor during that change).
+    Every node to be written is checked first; on error nothing is written and
+    the message says what failed. Errors are the variable not being in some
+    segment (a mechanism not inserted there, a POINTER not set there), an array
+    range variable, ``i_membrane_``, ``diam`` while ``pt3dconst(1)`` is in
+    effect (HOC's assignment then writes nothing, Python's writes the middle
+    segment only), a node of ``sec`` that an ``nseg`` change in progress has
+    freed, and for ``v`` a parent node that is no longer the parent's node at
+    the connection. The last two are seen by code run during an ``nseg``
+    change, for example by a destructor.
 
     As in HOC, ``diam`` is written without first recomputing the section's
     geometry, so a ``diam`` of 0 is written without an error and can be
