@@ -473,6 +473,9 @@ void sec_free(hoc_Item* secitem) {
     sec = hocSEC(secitem);
     assert(sec);
     /*printf("sec_free %s\n", secname(sec));*/
+    // The data count moves before anything changes: freeing the props and nodes
+    // can run Python (a make_mechanism instance's object, a NetCon's callable).
+    ++nrn_data_changed;
     section_unlink(sec);
     if (auto* ob = sec->prop->dparam[6].get<Object*>();
         ob && ob->secelm_ == secitem) { /* it is the last */
