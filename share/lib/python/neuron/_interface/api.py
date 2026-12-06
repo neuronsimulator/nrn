@@ -222,7 +222,7 @@ _local_lib_dir = _repo_root / "lib"
 _bundled_lib_dir = Path(__file__).resolve().parent / "_native"
 
 # libnrniv leaves modl_reg to the program. RTLD_GLOBAL: libnrniv finds it. On
-# Windows it does not call it, and the wheel ships no stub.
+# Windows nrniv.dll does not import it, so the wheel's stub DLL is not loaded.
 _rtld_global = getattr(ctypes, "RTLD_GLOBAL", None)
 libmodlreg = (
     None
