@@ -6,6 +6,7 @@ set(api_test_files
     hh_sim.cpp
     kschan_symbol_changes.cpp
     location_hook_errors.cpp
+    long_section_name.cpp
     netcon.cpp
     nlayer_extracellular.cpp
     node_index.cpp
@@ -55,6 +56,13 @@ target_include_directories(
   sectionlist_iterator_deleted_cpp PRIVATE $<TARGET_PROPERTY:nrniv_lib,INCLUDE_DIRECTORIES>
                                            ${PROJECT_BINARY_DIR}/include)
 target_compile_definitions(sectionlist_iterator_deleted_cpp
+                           PRIVATE $<TARGET_PROPERTY:nrniv_lib,COMPILE_DEFINITIONS>)
+
+# Calls hoc_section_pathname() and sec_and_position(), so it needs NEURON's internal headers.
+target_include_directories(
+  long_section_name_cpp PRIVATE $<TARGET_PROPERTY:nrniv_lib,INCLUDE_DIRECTORIES>
+                                ${PROJECT_BINARY_DIR}/include)
+target_compile_definitions(long_section_name_cpp
                            PRIVATE $<TARGET_PROPERTY:nrniv_lib,COMPILE_DEFINITIONS>)
 
 # The setpointer tests need mechanisms with a POINTER, which no built-in provides: a density
