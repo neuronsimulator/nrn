@@ -274,26 +274,41 @@ int main(void) {
     }
 
     // A HOC cell with HOC sections: BBSaveState would write only those, so a
-    // cell that also has owned sections stops the save.
-    nrn_hoc_call("begintemplate MixCell\npublic soma\ncreate soma\nendtemplate MixCell\n");
-    Owner owner_d{"cellD.dend", nrn_object_new(nrn_symbol("MixCell"), 0)};
-    owned = nrn_section_new_owned(&owner_d);
+    // cell that also has owned sections stops the save. The same BBSaveState
+    // looks again on each save: the owned section comes after a first save.
     nrn_hoc_call(
-        "objref pc_bbss, nc_bbss\n"
+        "begintemplate MixCell\npublic soma\ncreate soma\nendtemplate MixCell\n"
+        "objref mix_cell, pc_bbss, nc_bbss\n"
+        "mix_cell = new MixCell()\n"
         "pc_bbss = new ParallelContext()\n"
         "pc_bbss.set_gid2node(9, pc_bbss.id())\n"
-        "_pysec.cellD.dend nc_bbss = new NetCon(&v(0.5), nil)\n"
+        "mix_cell.soma nc_bbss = new NetCon(&v(0.5), nil)\n"
         "pc_bbss.cell(9, nc_bbss)\n"
         "finitialize(-65)\n");
+    // save, unlike save_test, finishes, so the object can save again.
     bbss = nrn_object_new(nrn_symbol("BBSaveState"), 0);
-    ok &= check(nrn_method_call_nothrow(
-                    bbss, nrn_method_symbol(bbss, "save_test"), 0, err, sizeof(err)) != 0 &&
+    Symbol* const save = nrn_method_symbol(bbss, "save");
+    auto save_to_file = [&]() {
+        char fname[] = "section_owner_bbss.dat";
+        char* fname_p = fname;
+        nrn_str_push(&fname_p);
+        bool const saved = nrn_method_call_nothrow(bbss, save, 1, err, sizeof(err)) == 0;
+        if (saved) {
+            nrn_double_pop();
+        }
+        return saved;
+    };
+    ok &= check(save_to_file(), "BBSaveState saves a HOC cell");
+    // mix_cell holds the cell; the hook returns a new reference to it.
+    Owner owner_d{"cellD.dend", nrn_symbol_object_get(nrn_symbol("mix_cell"))};
+    owned = nrn_section_new_owned(&owner_d);
+    ok &= check(!save_to_file() &&
                     std::strstr(err, "owned sections as well as HOC sections") != nullptr,
                 "BBSaveState refuses a HOC cell that also has owned sections");
     nrn_object_unref(bbss);
     nrn_hoc_call("pc_bbss.gid_clear()\nobjref nc_bbss, pc_bbss\n");
     nrn_section_owned_release(owned);
-    nrn_object_unref(owner_d.cell);
+    nrn_hoc_call("objref mix_cell\n");
 
     // With no owned section left the hooks can be cleared, and then replaced.
     ok &= check(nrn_section_owner_hooks_clear(err, sizeof(err)), "clear the hooks");

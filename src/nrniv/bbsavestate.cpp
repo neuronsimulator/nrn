@@ -670,6 +670,7 @@ static double restore_gid(void* v) {
 }
 
 static void pycell_name2sec_maps_clear();
+static void mixed_cells_reset();
 
 static double save_test(void* v) {
     int *gids, *sizes;
@@ -1504,6 +1505,7 @@ void BBSaveState::core() {
 }
 
 void BBSaveState::init() {
+    mixed_cells_reset();  // each save looks again
     mk_base2spgid();
     mk_pp2de();
     mk_presyn_info();
@@ -1738,11 +1740,15 @@ static std::unordered_map<void*, SecName2Sec> pycell_name2sec_maps;
 static std::unordered_set<Object*> mixed_cells;
 static bool mixed_cells_found;
 
+static void mixed_cells_reset() {
+    mixed_cells.clear();
+    mixed_cells_found = false;
+}
+
 // clean up after a restore
 static void pycell_name2sec_maps_clear() {
     pycell_name2sec_maps.clear();
-    mixed_cells.clear();
-    mixed_cells_found = false;
+    mixed_cells_reset();
 }
 
 static bool hoc_cell_has_owned_sections(Object* c) {
