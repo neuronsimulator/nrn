@@ -1851,7 +1851,13 @@ void BBSaveState::cell(Object* c) {
         PDEBUG;
     }
     char buf[256];
-    Sprintf(buf, "%s", hoc_object_name(c));
+    // The cell's name, which no reader checks. A Python cell is a PythonObject
+    // made anew for each request (nrn_gid2obj), with the next free index, so
+    // its whole name could be longer when written than when counted
+    // (PythonObject[99], then PythonObject[100]) and overflow a buffer sized by
+    // the count. Write the template name alone.
+    bool pycell = c && nrnpy_pyobj_sym_ && c->ctemplate->sym == nrnpy_pyobj_sym_;
+    Sprintf(buf, "%s", pycell ? nrnpy_pyobj_sym_->name : hoc_object_name(c));
     f->s(buf);
     if (!is_point_process(c)) {  // must be cell object
         if (c->secelm_ && hoc_cell_has_owned_sections(c)) {
