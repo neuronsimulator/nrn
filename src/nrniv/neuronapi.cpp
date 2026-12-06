@@ -647,6 +647,28 @@ int nrn_rangevar_set_nothrow(Symbol* sym,
     }
 }
 
+namespace {
+// The parent's node at sec's connected end, found as nrn_parent_info does,
+// from the parent's current nodes and without changing anything. While the
+// parent's nseg change frees its old nodes, sec->parentnode can be one of them.
+Node* current_parent_node(Section* sec) {
+    for (Section* psec = sec->parentsec; psec; sec = psec, psec = sec->parentsec) {
+        if (!psec->prop) {
+            return nullptr;
+        }
+        double const x = nrn_connection_position(sec);
+        if (x != nrn_section_orientation(psec)) {
+            if (!psec->pnode) {
+                return nullptr;
+            }
+            return (x == 0.0 || x == 1.0) ? psec->pnode[psec->nnode - 1]
+                                          : psec->pnode[node_index(psec, x)];
+        }
+    }
+    return sec->parentnode;
+}
+}  // namespace
+
 int nrn_rangevar_set_all(Symbol* sym,
                          Section* sec,
                          double value,
@@ -663,37 +685,66 @@ int nrn_rangevar_set_all(Symbol* sym,
         return 1;
     };
     try {
-        if (sym && sym->type == RANGEVAR) {
-            if (is_array(*sym)) {
-                return fail(std::string(sym->name) + ": missing index");
-            }
-            if (sym->u.rng.type == IMEMFAST) {
-                // nrn_rangeconst would raise a HOC error.
-                return fail("i_membrane_ cannot be assigned a value");
+        if (!sym || sym->type != RANGEVAR) {
+            return fail("not a range variable");
+        }
+        if (!sec || !sec->prop) {
+            return fail("section was deleted");
+        }
+        if (is_array(*sym)) {
+            return fail(std::string(sym->name) + ": missing index");
+        }
+        int const type = sym->u.rng.type;
+        if (type == IMEMFAST) {
+            // nrn_rangeconst would raise a HOC error.
+            return fail("i_membrane_ cannot be assigned a value");
+        }
+        if (type == MORPHOLOGY && !can_change_morph(sec)) {
+            // nrn_rangeconst would write nothing.
+            return fail("diam cannot be changed while pt3dconst is set");
+        }
+        // Check every node nrn_rangeconst writes before it writes any: it
+        // raises a HOC error at the first segment it cannot write. A node is
+        // null while an nseg change with keep_nseg_parm(0) frees the nodes one
+        // by one, which can run Python.
+        if (!sec->pnode) {
+            return fail("the section's nodes are being changed");
+        }
+        for (int i = 0; i < sec->nnode; ++i) {
+            if (!sec->pnode[i]) {
+                return fail("the section's nodes are being changed");
             }
         }
-        if (sec && sec->prop && sec->pnode) {
-            // A node is null while an nseg change with keep_nseg_parm(0)
-            // frees the nodes one by one.
-            for (int i = 0; i < sec->nnode; ++i) {
-                if (!sec->pnode[i]) {
-                    return fail("the section's nodes are being changed");
+        if (type == VINDEX) {
+            // v is also written at the connected end, a node of the parent. As
+            // node_ptr does, set up the topology first if it is pending.
+            if (tree_changed) {
+                setup_topology();
+            }
+            if (!sec->parentnode || sec->parentnode != current_parent_node(sec)) {
+                return fail("the parent's nodes are being changed");
+            }
+        } else {
+            for (int i = 0; i < sec->nnode - 1; ++i) {
+                int err = 0;
+                auto const handle = nrnpy_dprop(sym, 0, sec, i, &err);
+                if (handle.is_invalid_handle()) {
+                    return fail(std::string(sym->name) +
+                                (err == 2 ? ": POINTER is not set in every segment"
+                                          : ": mechanism is not inserted in every segment"));
+                }
+                if (!handle.holds<double*>()) {
+                    return fail(std::string(sym->name) + ": opaque pointer has no numeric value");
                 }
             }
         }
-        // As NEURON's Python module does for sec.name = value: write the
-        // middle of the section, with the checks of nrn_rangevar_set_nothrow,
-        // then let nrn_rangeconst copy it to every segment (and for v, to both
-        // end nodes).
-        auto handle = rangevar_handle(sym, sec, 0.5, 0, error_msg, error_msg_size);
-        if (!handle) {
-            return 1;
-        }
-        if (sym->u.rng.type == VINDEX && !node_ptr(sec, 0.0, nullptr)) {
-            return fail("v: the section has no node at 0");
-        }
-        *handle = value;
-        nrn_rangeconst(sec, sym, handle, 0);
+        // As HOC's sec.name = value: the geometry is not brought up to date
+        // first (that can fail for a diam <= 0), since every segment is written.
+        double d = value;
+        nrn_rangeconst(sec,
+                       sym,
+                       neuron::container::data_handle<double>{neuron::container::do_not_search, &d},
+                       0);
         return 0;
     } catch (const std::exception& e) {
         return fail(e.what());
