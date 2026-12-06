@@ -1,0 +1,173 @@
+// NOTE: this assumes neuronapi.h is on your CPLUS_INCLUDE_PATH
+// nrn_rangevar_set_all writes a scalar range variable in every segment of a
+// section, as sec.name = value does in Python, and reports errors instead of
+// raising them. On error it writes nothing.
+#include <array>
+#include <cstring>
+#include <iostream>
+#include "neuronapi.h"
+#include "cabcode.h"
+#include "ocnotify.h"
+#include "section.h"
+
+using std::cerr;
+using std::endl;
+
+extern "C" void _ptrtest_reg();
+extern "C" void modl_reg() {
+    _ptrtest_reg();
+}
+
+static bool check(bool cond, const char* msg) {
+    if (!cond) {
+        cerr << "FAIL: " << msg << endl;
+    }
+    return cond;
+}
+
+static bool all_equal(Symbol* sym, Section* sec, int nseg, double value) {
+    for (int i = 0; i < nseg; ++i) {
+        if (nrn_rangevar_get(sym, sec, (i + 0.5) / nseg) != value) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Sets v in a section when the watched value is freed, as Python code run by a
+// destructor (a NetCon's recorded callable) can during an nseg change.
+struct SetVWhenFreed: Observer {
+    Section* sec{};
+    int rc{-1};
+    char err[256]{};
+    void update(Observable*) override {
+        rc = nrn_rangevar_set_all(nrn_symbol("v"), sec, 5.0, err, sizeof(err));
+    }
+};
+
+int main(void) {
+    static std::array<const char*, 4> argv = {"rangevar_set_all", "-nogui", "-nopython", nullptr};
+    nrn_init(3, argv.data());
+
+    bool ok = true;
+    char err[256]{};
+    Section* soma = nrn_section_new("soma");
+    Section* dend = nrn_section_new("dend");
+    nrn_section_connect(dend, 0.0, soma, 1.0);
+    nrn_nseg_set(dend, 5);
+    Symbol* v = nrn_symbol("v");
+    Symbol* g = nrn_symbol("g_pas");
+    Symbol* gnabar = nrn_symbol("gnabar_hh");
+
+    // Every segment of a mechanism's variable.
+    nrn_mechanism_insert(dend, nrn_symbol("pas"));
+    ok &= check(nrn_rangevar_set_all(g, dend, 0.0003, err, sizeof(err)) == 0, "set g_pas");
+    ok &= check(all_equal(g, dend, 5, 0.0003), "every segment has the value");
+
+    // v: every segment and both end nodes; dend's 0 end is soma's 1 end.
+    ok &= check(nrn_rangevar_set_all(v, dend, -12.5, err, sizeof(err)) == 0, "set v");
+    ok &= check(all_equal(v, dend, 5, -12.5), "every segment's v");
+    ok &= check(nrn_rangevar_get(v, dend, 0.0) == -12.5 && nrn_rangevar_get(v, dend, 1.0) == -12.5,
+                "both end nodes");
+    ok &= check(nrn_rangevar_get(v, soma, 1.0) == -12.5, "the parent's node at the joint");
+    ok &= check(nrn_rangevar_get(v, soma, 0.5) != -12.5, "soma's own segment is untouched");
+
+    // Errors, and nothing written.
+    ok &= check(nrn_rangevar_set_all(gnabar, dend, 0.2, err, sizeof(err)) != 0 &&
+                    std::strstr(err, "not inserted") != nullptr,
+                "uninserted mechanism is reported");
+    ok &= check(nrn_rangevar_set_all(nrn_symbol("i_membrane_"), dend, 1.0, err, sizeof(err)) != 0,
+                "i_membrane_ is refused");
+    ok &= check(nrn_rangevar_set_all(g, nullptr, 1.0, err, sizeof(err)) != 0 &&
+                    std::strstr(err, "deleted") != nullptr,
+                "no section");
+    ok &= check(nrn_rangevar_set_all(nrn_symbol("soma"), dend, 1.0, err, sizeof(err)) != 0 &&
+                    std::strstr(err, "not a range variable") != nullptr,
+                "not a range variable");
+    ok &= check(all_equal(g, dend, 5, 0.0003), "failed calls wrote nothing");
+
+    // diam: as sec.diam = value, area follows.
+    Symbol* diam = nrn_symbol("diam");
+    ok &= check(nrn_rangevar_set_all(diam, dend, 2.5, err, sizeof(err)) == 0 &&
+                    all_equal(diam, dend, 5, 2.5),
+                "diam");
+
+    // As HOC's sec.diam = value, the geometry is not updated before the write,
+    // so a diam of 0 can be written and then repaired.
+    ok &= check(nrn_rangevar_set_all(diam, dend, 0.0, err, sizeof(err)) == 0, "diam 0, as in HOC");
+    ok &= check(nrn_rangevar_set_all(diam, dend, 3.0, err, sizeof(err)) == 0 &&
+                    all_equal(diam, dend, 5, 3.0),
+                "a positive diam after a diam of 0");
+
+    // With pt3dconst set, HOC's sec.diam = value writes nothing: refused.
+    nrn_hoc_call("pt3dconst(1)\n");
+    ok &= check(nrn_rangevar_set_all(diam, dend, 4.0, err, sizeof(err)) != 0 &&
+                    std::strstr(err, "pt3dconst") != nullptr,
+                "diam with pt3dconst set is refused");
+    nrn_hoc_call("pt3dconst(0)\n");
+    ok &= check(all_equal(diam, dend, 5, 3.0), "with pt3dconst set, no diam was written");
+
+    // A POINTER set in some segments only: refused before anything is written,
+    // also through the POINTERs that are set.
+    Section* a = nrn_section_new("a");
+    Section* s = nrn_section_new("s");
+    nrn_nseg_set(a, 3);
+    nrn_nseg_set(s, 3);
+    nrn_mechanism_insert(a, nrn_symbol("ptrtest"));
+    Symbol* src = nrn_symbol("src_ptrtest");
+    auto wire = [&](double x) {
+        nrn_rangevar_push(v, s, x);
+        return nrn_setpointer_pop(src, a, x, err, sizeof(err)) == 0;
+    };
+    ok &= check(wire(1.0 / 6.0) && wire(0.5), "wire two of three POINTERs");
+    nrn_rangevar_set(v, s, 1.0 / 6.0, -61.0);
+    nrn_rangevar_set(v, s, 0.5, -62.0);
+    ok &= check(nrn_rangevar_set_all(src, a, 7.0, err, sizeof(err)) != 0 &&
+                    std::strstr(err, "POINTER is not set") != nullptr,
+                "a POINTER that is not set is reported");
+    ok &= check(nrn_rangevar_get(v, s, 1.0 / 6.0) == -61.0 && nrn_rangevar_get(v, s, 0.5) == -62.0,
+                "nothing is written through the POINTERs that are set");
+    ok &= check(wire(5.0 / 6.0) && nrn_rangevar_set_all(src, a, 7.0, err, sizeof(err)) == 0 &&
+                    all_equal(v, s, 3, 7.0),
+                "with every POINTER set, each target is written");
+
+    // v at a child's 0 end is its parent's node. While the parent's nseg change
+    // frees that node, code run by a destructor must not write it.
+    static SetVWhenFreed freed0;
+    Section* p0 = nrn_section_new("p0");
+    Section* c0 = nrn_section_new("c0");
+    nrn_nseg_set(p0, 3);
+    nrn_section_connect(c0, 0.0, p0, 1.0);
+    nrn_rangevar_get(v, c0, 0.0);  // sets up the topology
+    freed0.sec = c0;
+    // keep_nseg_parm(0) frees the nodes from the 1 end, so the node at 1/6 goes last.
+    neuron::container::notify_when_handle_dies(node_ptr(p0, 1.0 / 6.0, nullptr)->v_handle(),
+                                               &freed0);
+    nrn_hoc_call("keep_nseg_parm(0)\n");
+    nrn_nseg_set(p0, 1);
+    nrn_hoc_call("keep_nseg_parm(1)\n");
+    ok &= check(freed0.rc != 0 && std::strstr(freed0.err, "being changed") != nullptr,
+                "keep_nseg_parm(0): v is refused while the parent's end node is freed");
+    ok &= check(nrn_rangevar_set_all(v, c0, -7.0, err, sizeof(err)) == 0 &&
+                    nrn_rangevar_get(v, p0, 1.0) == -7.0,
+                "after the change, v reaches the parent's new node");
+
+    static SetVWhenFreed freed1;
+    Section* p1 = nrn_section_new("p1");
+    Section* c1 = nrn_section_new("c1");
+    nrn_nseg_set(p1, 3);
+    nrn_section_connect(c1, 0.0, p1, 5.0 / 6.0);
+    nrn_rangevar_get(v, c1, 0.0);
+    freed1.sec = c1;
+    // keep_nseg_parm(1), 3 segments to 1: the middle node stays, and the node at
+    // 5/6 is freed before the one at 1/6.
+    neuron::container::notify_when_handle_dies(node_ptr(p1, 1.0 / 6.0, nullptr)->v_handle(),
+                                               &freed1);
+    nrn_nseg_set(p1, 1);
+    ok &= check(freed1.rc != 0 && std::strstr(freed1.err, "being changed") != nullptr,
+                "keep_nseg_parm(1): v is refused while the parent's node is freed");
+    ok &= check(nrn_rangevar_set_all(v, c1, -8.0, err, sizeof(err)) == 0 &&
+                    nrn_rangevar_get(v, p1, 0.5) == -8.0,
+                "after the change, v reaches the parent's new node");
+    return ok ? 0 : 1;
+}

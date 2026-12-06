@@ -141,6 +141,26 @@ set_property(
   TEST "api::rangevar_handle_str_cpp" PROPERTY ENVIRONMENT "${NRN_RUN_FROM_BUILD_DIR_ENV}"
                                                "CURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}")
 
+# A POINTER set in some segments, and a callback run while an nseg change frees nodes (an Observer
+# on a node's v, which needs the internal headers).
+add_executable(rangevar_set_all_cpp rangevar_set_all.cpp ${setpointer_gens})
+cpp_cc_configure_sanitizers(TARGET rangevar_set_all_cpp)
+target_include_directories(
+  rangevar_set_all_cpp PRIVATE $<TARGET_PROPERTY:nrniv_lib,INCLUDE_DIRECTORIES>
+                               ${PROJECT_BINARY_DIR}/include)
+target_compile_definitions(rangevar_set_all_cpp
+                           PRIVATE $<TARGET_PROPERTY:nrniv_lib,COMPILE_DEFINITIONS>)
+target_link_libraries(rangevar_set_all_cpp ${CMAKE_DL_LIBS})
+target_link_libraries(rangevar_set_all_cpp nrniv_lib)
+target_link_options(rangevar_set_all_cpp PRIVATE -rdynamic)
+if(NRN_ENABLE_CORENEURON)
+  target_compile_definitions(rangevar_set_all_cpp PUBLIC CORENEURON_ENABLED)
+endif()
+add_test(NAME "api::rangevar_set_all_cpp" COMMAND rangevar_set_all_cpp)
+set_property(
+  TEST "api::rangevar_set_all_cpp" PROPERTY ENVIRONMENT "${NRN_RUN_FROM_BUILD_DIR_ENV}"
+                                            "CURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}")
+
 # Generate a density mechanism and a point process with NMODL RANDOM variables to exercise both
 # public wrapper APIs without Python support.
 set(nmodlrandom_gens "")
