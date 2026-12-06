@@ -154,8 +154,15 @@ void nrnmechmenu() {
 }
 
 #if HAVE_IV
+// "%g" of a number, for building labels and commands that contain section names.
+static std::string gstr(double x) {
+    char num[64];
+    snprintf(num, sizeof(num), "%g", x);
+    return num;
+}
+
 void section_menu(double x1, int type, MechSelector* ms) {
-    char buf[200];
+    std::string buf;
     const char* name;
     Section* sec;
     Prop* p;
@@ -182,32 +189,32 @@ void section_menu(double x1, int type, MechSelector* ms) {
     if (x1 >= 0) {
         node = node_exact(sec, x1);
         x = nrn_arc_position(sec, node);
-        Sprintf(buf, "%s(%g) %s", name, x, btype.string());
+        buf = std::string(name) + "(" + gstr(x) + ") " + btype.string();
     } else {
-        Sprintf(buf, "%s(0 - 1) %s", name, btype.string());
+        buf = std::string(name) + "(0 - 1) " + btype.string();
         node = sec->pnode[0];
         x = nrn_arc_position(sec, node);
         sname = hoc_section_pathname(sec);
         // printf("returned %s\n", sname.string());
     }
-    hoc_ivpanel(buf);
-    hoc_ivlabel(buf);
+    hoc_ivpanel(buf.c_str());
+    hoc_ivlabel(buf.c_str());
     if (type == nrnocCONST) {
         if (x1 < 0) {
-            Sprintf(buf, "nseg = %d", sec->nnode - 1);
-            hoc_ivlabel(buf);
-            Sprintf(buf, "%s.L", sname.string());
+            buf = "nseg = " + std::to_string(sec->nnode - 1);
+            hoc_ivlabel(buf.c_str());
+            buf = std::string(sname.string()) + ".L";
             if (sec->npt3d) {
-                hoc_ivvaluerun("L", buf, "define_shape()", 1);
+                hoc_ivvaluerun("L", buf.c_str(), "define_shape()", 1);
             } else {
-                hoc_ivvalue("L", buf, 1);
+                hoc_ivvalue("L", buf.c_str(), 1);
             }
-            Sprintf(buf, "%s.Ra += 0", sname.string());
+            buf = std::string(sname.string()) + ".Ra += 0";
             hoc_ivpvaluerun("Ra",
                             neuron::container::data_handle<double>{
                                 neuron::container::do_not_search,
                                 &(sec->prop->dparam[7].literal_value<double>())},
-                            buf,
+                            buf.c_str(),
                             1,
                             0,
                             hoc_var_extra("Ra"));
@@ -225,10 +232,10 @@ void section_menu(double x1, int type, MechSelector* ms) {
         }
     } else {
         if (x1 < 0) {
-            Sprintf(buf, "%s.%s", sname.string(), "v");
-            hoc_ivvalue("v", buf);
+            buf = std::string(sname.string()) + ".v";
+            hoc_ivvalue("v", buf.c_str());
         } else {
-            Sprintf(buf, "v(%g)", x);
+            buf = "v(" + gstr(x) + ")";
             hoc_ivpvalue("v", hoc_val_handle(buf), false, hoc_lookup("v")->extra);
         }
     }
@@ -257,13 +264,10 @@ static void pnodemenu(Prop* p1, double x, int type, const char* path, MechSelect
 
 #if HAVE_IV
 static bool nrn_is_const(const char* path, const char* name) {
-    char buf[256];
-    Sprintf(buf,
-            "%s for (hoc_ac_) if (hoc_ac_ > 0 && hoc_ac_ < 1) if (%s(hoc_ac_) != %s(.5)) {hoc_ac_ "
-            "= 0  break}\n",
-            path,
-            name,
-            name);
+    // path is a section path of any length
+    const std::string buf = std::string(path) +
+                            " for (hoc_ac_) if (hoc_ac_ > 0 && hoc_ac_ < 1) if (" + name +
+                            "(hoc_ac_) != " + name + "(.5)) {hoc_ac_ = 0  break}\n";
     Oc oc;
     oc.run(buf);
     return (hoc_ac_ != 0.);
@@ -274,7 +278,7 @@ static bool nrn_is_const(const char* path, const char* name) {
 static void mech_menu(Prop* p1, double x, int type, const char* path, MechSelector* ms) {
     Symbol *sym, *vsym;
     int i, j;
-    char buf[200];
+    std::string buf;
     bool deflt;
 
     if (ms && !ms->is_selected(p1->_type)) {
@@ -300,34 +304,37 @@ static void mech_menu(Prop* p1, double x, int type, const char* path, MechSelect
                             Sprintf(n, "%s[%d]", vsym->name, i);
                             if (path) {
                                 if (nrn_is_const(path, n)) {
-                                    Sprintf(buf, "%s.%s", path, n);
-                                    hoc_ivvalue(n, buf, deflt);
+                                    buf = std::string(path) + "." + n;
+                                    hoc_ivvalue(n, buf.c_str(), deflt);
                                 } else {
-                                    Sprintf(buf, "%s is not constant", n);
-                                    hoc_ivlabel(buf);
+                                    buf = std::string(n) + " is not constant";
+                                    hoc_ivlabel(buf.c_str());
                                 }
                             } else {
-                                Sprintf(buf, "%s[%d](%g)", vsym->name, i, x);
+                                buf = std::string(n) + "(" + gstr(x) + ")";
                                 hoc_ivpvalue(n, hoc_val_handle(buf), false, vsym->extra);
                             }
                         }
                     } else {
                         if (path) {
                             if (nrn_is_const(path, vsym->name)) {
-                                Sprintf(buf, "%s.%s", path, vsym->name);
-                                hoc_ivvalue(vsym->name, buf, deflt);
+                                buf = std::string(path) + "." + vsym->name;
+                                hoc_ivvalue(vsym->name, buf.c_str(), deflt);
                             } else {
-                                Sprintf(buf, "%s is not constant", vsym->name);
-                                hoc_ivlabel(buf);
+                                buf = std::string(vsym->name) + " is not constant";
+                                hoc_ivlabel(buf.c_str());
                             }
                         } else {
-                            Sprintf(buf, "%s(%g)", vsym->name, x);
+                            buf = std::string(vsym->name) + "(" + gstr(x) + ")";
                             if (p1->_type == MORPHOLOGY) {
                                 Section* sec = chk_access();
-                                char buf2[200];
-                                Sprintf(buf2, "%s.Ra += 0", secname(sec));
-                                hoc_ivpvaluerun(
-                                    vsym->name, hoc_val_handle(buf), buf2, 1, 0, vsym->extra);
+                                const std::string buf2 = std::string(secname(sec)) + ".Ra += 0";
+                                hoc_ivpvaluerun(vsym->name,
+                                                hoc_val_handle(buf),
+                                                buf2.c_str(),
+                                                1,
+                                                0,
+                                                vsym->extra);
                             } else {
                                 hoc_ivpvalue(vsym->name, hoc_val_handle(buf), deflt, vsym->extra);
                             }

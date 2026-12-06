@@ -2119,9 +2119,12 @@ void hoc_secname(void) {
     const char* name = (ifarg(1) && chkarg(1, 0., 1.) == 0.) ? secname(sec)
                                                              : nrn_sec2pysecname(sec);
     // names of C API sections can be arbitrarily long
+    // Allocate before freeing: emalloc can raise an error, and buf must never
+    // be left pointing at freed memory.
+    char* newbuf = static_cast<char*>(emalloc(strlen(name) + 1));
+    strcpy(newbuf, name);
     free(buf);
-    buf = static_cast<char*>(emalloc(strlen(name) + 1));
-    strcpy(buf, name);
+    buf = newbuf;
     hoc_ret();
     hoc_pushstr(&buf);
 }
