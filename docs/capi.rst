@@ -958,11 +958,23 @@ Segments
 .. c:function:: int nrn_rangevar_set_all(Symbol* sym, Section* sec, double value, char* error_msg, size_t error_msg_size)
 
     Set a scalar range variable to ``value`` in every segment of ``sec``, as
-    ``sec.gnabar_hh = value`` does in Python: for ``v``, both end nodes too, and
-    a ``diam`` write updates the section as :c:func:`nrn_rangevar_set` does. One
-    call in place of one :c:func:`nrn_rangevar_set_nothrow` per segment.
-    Errors are reported as by :c:func:`nrn_rangevar_get_nothrow`, and an array
-    range variable or ``i_membrane_`` is an error. On error nothing is written.
+    ``sec.gnabar_hh = value`` does in Python and HOC: for ``v``, both end nodes
+    too (the end connected to a parent is a node of the parent), and a
+    ``diam`` write updates the section's area and 3-d points. One call in place
+    of one :c:func:`nrn_rangevar_set_nothrow` per segment.
+
+    Every node to be written is checked first; on error nothing is written.
+    Errors are reported as by :c:func:`nrn_rangevar_get_nothrow` for any
+    segment (e.g. a POINTER not set in one segment), and these are also errors:
+    an array range variable, ``i_membrane_``, ``diam`` while ``pt3dconst(1)``
+    is in effect (HOC's assignment then writes nothing, Python's writes the
+    middle segment only), and a node of ``sec``, or for ``v`` the parent's
+    node, that an nseg change in progress is freeing (code run by a
+    destructor during that change).
+
+    As in HOC, ``diam`` is written without first recomputing the section's
+    geometry, so a ``diam`` of 0 is written without an error and can be
+    replaced by a later call.
 
     :returns: 0 on success, non-zero on error.
 
