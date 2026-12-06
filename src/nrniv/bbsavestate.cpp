@@ -670,6 +670,7 @@ static double restore_gid(void* v) {
 }
 
 static void pycell_name2sec_maps_clear();
+static void mixed_cells_reset();
 
 static double save_test(void* v) {
     int *gids, *sizes;
@@ -1504,6 +1505,7 @@ void BBSaveState::core() {
 }
 
 void BBSaveState::init() {
+    mixed_cells_reset();  // each save looks again
     mk_base2spgid();
     mk_pp2de();
     mk_presyn_info();
@@ -1518,15 +1520,22 @@ void BBSaveState::finish() {
     }
 }
 
+// Done with a cell from nrn_gid2obj or nrn_sec2cell. For an owned section
+// nrn_sec2cell gives back the reference the cell hook returned, so a cell made
+// for the call (a Python cell's PythonObject wrapper) is left with none and is
+// freed here; a cell someone holds (any HOC object) is left alone.
+static void release_cell(Object* obj) {
+    if (obj && obj->refcount == 0 && !is_point_process(obj)) {
+        hoc_obj_unref(obj);
+    }
+}
+
 static void base2spgid_item(int spgid, Object* obj) {
     int base = spgid % 10000000;
     if (spgid == base || !base2spgid->count(base)) {
         (*base2spgid)[base] = spgid;
     }
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        // must be Python Cell
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
 }
 
 void BBSaveState::mk_base2spgid() {
@@ -1568,18 +1577,30 @@ int BBSaveState::counts(int** gids, int** cnts) {
         }
     }
     gidcnt = 0;
-    for (const auto& pair: *base2spgid) {
-        auto base = pair.first;
-        auto spgid = pair.second;
-        (*gids)[gidcnt] = base;
-        c->ni = c->nd = c->ns = c->nl = 0;
-        Object* obj = nrn_gid2obj(spgid);
-        gidobj(spgid, obj);
-        if (obj && !obj->secelm_ && !is_point_process(obj)) {
-            hoc_obj_unref(obj);
+    Object* obj = nullptr;
+    try {
+        for (const auto& pair: *base2spgid) {
+            auto base = pair.first;
+            auto spgid = pair.second;
+            (*gids)[gidcnt] = base;
+            c->ni = c->nd = c->ns = c->nl = 0;
+            obj = nrn_gid2obj(spgid);
+            gidobj(spgid, obj);
+            release_cell(obj);
+            obj = nullptr;
+            (*cnts)[gidcnt] = c->bytecnt();
+            ++gidcnt;
         }
-        (*cnts)[gidcnt] = c->bytecnt();
-        ++gidcnt;
+    } catch (...) {
+        // A HOC error stops the save before the caller gets the arrays.
+        release_cell(obj);
+        if (!base2spgid->empty()) {
+            free(*gids);
+            free(*cnts);
+        }
+        delete f;
+        f = nullptr;
+        throw;
     }
     delete f;
     return gidcnt;
@@ -1612,9 +1633,7 @@ void BBSaveState::gid2buffer(int gid, char* buffer, int size) {
     f = new BBSS_BufferOut(buffer, size);
     Object* obj = nrn_gid2obj(gid);
     gidobj(gid, obj);
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
     delete f;
     f = 0;
 }
@@ -1627,18 +1646,14 @@ void BBSaveState::buffer2gid(int gid, char* buffer, int size) {
     f = new BBSS_BufferIn(buffer, size);
     Object* obj = nrn_gid2obj(gid);
     gidobj(gid, obj);
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
     delete f;
     f = 0;
 }
 
 static void cb_gidobj(int gid, Object* obj) {
     bbss->gidobj(gid, obj);
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
 }
 
 void BBSaveState::gids() {
@@ -1661,9 +1676,7 @@ void BBSaveState::gidobj(int basegid) {
     spgid = spgiditer->second;
     obj = nrn_gid2obj(spgid);
     gidobj(spgid, obj);
-    if (obj && !obj->secelm_ && !is_point_process(obj)) {
-        hoc_obj_unref(obj);
-    }
+    release_cell(obj);
 }
 
 void BBSaveState::gidobj(int gid, Object* obj) {
@@ -1721,9 +1734,51 @@ int BBSaveState::cellsize(Object* c) {
 typedef std::unordered_map<std::string, Section*> SecName2Sec;
 static std::unordered_map<void*, SecName2Sec> pycell_name2sec_maps;
 
+// HOC cells (with HOC sections) that owned sections also give as their cell.
+// cell() takes a HOC cell's sections from secelm_ and would leave the owned
+// ones out, so it refuses such a cell. Found in one pass on first request.
+static std::unordered_set<Object*> mixed_cells;
+static bool mixed_cells_found;
+
+static void mixed_cells_reset() {
+    mixed_cells.clear();
+    mixed_cells_found = false;
+}
+
 // clean up after a restore
 static void pycell_name2sec_maps_clear() {
     pycell_name2sec_maps.clear();
+    mixed_cells_reset();
+}
+
+static bool hoc_cell_has_owned_sections(Object* c) {
+    if (!mixed_cells_found) {
+        mixed_cells_found = true;
+        hoc_Item* qsec;
+        ITERATE(qsec, section_list) {
+            Section* sec = hocSEC(qsec);
+            if (sec->prop && sec->prop->dparam[PROP_PY_INDEX].get<void*>()) {
+                Object* ho = nrn_sec2cell(sec);
+                if (ho && ho->secelm_) {
+                    mixed_cells.insert(ho);
+                }
+                release_cell(ho);
+            }
+        }
+    }
+    return mixed_cells.count(c) > 0;
+}
+
+extern Symbol* nrnpy_pyobj_sym_;  // hoc_oop.cpp
+
+// The Python object of a cell that is a PythonObject, or nullptr. Only a
+// PythonObject goes to the provider: NEURON's Python module asserts on
+// anything else (nrnpy_p2h.cpp opaque_obj2pyobj).
+static void* pycell_of(Object* ho) {
+    if (ho && nrnpy_pyobj_sym_ && ho->ctemplate->sym == nrnpy_pyobj_sym_) {
+        return nrn_opaque_obj2pyobj(ho);
+    }
+    return nullptr;
 }
 
 static void pycell_name2sec_maps_fill() {
@@ -1738,8 +1793,8 @@ static void pycell_name2sec_maps_fill() {
             // is not unique and the map needs definite PyObject* keys.
             Object* ho = nrn_sec2cell(sec);
             if (ho) {
-                void* pycell = nrn_opaque_obj2pyobj(ho);
-                hoc_obj_unref(ho);
+                void* pycell = pycell_of(ho);
+                release_cell(ho);
                 if (pycell) {
                     SecName2Sec& sn2s = pycell_name2sec_maps[pycell];
                     std::string name = secname(sec);
@@ -1749,6 +1804,8 @@ static void pycell_name2sec_maps_fill() {
                     assert(name.size() > (last_dot + 1));
                     std::string basename = name.substr(last_dot + 1);
                     if (sn2s.find(basename) != sn2s.end()) {
+                        // a partial map must not be reused by the next save
+                        pycell_name2sec_maps_clear();
                         hoc_execerr_ext("Python Section name, %s, is not unique in the Python cell",
                                         name.c_str());
                     }
@@ -1756,7 +1813,12 @@ static void pycell_name2sec_maps_fill() {
                     continue;
                 }
             }
-            hoc_execerr_ext("Python Section, %s, not associated with Python Cell.", secname(sec));
+            // An owned section is saved as part of its cell, which must be a Python
+            // object: the map is keyed by it (a cell hook may return a new wrapper).
+            pycell_name2sec_maps_clear();
+            hoc_execerr_ext(
+                "BBSaveState can save the owned Section %s only as part of a Python cell",
+                secname(sec));
         }
     }
 }
@@ -1765,9 +1827,11 @@ static SecName2Sec& pycell_name2sec_map(Object* c) {
     if (pycell_name2sec_maps.empty()) {
         pycell_name2sec_maps_fill();
     }
-    void* pycell = nrn_opaque_obj2pyobj(c);
+    void* pycell = pycell_of(c);
     auto search = pycell_name2sec_maps.find(pycell);
-    assert(search != pycell_name2sec_maps.end());
+    if (!pycell || search == pycell_name2sec_maps.end()) {
+        hoc_execerr_ext("BBSaveState found no sections of the cell %s", hoc_object_name(c));
+    }
     return search->second;
 }
 
@@ -1787,9 +1851,21 @@ void BBSaveState::cell(Object* c) {
         PDEBUG;
     }
     char buf[256];
-    Sprintf(buf, "%s", hoc_object_name(c));
+    // The cell's name, which no reader checks. A Python cell is a PythonObject
+    // made anew for each request (nrn_gid2obj), with the next free index, so
+    // its whole name could be longer when written than when counted
+    // (PythonObject[99], then PythonObject[100]) and overflow a buffer sized by
+    // the count. Write the template name alone.
+    bool pycell = c && nrnpy_pyobj_sym_ && c->ctemplate->sym == nrnpy_pyobj_sym_;
+    Sprintf(buf, "%s", pycell ? nrnpy_pyobj_sym_->name : hoc_object_name(c));
     f->s(buf);
-    if (!is_point_process(c)) {          // must be cell object
+    if (!is_point_process(c)) {  // must be cell object
+        if (c->secelm_ && hoc_cell_has_owned_sections(c)) {
+            hoc_execerr_ext(
+                "BBSaveState cannot save the cell %s: it has owned sections as well as HOC "
+                "sections",
+                hoc_object_name(c));
+        }
         if (f->type() != BBSS_IO::IN) {  // writing, counting
             // from forall_section in cabcode.cpp
             // count, and iterate from first to last

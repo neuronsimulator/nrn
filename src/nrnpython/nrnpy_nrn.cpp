@@ -171,6 +171,26 @@ static char* pysec_name(Section* sec) {
     return nullptr;
 }
 
+// Are the section owner hooks another provider's (a C API interface's, from
+// nrn_section_owner_hooks_set)? Its owners are not Python Sections.
+bool nrnpy_pysec_hooks_foreign() {
+    return nrnpy_pysec_name_p_ && nrnpy_pysec_name_p_ != pysec_name;
+}
+
+// Unless this module's hooks are installed, it must not own sections, or wrap
+// owned ones: with no hooks (nrn_section_owner_hooks_clear removed them) secname
+// has no name hook for its section, and another provider's hooks would read its
+// owner as theirs, as this module would read theirs as a Python Section.
+static bool pysec_hooks_foreign_err() {
+    if (nrnpy_pysec_name_p_ != pysec_name) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "this module's section owner hooks are not installed "
+                        "(nrn_section_owner_hooks_clear, nrn_section_owner_hooks_set)");
+        return true;
+    }
+    return false;
+}
+
 static Object* pysec_cell(Section* sec) {
     if (!sec->prop) {
         return nullptr;
@@ -409,6 +429,9 @@ static int NPySecObj_init(NPySecObj* self, PyObject* args, PyObject* kwds) {
     // printf("NPySecObj_init %p %p\n", self, self->sec_);
     static const char* kwlist[] = {"name", "cell", nullptr};
     if (self && !self->sec_) {
+        if (pysec_hooks_foreign_err()) {
+            return -1;
+        }
         delete[] self->name_;
         self->name_ = nullptr;
         self->cell_weakref_ = nullptr;
@@ -1045,6 +1068,9 @@ NPySecObj* newpysechelp(Section* sec) {
     }
     NPySecObj* pysec = NULL;
     if (auto* pv = sec->prop->dparam[PROP_PY_INDEX].get<void*>(); pv) {
+        if (pysec_hooks_foreign_err()) {
+            return NULL;
+        }
         pysec = static_cast<NPySecObj*>(pv);
         Py_INCREF(pysec);
         assert(pysec->sec_ == sec);
@@ -1065,6 +1091,10 @@ static PyObject* newpyseghelp(Section* sec, double x) {
     }
     seg->x_ = x;
     seg->pysec_ = newpysechelp(sec);
+    if (!seg->pysec_) {
+        Py_DECREF(seg);
+        return nullptr;
+    }
     return (PyObject*) seg;
 }
 
@@ -1909,6 +1939,10 @@ static Object* seg_from_sec_x(Section* sec, double x) {
     auto pyseg = nb::steal((PyObject*) PyObject_New(NPySegObj, psegment_type));
     auto* pseg = (NPySegObj*) pyseg.ptr();
     pseg->pysec_ = newpysechelp(sec);  // newpysechelp() already increfs
+    if (!pseg->pysec_) {
+        PyErr_Print();
+        hoc_execerror("no Python segment for", secname(sec));
+    }
     pseg->x_ = x;
     return nrnpy_pyobject_in_obj((PyObject*) pseg);
 }
