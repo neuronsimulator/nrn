@@ -82,7 +82,7 @@ jobs:
           installer_filename="python-${version}-${installer_name}"
           url="https://www.python.org/ftp/python/${version}/${installer_filename}"
           # A dropped connection used to fail the job before the installer ran.
-          curl --retry 5 --retry-all-errors --retry-delay 5 -fL \
+          curl --proto "=https" --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 5 -fL \
             "$url" -o "$installer_filename"
           sudo installer -pkg "$installer_filename" -target /
 
