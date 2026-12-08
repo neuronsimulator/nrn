@@ -20,8 +20,7 @@ Each aspect generally has extra dependencies and special instructions.
 
 CMake option details live in :doc:`../cmake_doc/options`.
 
-Downloading development build artifacts
----------------------------------------
+**Downloading development build artifacts**
 
 Open the `NEURON Actions page <https://github.com/neuronsimulator/nrn/actions>`_,
 choose a successful run for the branch or commit you want, and open its
@@ -29,7 +28,7 @@ choose a successful run for the branch or commit you want, and open its
 artifact is still available.
 
 * For Python, select a **Build NEURON Python wheels for CI** or nightly wheel
-  run. Use the combined ``wheels`` artifact when available, or the individual
+  run (**Build NEURON Python wheels for nightly upload**). Use the combined ``wheels`` artifact when available, or the individual
   ``wheels-<Python>-<platform>`` artifact. Extract it and choose the ``.whl``
   that matches your interpreter, operating system and architecture. See
   :doc:`python_wheels` for the supported wheel tags.
