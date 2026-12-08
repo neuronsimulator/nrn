@@ -244,7 +244,7 @@ void distance(void) {
             mode = 2;
             Object* o = *hoc_objgetarg(1);
             my_origin_sec = (Section*) 0;
-            if (nrnpy_o2loc2_p_) {
+            if (o && nrnpy_o2loc2_p_) {
                 (*nrnpy_o2loc2_p_)(o, &my_origin_sec, &d_origin);
             }
             if (!my_origin_sec) {
@@ -473,6 +473,9 @@ void sec_free(hoc_Item* secitem) {
     sec = hocSEC(secitem);
     assert(sec);
     /*printf("sec_free %s\n", secname(sec));*/
+    // The data count moves before anything changes: freeing the props and nodes
+    // can run Python (a make_mechanism instance's object, a NetCon's callable).
+    ++nrn_data_changed;
     section_unlink(sec);
     if (auto* ob = sec->prop->dparam[6].get<Object*>();
         ob && ob->secelm_ == secitem) { /* it is the last */
@@ -484,7 +487,12 @@ void sec_free(hoc_Item* secitem) {
         }
     }
     hoc_l_delete(secitem);
-    prop_free(&(sec->prop));
+    // The section is inactive once its prop list is gone. Count the deletion
+    // before anything is freed: freeing the props and nodes can run Python (an
+    // object's last unref, a NetCon's callable), which must see the new count.
+    Prop* props = std::exchange(sec->prop, nullptr);
+    ++nrn_sections_changed;
+    prop_free(&props);
     node_free(sec);
     if (!sec->parentsec && sec->parentnode) {
         delete std::exchange(sec->parentnode, nullptr);

@@ -48,18 +48,18 @@ static char* escape_bracket(const char* s) {
 extern int hoc_execerror_messages;
 #define symlist hoc_symlist
 
-int tree_changed = 1; /* installing section, changeing nseg
-              and connecting sections set this flag.
-              The flag is set to 0 when the topology
-              is set up */
-int diam_changed = 1; /* changing diameter, length set this flag
+int tree_changed = 1;            /* installing section, changeing nseg
+                         and connecting sections set this flag.
+                         The flag is set to 0 when the topology
+                         is set up */
+NRN_DLLSYM int diam_changed = 1; /* changing diameter, length set this flag
               The flag is set to 0 when node.a and node.b
               is set up */
 extern int nrn_shape_changed_;
 
-char* (*nrnpy_pysec_name_p_)(Section*);
-Object* (*nrnpy_pysec_cell_p_)(Section*);
-int (*nrnpy_pysec_cell_equals_p_)(Section*, Object*);
+NRN_DLLSYM char* (*nrnpy_pysec_name_p_)(Section*);
+NRN_DLLSYM Object* (*nrnpy_pysec_cell_p_)(Section*);
+NRN_DLLSYM int (*nrnpy_pysec_cell_equals_p_)(Section*, Object*);
 
 /* switching from Ra being a global variable to it being a section variable
 opens up the possibility of a great deal of confusion and inadvertant wrong
@@ -609,6 +609,7 @@ void nrn_disconnect(Section* sec) {
         }
     section_unref(oldpsec);
     tree_changed = 1;
+    ++nrn_data_changed;  // the section's end (x = 0 or 1) is another node now
     neuron::model().node_data().mark_as_unsorted();
 }
 
@@ -659,6 +660,7 @@ static void connectsec_impl(Section* parent, Section* sec) {
     }
     tree_changed = 1;
     diam_changed = 1;
+    ++nrn_data_changed;  // the section's ends (x = 0 and 1) can be other nodes now
 }
 
 void simpleconnectsection(void) /* 2 expr on stack and two sections on section stack */
@@ -870,7 +872,7 @@ void mech_insert1(Section* sec, int type) {
     m = nrn_mechanism(type, nd);
     if (!m) { /* all nodes get the property */
         for (i = n - 1; i >= 0; i--) {
-            IGNORE(prop_alloc(&(pnd[i]->prop), type, pnd[i]));
+            NRN_IGNORE(prop_alloc(&(pnd[i]->prop), type, pnd[i]));
         }
 #if EXTRACELLULAR
         if (type == EXTRACELL) {
@@ -1490,6 +1492,9 @@ void keep_nseg_parm(void) {
 }
 #endif
 
+// Deletions (sec_free) and nseg changes of sections, for nrn_section_change_counter.
+size_t nrn_sections_changed{};
+
 void nrn_change_nseg(Section* sec, int n) {
     if (n > 32767.) {
         n = 1;
@@ -1505,6 +1510,15 @@ void nrn_change_nseg(Section* sec, int n) {
         Node** pnd;
         int i;
         int nold = sec->nnode;
+        // Counted before and after the change: freeing the old nodes can run
+        // Python (a NetCon's callable, a make_mechanism instance's object),
+        // which must see a new count, and what it checks or takes then is
+        // checked or taken again once the nodes are set up. A new section's
+        // first nodes are not a section change.
+        if (nold) {
+            ++nrn_sections_changed;
+        }
+        ++nrn_data_changed;
         node_alloc(sec, (short) n + 1);
         tree_changed = 1;
         diam_changed = 1;
@@ -1514,9 +1528,13 @@ void nrn_change_nseg(Section* sec, int n) {
         if (!keep_nseg_parm_ || nold == 0)
 #endif
             for (i = 0; i < n; i++) {
-                IGNORE(prop_alloc(&(pnd[i]->prop), MORPHOLOGY, pnd[i]));
-                IGNORE(prop_alloc(&(pnd[i]->prop), CAP, pnd[i]));
+                NRN_IGNORE(prop_alloc(&(pnd[i]->prop), MORPHOLOGY, pnd[i]));
+                NRN_IGNORE(prop_alloc(&(pnd[i]->prop), CAP, pnd[i]));
             }
+        if (nold) {
+            ++nrn_sections_changed;
+        }
+        ++nrn_data_changed;
     }
 }
 
