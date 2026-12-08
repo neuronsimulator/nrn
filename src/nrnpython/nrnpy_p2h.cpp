@@ -666,8 +666,9 @@ std::vector<char> call_picklef(const std::vector<char>& fname, int narg) {
     if (!result) {
         auto mes = nrnpyerr_str();
         if (mes.is_valid()) {
-            Fprintf(stderr, fmt::format("{}\n", mes.c_str()).c_str());
-            hoc_execerror("PyObject method call failed:", nullptr);
+            std::string message = "PyObject method call failed:\n";
+            message += mes.c_str();
+            hoc_execerror(message.c_str(), nullptr);
         }
         if (PyErr_Occurred()) {
             PyErr_Print();
