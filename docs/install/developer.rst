@@ -20,6 +20,26 @@ Each aspect generally has extra dependencies and special instructions.
 
 CMake option details live in :doc:`../cmake_doc/options`.
 
+**Downloading development build artifacts**
+
+Open the `NEURON Actions page <https://github.com/neuronsimulator/nrn/actions>`_,
+choose a successful run for the branch or commit you want, and open its
+**Artifacts** section. Sign in to GitHub to download the archive while the
+artifact is still available.
+
+* For Python, select a **Build NEURON Python wheels for CI** or nightly wheel
+  run (**Build NEURON Python wheels for nightly upload**). Use the combined ``wheels`` artifact when available, or the individual
+  ``wheels-<Python>-<platform>`` artifact. Extract it and choose the ``.whl``
+  that matches your interpreter, operating system and architecture. See
+  :doc:`python_wheels` for the supported wheel tags.
+* For the standalone 64-bit Windows installer, select a **Windows Installer**
+  run and extract ``nrn-nightly-AMD64.exe`` from the artifact of the same name.
+
+After installing a wheel into your Python environment, confirm which build
+that interpreter imports::
+
+    python -c "import neuron; print(neuron.__version__); print(neuron.h.nrnversion())"
+
 **Tests overview**
 
 * In-tree CTest (build directory): enable with
