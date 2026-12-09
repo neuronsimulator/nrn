@@ -1,9 +1,5 @@
 # ParallelContext.submit of a raising Python callable must not abort (call_picklef).
 from neuron import h
-from neuron.expect_hocerr import expect_err, set_quiet
-
-set_quiet(False)
-
 pc = h.ParallelContext()
 
 
@@ -21,8 +17,16 @@ def test_call_picklef_raise():
     assert pc.working()
     assert pc.pyret() == 3.0
     pc.submit(boom, 1.0)
-    expect_err("pc.working()")
-    pc.done()
+    try:
+        pc.working()
+    except RuntimeError as error:
+        message = str(error)
+        assert "Traceback" in message
+        assert "RuntimeError: picklef boom" in message
+    else:
+        raise AssertionError("The failed ParallelContext job should raise")
+    finally:
+        pc.done()
 
 
 if __name__ == "__main__":
