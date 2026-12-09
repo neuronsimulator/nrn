@@ -24,7 +24,9 @@ def nrniv(args, input):
         input=input,
         capture_output=True,
         text=True,
-        timeout=5,
+        # Instrumented and Intel builds may take longer to start on loaded runners.
+        # Still fail the test promptly when the interpreter never exits.
+        timeout=30,
     )
 
 
