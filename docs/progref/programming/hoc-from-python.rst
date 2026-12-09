@@ -35,7 +35,7 @@ Nonetheless, in isolated situations the following section may be useful:
         
         Allow access to anything in the Hoc interpreter. 
         ``n`` is an instance of a ``neuron._NEURON_INTERFACE`` object,
-        a subclass of ``neuron.hoc.HocObject``. 
+        a subclass of :class:`neuron.hoc.HocObject`.
         It gives access to internal
         classes (templates) and objects, even if they were just created.
         
@@ -697,8 +697,13 @@ Mechanism
 Class Hierarchy
 ^^^^^^^^^^^^^^^
 
-All NEURON's internal interpreter objects are instances of a global top-level type: `HocObject`.
-Until NEURON 9, they were considered direct instances, without any intermediate hierarchy.
+.. class:: neuron.hoc.HocObject
+
+    Base class for NEURON's internal HOC interpreter objects exposed to Python,
+    including instances such as ``n.Vector()``.
+
+Until NEURON 9, internal HOC objects were considered direct instances of
+``HocObject``, without any intermediate hierarchy.
 
 With #1858 Hoc classes are now associated with actual Python types, created dynamically. Such
 change enables type instances to be properly recognized as such, respecting e.g. `isinstance()`
