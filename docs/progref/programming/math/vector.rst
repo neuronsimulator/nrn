@@ -3569,6 +3569,8 @@ Vector
             In other words, ``newvect[ii]`` is the number of items in 
             ``vsrc`` 
             that fall in the bin just below the boundary ``b``. 
+            Each bin is also intersected with ``[low, high)``, so no counts
+            are reported in ``[high, high + width)``.
             
             
 
@@ -3633,6 +3635,8 @@ Vector
             In other words, ``newvect.x[ii]`` is the number of items in 
             ``vsrc`` 
             that fall in the bin just below the boundary ``b``. 
+            Each bin is also intersected with ``[low, high)``, so no counts
+            are reported in ``[high, high + width)``.
             
             
 
