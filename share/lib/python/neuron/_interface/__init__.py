@@ -16,6 +16,7 @@ from . import _coreneuron, _rvp_hook
 from ._docs import top_level_doc as _top_level_doc
 from .api import (
     HOC_LOCK,
+    in_dll,
     _as_double,
     _callback_traceback,
     _decode_hoc_string,
@@ -103,6 +104,8 @@ from .nrnref import (
     NrnVarRef,
     _array_index,
     _flat_index,
+    _get_libc,
+    _windows_c_runtime,
     numpy_element_ref,  # noqa: F401  (public: myneuron.numpy_element_ref)
     refuse_pickle,
     NrnArrayPropertyRef,
@@ -210,7 +213,7 @@ _pending_callback_exc = None
 _pending_callback_depth = 0
 
 # stoprun before a failed fit_praxis evaluation set it (see _register_praxis_efun).
-_stoprun = ctypes.c_int.in_dll(libnrniv, "stoprun")
+_stoprun = in_dll(ctypes.c_int, libnrniv, "stoprun")
 _praxis_saved_stoprun = [None]
 
 
@@ -623,21 +626,26 @@ _pop_callback_value = _register_call_func()
 def _load_char_allocator():
     """operator new[] and delete[]: the core releases these buffers with delete[].
 
-    On Windows they are libstdc++'s, which libnrniv does not re-export. Without
-    them only the two features that need a buffer report an error.
+    nrniv.dll does not re-export them: MSVC's are malloc and free, MinGW's are
+    in libstdc++. Without them only the features that need a buffer report an
+    error.
     """
-    for load in (lambda: libnrniv, lambda: ctypes.CDLL("libstdc++-6.dll")):
-        try:
-            lib = load()
-            new, delete = lib._Znam, lib._ZdaPv
-        except (AttributeError, OSError):
-            continue
-        new.restype = ctypes.c_void_p
-        new.argtypes = [ctypes.c_size_t]
-        delete.restype = None
-        delete.argtypes = [ctypes.c_void_p]
-        return new, delete
-    return None, None
+    names = "_Znam", "_ZdaPv"
+    try:
+        if sys.platform != "win32":
+            lib = libnrniv
+        elif _windows_c_runtime(libnrniv._name) == "msvcrt":
+            lib = ctypes.CDLL("libstdc++-6.dll")
+        else:
+            lib, names = _get_libc(), ("malloc", "free")
+        new, delete = (getattr(lib, name) for name in names)
+    except (AttributeError, OSError):
+        return None, None
+    new.restype = ctypes.c_void_p
+    new.argtypes = [ctypes.c_size_t]
+    delete.restype = None
+    delete.argtypes = [ctypes.c_void_p]
+    return new, delete
 
 
 _new_chars, _delete_chars = _load_char_allocator()
@@ -797,8 +805,9 @@ _register_gui_methods()
 def _exit_registrar():
     """A function that adds a C function to the process's exit handlers, or None."""
     try:
-        libc = ctypes.CDLL(None)
-    except (OSError, TypeError):  # Windows has no global handle
+        # Windows has no global handle
+        libc = _get_libc() if sys.platform == "win32" else ctypes.CDLL(None)
+    except OSError:
         return None
     for name, register in (
         (
@@ -806,6 +815,7 @@ def _exit_registrar():
             lambda f, fn: f(fn, None, None),
         ),  # glibc does not export atexit
         ("atexit", lambda f, fn: f(fn)),
+        ("_crt_atexit", lambda f, fn: f(fn)),  # the Universal CRT's
     ):
         function = getattr(libc, name, None)
         if function is not None:
@@ -830,7 +840,7 @@ def _register_python_finalize():
     from . import api
 
     try:
-        slot = ctypes.c_void_p.in_dll(libnrniv, "p_nrnpython_finalize")
+        slot = in_dll(ctypes.c_void_p, libnrniv, "p_nrnpython_finalize")
     except ValueError:
         return
     register = _exit_registrar()
@@ -838,7 +848,7 @@ def _register_python_finalize():
         return
     # Set under nrniv -python, where hoc_final_exit has already finalized Python
     # and a callback here could not run.
-    methods = ctypes.c_void_p.in_dll(libnrniv, "_ZN6neuron6python7methodsE")
+    methods = in_dll(ctypes.c_void_p, libnrniv, "_ZN6neuron6python7methodsE")
     interpreter_start = ctypes.c_void_p.from_address(
         ctypes.addressof(methods) + api._METHODS_INTERPRETER_START_OFFSET
     )
@@ -869,8 +879,8 @@ def set_savestate_callbacks(store, restore, replace=False):
     returns, not from inside it. Returns False, changing nothing, if NEURON's
     Python module already registered its own, unless ``replace`` is true.
     """
-    store_slot = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_store_savestate")
-    restore_slot = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_restore_savestate")
+    store_slot = in_dll(ctypes.c_void_p, libnrniv, "nrnpy_store_savestate")
+    restore_slot = in_dll(ctypes.c_void_p, libnrniv, "nrnpy_restore_savestate")
     if not replace and (store_slot.value or restore_slot.value):
         return False
 
@@ -939,7 +949,7 @@ def _register_vector_apply_callable():
     else set is left alone.
     """
     try:
-        slot = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_call_func")
+        slot = in_dll(ctypes.c_void_p, libnrniv, "nrnpy_call_func")
     except ValueError:
         return
     if slot.value:
@@ -2058,7 +2068,6 @@ class NEURON(metaclass=_TopLevelMeta):
         )
         numeric_refs = (
             NrnArrayPropertyRef,
-            NrnDoubleRef,
             NrnObjectPropertyRef,
             NrnRangeVarRef,
             NrnVarRef,

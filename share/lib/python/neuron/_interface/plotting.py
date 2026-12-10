@@ -3,6 +3,8 @@
 Dispatched directly by Object.__getattr__; these wrappers do not replace
 the legacy extension's registered plotting callbacks.
 """
+from bisect import bisect_left, bisect_right
+
 from .api import (
     _nrn_get_plotshape_high,
     _nrn_get_plotshape_interface,
@@ -101,21 +103,6 @@ class _RangeVarPlot(_WrapperPlot):
         raise TypeError(f"Unable to plot to graphs of type {type(graph)}")
 
 
-def _values_between(lo, hi, data):
-    """Return values from data in the closed interval [lo, hi]."""
-    return [v for v in data if lo <= v <= hi]
-
-
-def _values_strictly_between(lo, hi, data):
-    """Return values from data in the open interval (lo, hi)."""
-    temp = _values_between(lo, hi, data)
-    if temp and temp[0] == lo:
-        temp = temp[1:]
-    if temp and temp[-1] == hi:
-        temp = temp[:-1]
-    return temp
-
-
 def _segment_3d_pts(sec):
     """For each segment in sec, return (xs, ys, zs, diams, pts).
 
@@ -141,7 +128,8 @@ def _segment_3d_pts(sec):
     for i in range(sec.nseg):
         x_lo = i * dx
         x_hi = (i + 1) * dx
-        pts = [x_lo] + _values_strictly_between(x_lo, x_hi, arc3d) + [x_hi]
+        between = arc3d[bisect_right(arc3d, x_lo) : bisect_left(arc3d, x_hi)]
+        pts = [x_lo, *between, x_hi]
         lx = list(numpy.interp(pts, arc3d, x3d))
         ly = list(numpy.interp(pts, arc3d, y3d))
         lz = list(numpy.interp(pts, arc3d, z3d))

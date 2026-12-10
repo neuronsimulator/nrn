@@ -6,13 +6,15 @@ calls nrn_callback_failed, and core raises it as a HOC error when the hook has
 returned (nrnpy_hooks.h).
 """
 import collections.abc
+import contextlib
 import ctypes
 import pickle
 import sys
+import threading
 import traceback
 
 from . import api
-from .api import _at_top_level, libnrniv
+from .api import HOC_LOCK, _at_top_level, libnrniv
 
 # A released core lacks the first two: the module still imports (tests import
 # every module), and register() is never called there.
@@ -118,12 +120,27 @@ def _hook(restype, *argtypes, name=None):
         callback = ctypes.CFUNCTYPE(restype, *argtypes)(callback)
         api._CFUNCTYPE_KEEPALIVE.append(callback)
         if name:
-            ctypes.c_void_p.in_dll(libnrniv, name).value = ctypes.cast(
+            api.in_dll(ctypes.c_void_p, libnrniv, name).value = ctypes.cast(
                 callback, ctypes.c_void_p
             ).value
         return callback
 
     return install
+
+
+_gui_waits = {}
+
+
+def _gui_wait(waiting):
+    """Core calls this with 1 before this thread waits for the GUI thread to do
+    some work, and with 0 after. The GUI thread takes HOC_LOCK to get to it, so
+    the HOC call that waits gives the lock up meanwhile."""
+    thread = threading.get_ident()
+    if waiting:
+        if HOC_LOCK._is_owned():
+            _gui_waits[thread] = HOC_LOCK._release_save()
+    elif thread in _gui_waits:
+        HOC_LOCK._acquire_restore(_gui_waits.pop(thread))
 
 
 def _vector_source(source):
@@ -298,6 +315,11 @@ def register():
     # Windows: core releases the GIL while the GUI thread does the work (ivocwin.cpp).
     for offset, name in ((216, "PyEval_RestoreThread"), (224, "PyEval_SaveThread")):
         api._install_methods_slot(offset, getattr(ctypes.pythonapi, name))
+    callback = ctypes.CFUNCTYPE(None, int_)(_gui_wait)
+    with contextlib.suppress(ValueError):  # only Windows with InterViews has it
+        slot = api.in_dll(void_p, libnrniv, "nrnpy_gui_wait")
+        slot.value = ctypes.cast(callback, void_p).value
+        api._CFUNCTYPE_KEEPALIVE.append(callback)
 
     # MUSIC's EventInputPort.index2target (neuronmusic/nrnmusic.cpp) asserts these
     # two and calls them from Python, outside HOC: no failed-callback check

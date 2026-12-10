@@ -3,6 +3,7 @@ import collections as _collections
 import contextlib
 import ctypes
 import ctypes.util
+import functools
 import glob
 import importlib.util
 import math
@@ -301,7 +302,59 @@ def _bind(name, restype, *argtypes):
 
 def _bind_opt(name, restype, *argtypes):
     """Like _bind, returning None if libnrniv does not export *name*."""
-    return _bind(name, restype, *argtypes) if hasattr(libnrniv, name) else None
+    try:
+        return _bind(name, restype, *argtypes)
+    except AttributeError:
+        return None
+
+
+def in_dll(ctype, library, name):
+    """ctype.in_dll(library, name). Use this: on Windows it finds C++ globals too."""
+    return ctype.in_dll(library, name)
+
+
+# MSVC exports a C++ global only under its decorated name (?nrn_main_launch@@3HA),
+# which GetProcAddress does not find by the C name, and all but
+# structure_change_cnt of the variables myneuron reads are C++ globals. The
+# export table pairs the decorated names with offsets from the module's base
+# address, which is its handle.
+@functools.cache
+def _exported_variables(handle):
+    from . import _pe_exports  # Windows only
+
+    return _pe_exports.variables(handle)
+
+
+def _in_dll_windows(ctype, library, name):
+    rva = _exported_variables(library._handle).get(name)
+    if rva is None:
+        raise ValueError(f"{library._name} exports no variable {name!r}")
+    return ctype.from_address(library._handle + rva)
+
+
+# The same table holds the C++ functions, which GetProcAddress does not find by
+# their Linux name either. PYFUNCTYPE, as libnrniv is a PyDLL: the GIL stays held.
+@functools.cache
+def _exported_functions(handle):
+    from . import _pe_exports  # Windows only
+
+    return _pe_exports.functions(handle)
+
+
+def _bind_windows(name, restype, *argtypes):
+    from . import _pe_exports  # Windows only
+
+    if name not in _pe_exports.MSVC_FUNCTIONS:  # extern "C": its own name
+        return _bind_c(name, restype, *argtypes)
+    rva = _exported_functions(libnrniv._handle).get(name)
+    if rva is None:
+        raise AttributeError(f"{libnrniv._name} exports no function {name!r}")
+    return ctypes.PYFUNCTYPE(restype, *argtypes)(libnrniv._handle + rva)
+
+
+if sys.platform == "win32":
+    in_dll = _in_dll_windows
+    _bind_c, _bind = _bind, _bind_windows
 
 
 _REQUIRED_NIGHTLY_API = (
@@ -419,7 +472,7 @@ def _check_nrn_error(ret, err_buf):
 
 _methods_populated = False
 try:
-    _methods_sym = ctypes.c_void_p.in_dll(libnrniv, "_ZN6neuron6python7methodsE")
+    _methods_sym = in_dll(ctypes.c_void_p, libnrniv, "_ZN6neuron6python7methodsE")
     _methods_first_ptr = (ctypes.c_void_p * 1).from_address(
         ctypes.addressof(_methods_sym)
     )[0]
@@ -484,7 +537,7 @@ if _pass_nogui:
 
 if _use_libnrnpython_load:
     try:
-        _ipe = ctypes.c_int.in_dll(libnrniv, "nrn_is_python_extension")
+        _ipe = in_dll(ctypes.c_int, libnrniv, "nrn_is_python_extension")
         if _ipe.value == 0:
             _ipe.value = _python_version_code()
     except ValueError:
@@ -515,7 +568,7 @@ nrn_init = _bind(
 # Python). NEURON's Python module sets nrn_main_launch to 2 before starting
 # NEURON (inithoc.cpp); nrniv sets 1. Set it only if nothing has, and before
 # nrnversion caches its answer.
-_main_launch = ctypes.c_int.in_dll(libnrniv, "nrn_main_launch")
+_main_launch = in_dll(ctypes.c_int, libnrniv, "nrn_main_launch")
 if _main_launch.value == 0:
     _main_launch.value = 2
 
@@ -528,7 +581,7 @@ PROVIDER_HOOKS = hasattr(libnrniv, "nrn_callback_failed") and hasattr(
 # launcher (nrnpy_launch.cpp) started this Python. Released cores set the
 # pointer in neuron's own nrn_init, so only this core's answer means it.
 NRN_RUNNING = PROVIDER_HOOKS and bool(
-    ctypes.c_void_p.in_dll(libnrniv, "nrn_global_argv").value
+    in_dll(ctypes.c_void_p, libnrniv, "nrn_global_argv").value
 )
 
 ret = 0 if NRN_RUNNING else nrn_init(_argc, argv)
@@ -572,11 +625,11 @@ _METHODS_PY2N_COMPONENT_OFFSET = 208
 # top-level object data and symbol table or it dereferences the outer template
 # context and can segfault. Keep this exact save/set/restore sequence aligned
 # with nrnpython/hoccontext.h until a public context API replaces it.
-_hoc_thisobject = ctypes.c_void_p.in_dll(libnrniv, "hoc_thisobject")
-_hoc_objectdata = ctypes.c_void_p.in_dll(libnrniv, "hoc_objectdata")
-_hoc_symlist = ctypes.c_void_p.in_dll(libnrniv, "hoc_symlist")
-_hoc_top_level_data = ctypes.c_void_p.in_dll(libnrniv, "hoc_top_level_data")
-_hoc_top_level_symlist = ctypes.c_void_p.in_dll(libnrniv, "hoc_top_level_symlist")
+_hoc_thisobject = in_dll(ctypes.c_void_p, libnrniv, "hoc_thisobject")
+_hoc_objectdata = in_dll(ctypes.c_void_p, libnrniv, "hoc_objectdata")
+_hoc_symlist = in_dll(ctypes.c_void_p, libnrniv, "hoc_symlist")
+_hoc_top_level_data = in_dll(ctypes.c_void_p, libnrniv, "hoc_top_level_data")
+_hoc_top_level_symlist = in_dll(ctypes.c_void_p, libnrniv, "hoc_top_level_symlist")
 
 
 # The model epoch rule for Python that core calls. Read-only calls leave the
@@ -692,7 +745,7 @@ _METHODS_OPAQUE_OBJ2PYOBJ_OFFSET = 160
 def _install_methods_slot(offset, callback):
     """Fill one empty methods-table slot; a native provider's stays untouched."""
     try:
-        methods = ctypes.c_void_p.in_dll(libnrniv, "_ZN6neuron6python7methodsE")
+        methods = in_dll(ctypes.c_void_p, libnrniv, "_ZN6neuron6python7methodsE")
     except ValueError:
         return False
     slot = ctypes.c_void_p.from_address(ctypes.addressof(methods) + offset)
@@ -712,8 +765,8 @@ def _install_methods_slot(offset, callback):
 # method whose body invokes such a built-in would otherwise leave a stale hint,
 # so the read is gated on it. Both symbols export unmangled from libnrniv
 # (verified via nm -D); a public accessor would remove even this global read.
-_hoc_return_type_code = ctypes.c_int.in_dll(libnrniv, "hoc_return_type_code")
-_hoc_max_builtin_class_id = ctypes.c_int.in_dll(libnrniv, "hoc_max_builtin_class_id")
+_hoc_return_type_code = in_dll(ctypes.c_int, libnrniv, "hoc_return_type_code")
+_hoc_max_builtin_class_id = in_dll(ctypes.c_int, libnrniv, "hoc_max_builtin_class_id")
 _CTEMPLATE_ID_OFFSET = 56  # cTemplate.id (oc/hocdec.h:156); Object.ctemplate at +16
 
 
@@ -987,7 +1040,7 @@ def _install_cfunctype_methods():
 
     # If methods.hoccommand_exec is already set by another path, leave it.
     try:
-        _methods_sym2 = ctypes.c_void_p.in_dll(libnrniv, "_ZN6neuron6python7methodsE")
+        _methods_sym2 = in_dll(ctypes.c_void_p, libnrniv, "_ZN6neuron6python7methodsE")
     except ValueError:
         return
     _methods_addr = ctypes.addressof(_methods_sym2)
@@ -1008,7 +1061,7 @@ def _install_cfunctype_methods():
     if not _sym:
         return  # No PythonObject template — falls back to "TypeError" at push time.
     try:
-        _pyobj_sym = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_pyobj_sym_")
+        _pyobj_sym = in_dll(ctypes.c_void_p, libnrniv, "nrnpy_pyobj_sym_")
         _pyobj_sym.value = _sym
     except ValueError:
         return
@@ -1108,7 +1161,7 @@ def _install_cfunctype_methods():
     # nrnpy_hoccommand_exec, which NEURON copies from methods.hoccommand_exec
     # when it registers its Python module (nrnpy.cpp); NULL, they jump to 0.
     try:
-        _legacy_hcx = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_hoccommand_exec")
+        _legacy_hcx = in_dll(ctypes.c_void_p, libnrniv, "nrnpy_hoccommand_exec")
     except ValueError:
         _legacy_hcx = None
     if _legacy_hcx is not None and not _legacy_hcx.value:
@@ -1120,7 +1173,7 @@ def _install_cfunctype_methods():
     # nrnpython/nrnpy_p2h.cpp:69 -- ho_eq_po composition collapsed
     # to: same PythonObject template AND same PyObject* handle.
     _PYSAME_T = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
-    _nrnpy_sym_addr = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_pyobj_sym_").value
+    _nrnpy_sym_addr = in_dll(ctypes.c_void_p, libnrniv, "nrnpy_pyobj_sym_").value
 
     @_PYSAME_T
     def _py_pysame(o1, o2):
@@ -1733,8 +1786,9 @@ _hoc_valid_stmt = _bind_opt(
 # NEURON's lookup of a StringFunctions alias on an object (getsym in
 # nrnpy_hoc.cpp): the alias symbol, or NULL. It runs no HOC, so an object that
 # has no alias of a name is known so without parsing anything. Not in the
-# public C API; bound by its exported mangled name. None where the core does
-# not export it (Windows), and the caller then asks HOC.
+# public C API; bound by its exported mangled name (on Windows its MSVC name,
+# _pe_exports.MSVC_FUNCTIONS). None where the core does not export it, and the
+# caller then asks HOC.
 # TODO(gap-86): replace with a public lookup (a neuronapi.h function answering
 # whether an object has an alias of a name), which needs no mangled name.
 _ivoc_alias_lookup = _bind_opt(
@@ -1885,7 +1939,7 @@ _nrn_symbol_subtype = _bind("nrn_symbol_subtype", ctypes.c_int, Symbol)
 
 # NEURON's count of mechanism types: it rises with every registered mechanism.
 try:
-    _N_MEMB_FUNC = ctypes.c_int.in_dll(libnrniv, "n_memb_func")
+    _N_MEMB_FUNC = in_dll(ctypes.c_int, libnrniv, "n_memb_func")
 except ValueError:  # not exported: callers list mechanisms every time
     _N_MEMB_FUNC = None
 
@@ -2110,7 +2164,7 @@ def _ensure_pyobj_to_hoc():
     # stub's p_cons is not called on this path (only HOC's
     # `new PythonObject()` calls it).
     try:
-        pyobj_sym = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_pyobj_sym_")
+        pyobj_sym = in_dll(ctypes.c_void_p, libnrniv, "nrnpy_pyobj_sym_")
     except ValueError:
         pyobj_sym = None
     if pyobj_sym is not None and not pyobj_sym.value:
@@ -2182,6 +2236,10 @@ _nrn_section_connect = _bind(
 _nrn_section_length_set = _bind(
     "nrn_section_length_set", None, Section, ctypes.c_double
 )
+
+# False under pt3dconst(1). NEURON's Section.L setter asks, nrn_section_length_set
+# does not. Not in the public C API.
+_can_change_morph = _bind("_Z16can_change_morphP7Section", ctypes.c_int, Section)
 
 _nrn_section_length_get = _bind("nrn_section_length_get", ctypes.c_double, Section)
 
@@ -2460,6 +2518,12 @@ _nrn_property_array_push = _bind(
 )
 
 _nrn_double_ptr_pop = _bind("nrn_double_ptr_pop", ctypes.POINTER(ctypes.c_double))
+# The same pop as an address: an int is not tracked by the garbage collector, so
+# a loop of pops runs no gc pass between its nodes (a pointer object does).
+# (Indexing makes a second function object; getattr returns the cached one.)
+_nrn_double_ptr_pop_address = libnrniv["nrn_double_ptr_pop"]
+_nrn_double_ptr_pop_address.argtypes = []
+_nrn_double_ptr_pop_address.restype = ctypes.c_void_p
 
 _nrn_section_ref = _bind("nrn_section_ref", None, Section)
 
@@ -2489,8 +2553,8 @@ _nrn_distance = _bind(
 # pointers: if it differs between cache time and read time, the pointer may
 # be stale. It catches changes from any source (HOC, real NEURON, models that
 # call nrn_section_new directly), not just myneuron's setters.
-_diam_changed = ctypes.c_int.in_dll(libnrniv, "diam_changed")
-_structure_change_cnt = ctypes.c_int.in_dll(libnrniv, "structure_change_cnt")
+_diam_changed = in_dll(ctypes.c_int, libnrniv, "diam_changed")
+_structure_change_cnt = in_dll(ctypes.c_int, libnrniv, "structure_change_cnt")
 
 # WHY ctypes .value: ~94 ns/read vs numpy ~106 ns at 5M reads, and no numpy
 # dependency on the hot path. Measurements:
@@ -2510,7 +2574,7 @@ def get_topology_version():
 # Set when a section is created, deleted, connected or disconnected, or its
 # nseg changes (cabcode.cpp:51); cleared by setup_topology. A section loop
 # keeps it set, because setup_topology raises before clearing it.
-_tree_changed = ctypes.c_int.in_dll(libnrniv, "tree_changed")
+_tree_changed = in_dll(ctypes.c_int, libnrniv, "tree_changed")
 
 
 def _ensure_topology(sec_ptr, x):

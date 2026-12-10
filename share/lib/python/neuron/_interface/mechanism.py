@@ -34,6 +34,7 @@ from .nrnref import (
     NrnRangeArrayRef,
     NrnRangeVarRef,
     NrnRef,
+    _require_pointer_source,
 )
 from .utils import (
     _DELETED_SECTION,
@@ -738,6 +739,7 @@ class Mechanism:
         Uses the public ``nrn_setpointer_pop`` API (nrn#3828), which consumes
         exactly one source handle.
         """
+        _require_pointer_source(src_ref)
         seg = self._seg
         target = "%s_%s" % (member, self._name)
         sym = _nrn_symbol(target.encode("utf-8"))

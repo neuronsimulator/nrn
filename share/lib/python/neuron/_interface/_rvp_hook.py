@@ -47,8 +47,10 @@ def _rvp_rxd_to_callable(obj):
 
 def register(libnrniv):
     global _mn_rvp_rxd_to_callable_cb
+    from .api import in_dll
+
     try:
-        slot = ctypes.c_void_p.in_dll(libnrniv, "nrnpy_rvp_rxd_to_callable")
+        slot = in_dll(ctypes.c_void_p, libnrniv, "nrnpy_rvp_rxd_to_callable")
     except ValueError:
         return
     if slot.value:

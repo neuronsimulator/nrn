@@ -16,6 +16,7 @@ from threading import get_ident as _get_ident
 from .api import (
     NRN_CLASS_MODULE,
     HOC_LOCK,
+    in_dll,
     _N_MEMB_FUNC,
     in_hoc_call,
     after_hoc_call,
@@ -43,6 +44,7 @@ from .api import (
     _nrn_rangevar_ptr_or_null as _RANGEVAR_PTR_OR_NULL,
     _nrn_rangevar_set_all as _RANGEVAR_SET_ALL,
     _nrn_double_ptr_pop,
+    _nrn_double_ptr_pop_address,
     _nrn_mechanism_insert,
     _nrn_nseg_get,
     _nrn_nseg_set,
@@ -62,6 +64,7 @@ from .api import (
     _nrn_secname,
     _nrn_section_length_get,
     _nrn_section_length_set,
+    _can_change_morph,
     _nrn_section_new,
     _nrn_section_ref,
     _nrn_section_unref,
@@ -485,6 +488,44 @@ def _pointer_rangevar_set(section, x, name, value):
 # ── _ArrayRangeVar ────────────────────────────────────────────────────────────
 
 
+_SCAN_VALUE = ctypes.c_double()
+_SCAN_ADDRESS = ctypes.addressof(_SCAN_VALUE)
+_MEMMOVE = ctypes.memmove
+
+
+def _last_nonpositive_diam(sec_ptr, sym, nseg):
+    """The x of the last node whose stored diam is <= 0, or None.
+
+    Reads the stored values, as nrn_area_ri's check does, through
+    nrn_rangevar_push (nrn_rangepointer, on every core). On a core with
+    nrn#3978 nrn_rangevar_get first runs the pending recompute, which sets
+    every diam <= 0 to 1e-6 without NEURON's error. One lock for the scan,
+    not one per node. Two calls per node, not one: 91 us at nseg=101 against
+    41 us for nrn_rangevar_get (pinned dev121), on the path that runs only
+    while a diameter recompute is pending (_DIAM_CHANGED).
+    """
+    bad_x = None
+    value = _SCAN_VALUE
+    with HOC_LOCK:  # each pop must take its push (gap-72)
+        pushed = False
+        try:
+            for i in range(nseg):
+                x = (i + 0.5) / nseg
+                pushed = True  # before the push: an interrupt comes as it returns
+                _nrn_rangevar_push(sym, sec_ptr, x)
+                pushed = False
+                # An address and a copy, no pointer object: a gc pass between
+                # nodes can run a finalizer that deletes the section
+                # (test_psection_finalizer).
+                _MEMMOVE(_SCAN_ADDRESS, _nrn_double_ptr_pop_address(), 8)
+                if value.value <= 0.0:
+                    bad_x = x
+        finally:
+            if pushed:
+                _nrn_double_ptr_pop()
+    return bad_x
+
+
 def _diam_node_x(sec, x):
     # The C diam accessors use node_exact (nrnoc/cabcode.cpp:1800), but Python
     # diameter access resolves the 0/1 ends to the adjacent interior segment
@@ -635,7 +676,7 @@ _UNSET = object()
 # i_membrane_ is no mechanism's: it exists while cvode.use_fast_imem(1) is on.
 _FAST_IMEM = object()
 try:
-    _USE_FAST_IMEM = ctypes.c_bool.in_dll(libnrniv, "nrn_use_fast_imem")
+    _USE_FAST_IMEM = in_dll(ctypes.c_bool, libnrniv, "nrn_use_fast_imem")
 except ValueError:  # not exported: ask CVode
     _USE_FAST_IMEM = None
 
@@ -1082,6 +1123,22 @@ def _frustum_volume(sec, n3d, left_arc, right_arc):
     return total * (math.pi / 12)
 
 
+def _segment_position(x):
+    """``x`` as the one double of a segment position, checked as NEURON does."""
+    kind = x.__class__
+    if kind is not float:
+        x = float(x) if kind is int else _to_double(x, TypeError)
+    if not 0.0 <= x <= 1.0:
+        return _snap_position(x)
+    return x
+
+
+def _snap_position(x):
+    if 1.0 < x < 1.0001:  # NEURON snaps this to 1; NaN fails both tests
+        return 1.0
+    raise ValueError("segment position range is 0 <= x <= 1")
+
+
 class Segment:
     """A point at normalized position ``x`` in [0, 1] along a ``Section``.
 
@@ -1102,6 +1159,13 @@ class Segment:
         raise TypeError("cannot pickle 'nrn.Segment' object")
 
     def __init__(self, sec, x):
+        # As NEURON's NPySegObj_new ("O!d"): a Section, and one conversion of x
+        # that is then checked and kept (__float__ is user code).
+        if sec.__class__ is not Section and not isinstance(sec, Section):
+            raise TypeError(
+                f"argument 1 must be nrn.Section, not {sec.__class__.__name__}"
+            )
+        x = _segment_position(x)
         # Pre-set __nrn_cache so an unset-slot read does not fall into
         # __getattr__. Slot descriptors bypass Segment.__setattr__.
         _SET_SEG_SEC(self, sec)
@@ -1555,8 +1619,8 @@ class Segment:
             if name == "diam":
                 # Use nrn_segment_diam_get: it runs NEURON's per-section
                 # recalc_area_, so a 3d-defined section reports the recomputed
-                # diameter. The generic range-var read hits the raw pointer
-                # and skips that recompute. A libnrniv without the upstream
+                # diameter. The generic range-var read skips that recompute
+                # on a core without nrn#3978. A libnrniv without the upstream
                 # fix returns the same value as the generic read, so this is
                 # safe on any build.
                 # NEURON defers the error for a non-positive diameter on a
@@ -1573,12 +1637,7 @@ class Segment:
                 # no-3d-points branch: diam_from_list never raises, and a 3d
                 # section's raw node value is not what the getter returns.
                 if _DIAM_CHANGED.value and sec.n3d() <= 1:
-                    nseg = sec.nseg
-                    bad_x = None
-                    for i in range(nseg):
-                        x = (i + 0.5) / nseg
-                        if _RANGEVAR_GET(sym, sec._sec, x) <= 0.0:
-                            bad_x = x
+                    bad_x = _last_nonpositive_diam(sec._sec, sym, sec.nseg)
                     if bad_x is not None:
                         _SEG_DIAM_SET(sec._sec, bad_x, 1e-6)
                         raise RuntimeError(
@@ -2175,7 +2234,7 @@ def take_over_legacy_owner_hooks():
         "nrnpy_pysec_cell_equals_p_",
     ):
         try:
-            ctypes.c_void_p.in_dll(api.libnrniv, name).value = None
+            api.in_dll(ctypes.c_void_p, api.libnrniv, name).value = None
         except ValueError:  # not a Python-enabled core
             return
     _owner_hooks[0] = None
@@ -2579,16 +2638,22 @@ class Section:
         if value.__class__ is not float and value.__class__ is not int:
             value = _scalar_rangevar_double(name, value)
         if name == "diam":
-            # One HOC broadcast reaches nrn_diam_change once instead of nseg
-            # round trips (2.25 ms at nseg=101). Raw per-node stores come
-            # first, as in the per-segment path: under pt3dconst(1) they are
-            # the only write that lands.
+            # As NEURON's: the middle segment, then every segment. Under
+            # pt3dconst(1) the second write is ignored.
 
             if not _is_finite(value):
                 raise ValueError(f"diam must be a finite number, got {value!r}")
-            nseg = self.nseg
-            for i in range(nseg):
-                _SEG_DIAM_SET(self._sec, (i + 0.5) / nseg, value)
+            if value > 0 and _RANGEVAR_SET_ALL is not None:
+                # Both in one C call. It refuses under pt3dconst(1).
+                with HOC_LOCK:  # gap-99
+                    self._check_alive()
+                    sym = _rangevar_info(name)[0]
+                    if not _RANGEVAR_SET_ALL(
+                        sym, self._sec, value, _RV_ERR, _RV_ERR_SIZE
+                    ):
+                        return
+            self._check_alive()
+            _SEG_DIAM_SET(self._sec, 0.5, value)
             _diam_hoc_assign(self, f"diam = {float(value)!r}", "0:1", value)
         elif type(self) is not Section and not _is_rangevar_name(name):
             # A subclass (neuron.sections.ExtendedSection) keeps its own
@@ -2895,18 +2960,36 @@ class Section:
                 if not _nrn_section_is_active(self._sec):
                     raise ReferenceError(_DELETED_SECTION)
                 _SET_SECTION_ALIVE_AT(self, seen)
-            if 0 <= x <= 1:
-                return Segment(self, float(x))
-            raise ValueError("segment position range is 0 <= x <= 1")
+            # Segment(self, x) minus its frame: x is converted and checked
+            # once, as in Segment.__init__ (_segment_position).
+            kind = x.__class__
+            if kind is not float:
+                x = float(x) if kind is int else _to_double(x, TypeError)
+            if not 0.0 <= x <= 1.0:
+                x = _snap_position(x)
+            seg = _NEW_OBJECT(Segment)
+            _SET_SEG_SEC(seg, self)
+            _SET_SEG_X(seg, x)
+            _SET_SEG_CACHE(seg, None)
+            return seg
 
     else:
 
         def __call__(self, x=0.5):
             if not _nrn_section_is_active(self._sec):  # _check_alive, inline
                 raise ReferenceError(_DELETED_SECTION)
-            if 0 <= x <= 1:
-                return Segment(self, float(x))
-            raise ValueError("segment position range is 0 <= x <= 1")
+            # Segment(self, x) minus its frame: x is converted and checked
+            # once, as in Segment.__init__ (_segment_position).
+            kind = x.__class__
+            if kind is not float:
+                x = float(x) if kind is int else _to_double(x, TypeError)
+            if not 0.0 <= x <= 1.0:
+                x = _snap_position(x)
+            seg = _NEW_OBJECT(Segment)
+            _SET_SEG_SEC(seg, self)
+            _SET_SEG_X(seg, x)
+            _SET_SEG_CACHE(seg, None)
+            return seg
 
     def ref(self, name, x=0.5):
         if not (0 <= x <= 1):
@@ -2938,6 +3021,8 @@ class Section:
             )
 
         sync_nseg(self._sec)  # an nseg change made from HOC code comes first
+        if NSEG_HISTORY[self._sec][-1] == value:
+            return  # NEURON changes nothing
         if in_hoc_call():  # as in insert()
             _hoc_statement_as_proc("_mn_set_nseg", "nseg = $1")(int(value), sec=self)
         else:
@@ -2945,7 +3030,6 @@ class Section:
         # nrn_nseg_set flips diam_changed, which CachedSegment watches
         # (api.get_topology_version). New nodes free the old mechanism storage,
         # so Mechanism wrappers and range-variable references must revalidate.
-        # Setting the same nseg changes nothing in NEURON.
         _record_nseg(self._sec, int(value))
 
         _PACKAGE._bump_model_epoch()
@@ -2992,7 +3076,9 @@ class Section:
 
         if not _is_finite(value) or value <= 0:
             raise ValueError("L must be > 0.")
-        _nrn_section_length_set(self._sec, value)
+        # pt3dconst(1) freezes the morphology: NEURON ignores the assignment.
+        if _can_change_morph(self._sec):
+            _nrn_section_length_set(self._sec, value)
 
     @property
     def Ra(self):
@@ -3081,20 +3167,27 @@ class Section:
             parent = parent.sec
         elif parent_x is _CONNECT_ARG_UNSET:
             parent_x = 1
+        # Convert once, as NEURON's "d" parse does, before any liveness check
+        # (__float__ is user code): it may answer differently the second time,
+        # and the C call below gets these doubles.
+        if parent_x.__class__ is not float:
+            parent_x = _to_double(parent_x, TypeError)
+        if child_x.__class__ is not float:
+            child_x = _to_double(child_x, TypeError)
         if not isinstance(parent, Section):
             raise TypeError(f"parent must be a Section, got {type(parent).__name__}")
         # Direct-C path: a deleted endpoint lets a C++ exception cross ctypes
         # and abort.
         self._check_alive()
         parent._check_alive()
-        # Validate first: nrn_section_connect throws on out-of-range positions,
-        # and the uncaught C++ exception std::terminate's the process.
-        if not (0.0 <= float(parent_x) <= 1.0):
+        # nrn_section_connect throws on out-of-range positions, and the
+        # uncaught C++ exception std::terminate's the process: validate first.
+        if not (0.0 <= parent_x <= 1.0):
             raise ValueError(f"parent_x must be in [0, 1], got {parent_x}")
-        if float(child_x) not in (0.0, 1.0):
+        if child_x not in (0.0, 1.0):
             raise ValueError(f"child connection end must be 0 or 1, got {child_x}")
         # So does a connection that closes a loop, itself included.
-        if _connect_forms_loop(self._sec, parent._sec, float(parent_x)):
+        if _connect_forms_loop(self._sec, parent._sec, parent_x):
             # NEURON disconnects the child before it raises (cabcode.cpp:1606).
             # TODO(gap-82): it has also reversed the child to child_x by then;
             # a nothrow connect in the C API would leave all of it to NEURON.

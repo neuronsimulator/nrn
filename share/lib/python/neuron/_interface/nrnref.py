@@ -67,14 +67,21 @@ _SCRATCH = [0]
 _libc = None
 
 
+def _windows_c_runtime(dll):
+    """Name of the C runtime the NEURON library at path *dll* uses: MSVC's
+    nrniv.dll has the Universal CRT, MinGW's libnrniv.dll msvcrt. A string one
+    allocates and the other frees is heap corruption (0xC0000374)."""
+    return "msvcrt" if dll.lower().endswith("libnrniv.dll") else "ucrtbase"
+
+
 def _get_libc():
     global _libc
     if _libc is None:
         import ctypes.util
 
         try:
-            if os.name == "nt":  # the C runtime of NEURON's MinGW build
-                lib = ctypes.CDLL("msvcrt")
+            if os.name == "nt":
+                lib = ctypes.CDLL(_windows_c_runtime(_api.libnrniv._name))
                 lib.strdup = lib._strdup
             else:
                 lib = ctypes.CDLL(None)
@@ -229,6 +236,29 @@ def _push_double_ptr(ptr, count):
     _nrn_double_ptr_push(ptr)
 
 
+def _rangevar_address(sym, sec_ptr, x):
+    """A range variable's own storage at x, as NEURON's reference holds it.
+
+    nrn_rangevar_push finds it with nrn_rangepointer, which recomputes
+    nothing, on every core. On a core with nrn#3978 nrn_rangevar_get first
+    derives a pending diam from the section's geometry and silently sets
+    every diam <= 0 to 1e-6, where NEURON's reference and nrn_area_ri's check
+    see the stored value.
+    """
+    with HOC_LOCK:  # the pop must take this push (gap-72)
+        pushed = True  # before the push: an interrupt comes as it returns
+        try:
+            _nrn_rangevar_push(sym, sec_ptr, x)
+            pushed = False
+            raw = _nrn_double_ptr_pop()
+        finally:
+            if pushed:
+                _nrn_double_ptr_pop()
+    if not raw:
+        raise RuntimeError("could not acquire a pointer to the range variable")
+    return raw
+
+
 def _store_through_pointer(sym, sec_ptr, x, value):
     """Write a range variable's own storage, as NEURON's reference does.
 
@@ -237,12 +267,7 @@ def _store_through_pointer(sym, sec_ptr, x, value):
     node's value.
     """
     value = _as_double(value)
-    with HOC_LOCK:  # the pop must take this push (gap-72)
-        _nrn_rangevar_push(sym, sec_ptr, x)
-        raw = _nrn_double_ptr_pop()
-    if not raw:
-        raise RuntimeError("could not acquire a pointer to the range variable")
-    raw[0] = value
+    _rangevar_address(sym, sec_ptr, x)[0] = value
 
 
 class NrnRangeVarRef(NrnRef):
@@ -351,6 +376,15 @@ class NrnRangeVarRef(NrnRef):
         name = self._name.decode("utf-8")
         if not 0.0 < self._x < 1.0:  # a section loop throws in the push
             _PACKAGE.sections._ensure_rangevar_topology(sec._sec, self._x, name)
+        if name == "diam":
+            # The stored value, as NEURON's handle: the nothrow push first runs
+            # a pending geometry recompute (nrn_area_ri), which raises for a
+            # diam <= 0 and replaces the value after pt3dadd. Every node has
+            # diam, a scalar, so this push cannot fail.
+            sym, sec_ptr, x = self._sym, sec._sec, self._x
+            count[0] += 1
+            _nrn_rangevar_push(sym, sec_ptr, x)
+            return
         if _nrn_rangevar_push_nothrow is not None:
             # Takes the array index directly, and reports a failure (a
             # mechanism that is no longer inserted, i_membrane_ without
@@ -430,6 +464,8 @@ class NrnRangeVarRef(NrnRef):
             return _PACKAGE.sections._pointer_rangevar_get(sec, self._x, name)
         if not 0.0 < self._x < 1.0:  # a section loop throws in the read
             _PACKAGE.sections._ensure_rangevar_topology(sec._sec, self._x, name)
+        if name == "diam":  # the stored value, not a recomputed one
+            return _rangevar_address(kind, sec._sec, self._x)[0]
         return _nrn_rangevar_get(kind, sec._sec, self._x)
 
     def __setitem__(self, idx, value):
@@ -1196,3 +1232,24 @@ def _release_object_cell(cell):
 
 _OBJECT_REF_DEL = NrnObjectRef.__del__
 _release.hide(NrnObjectRef)
+
+
+def _require_pointer_source(ref):
+    """Raise NEURON's ValueError unless *ref* names a double variable.
+
+    A POINTER is a data handle. A fresh value cell (``h.ref(...)``) or a string
+    reference pushes something else, which the core's pop does not take: its
+    C++ exception terminates the process. ``nrn_pointer_assign`` in NEURON
+    answers every such reference with this ValueError.
+    """
+    if isinstance(
+        ref,
+        (
+            NrnDoubleRef,
+            NrnStrRef,
+            NrnObjectRef,
+            NrnTopStrRef,
+            NrnHocTemplateStrRef,
+        ),
+    ):
+        raise ValueError("must be a hoc pointer")

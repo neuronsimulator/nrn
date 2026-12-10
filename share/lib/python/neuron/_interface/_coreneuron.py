@@ -53,7 +53,7 @@ def _nrncore_arg(tstop):
 
 
 def register(libnrniv):
-    from .api import _CFUNCTYPE_KEEPALIVE
+    from .api import _CFUNCTYPE_KEEPALIVE, in_dll
 
     int_hook = ctypes.CFUNCTYPE(ctypes.c_int)
     hooks = (
@@ -66,7 +66,7 @@ def register(libnrniv):
         ),
     )
     try:
-        slots = [ctypes.c_void_p.in_dll(libnrniv, sym) for sym, _, _ in hooks]
+        slots = [in_dll(ctypes.c_void_p, libnrniv, sym) for sym, _, _ in hooks]
     except ValueError:
         return  # a core built without dlfcn support has no CoreNEURON launcher
     for slot, (_, ctype, fn) in zip(slots, hooks):

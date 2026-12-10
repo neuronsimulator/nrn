@@ -8,6 +8,7 @@ loaded from ``<arch>/`` in the working directory, and ``NEURON_NFRAME``.
 Standalone myneuron keeps its own minimal argv.
 """
 
+import ctypes
 import os
 import platform
 import sys
@@ -90,8 +91,8 @@ def _wants_mpi(environ):
     """PyInit_hoc adds -mpi for NEURON_INIT_MPI=1, or when MPI is already initialized.
 
     nrn_init then loads and initializes MPI (nrn_mpi_setup). Already initialized
-    is checked through mpi4py, the usual way a script starts MPI first; the
-    legacy module asked MPI itself (MPI_Initialized).
+    is checked through mpi4py, the usual way a script starts MPI first, and by
+    asking MPI itself (MPI_Initialized), as the legacy module did.
     """
     init_mpi = environ.get("NEURON_INIT_MPI")
     if init_mpi == "1":
@@ -99,7 +100,30 @@ def _wants_mpi(environ):
     if init_mpi == "0":
         return False
     mpi = sys.modules.get("mpi4py.MPI")
-    return mpi is not None and bool(mpi.Is_initialized())
+    if mpi is not None and mpi.Is_initialized():
+        return True
+    return _mpi_initialized_in_process()
+
+
+def _mpi_initialized_in_process():
+    """Whether an MPI library already in the process has been initialized.
+
+    The legacy module looked up MPI_Initialized with dlsym(RTLD_DEFAULT) and
+    called it (nrnmpi_load, nrnmpi_wrap_mpi_init), so a host that started MPI
+    through any binding is joined. The same lookup here loads nothing and
+    imports no MPI binding: one symbol search that finds no MPI_Initialized
+    when MPI is not in the process.
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        probe = ctypes.CDLL(None).MPI_Initialized
+    except (OSError, AttributeError):
+        return False
+    probe.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    probe.restype = ctypes.c_int
+    flag = ctypes.c_int(0)
+    return probe(ctypes.byref(flag)) == 0 and bool(flag.value)
 
 
 def startup_options(write=sys.stdout.write, environ=os.environ):
