@@ -211,11 +211,18 @@ General
         Description:
             See `<nrn src dir>/src/nrnoc/stim.mod <https://github.com/neuronsimulator/nrn/blob/master/src/nrnoc/stim.mod>`_
          
-            Single pulse current clamp point process. This is an electrode current 
-            so positive amp depolarizes the cell. i is set to amp when t is within 
-            the half-open interval [delay, delay+dur). Time varying current stimuli can 
-            be simulated by setting delay=0, dur=1e9 and playing a vector into
-            _ref_amp  with the :meth:`~Vector.play` :class:`Vector` method. 
+            Single pulse current clamp point process. This is an electrode current
+            so positive amp depolarizes the cell. The pulse starts at delay and
+            lasts for dur. With the default fixed time step, the current for each
+            step is chosen at the middle of that step. When delay and dur are
+            multiples of dt, i is 0 at t = delay and i is amp from the next step
+            through t = delay + dur. If delay or dur is not a multiple of dt, the
+            on and off times fall within about one time step of delay and
+            delay + dur. With the variable step method (CVODE), i is amp from
+            t = delay up to, but not including, t = delay + dur. Time varying
+            current stimuli can be simulated by setting delay=0, dur=1e9 and
+            playing a vector into _ref_amp with the :meth:`~Vector.play`
+            :class:`Vector` method.
 
         .. note::
 
@@ -245,11 +252,18 @@ General
             See `<nrn src dir>/src/nrnoc/stim.mod <https://github.com/neuronsimulator/nrn/blob/master/src/nrnoc/stim.mod>`_
         
         
-            Single pulse current clamp point process. This is an electrode current 
-            so positive amp depolarizes the cell. i is set to amp when t is within 
-            the half-open interval [del, del+dur). Time varying current stimuli can 
-            be simulated by setting del=0, dur=1e9 and playing a vector into amp 
-            with the :meth:`~Vector.play` :class:`Vector` method.
+            Single pulse current clamp point process. This is an electrode current
+            so positive amp depolarizes the cell. The pulse starts at del and
+            lasts for dur. With the default fixed time step, the current for each
+            step is chosen at the middle of that step. When del and dur are
+            multiples of dt, i is 0 at t = del and i is amp from the next step
+            through t = del + dur. If del or dur is not a multiple of dt, the
+            on and off times fall within about one time step of del and
+            del + dur. With the variable step method (CVODE), i is amp from
+            t = del up to, but not including, t = del + dur. Time varying
+            current stimuli can be simulated by setting del=0, dur=1e9 and
+            playing a vector into amp with the :meth:`~Vector.play`
+            :class:`Vector` method.
         
 ----
 
