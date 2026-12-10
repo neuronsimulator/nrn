@@ -464,7 +464,7 @@ int run_main() {
             error = run_string(nrn_global_argv[i + 1]) != 0;
             break;
         }
-        if (arg.size() > 3 && arg.substr(arg.size() - 3) == ".py") {
+        if (nrn_path_has_ext(nrn_global_argv[i], ".py")) {
             path_set = true;
             error = !run_file(nrn_global_argv[i]);
             break;

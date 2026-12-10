@@ -48,7 +48,8 @@ HOC = {
         { print s, o, p.len("four")  s = p.nul  o = p.half + p.half }
         print s, p.four, p.f, p.u, p.quarter, p.sys.flags.utf8_mode, o.x, p.half * 3, 2 * p.half""",
         "float str str NoneType List module3 9 2 3 1 \nstrNULLobject 4 \n"
-        f"a1 2.5 1.5 0.25 {int(os.name != 'nt')} 1 1.5 1",  # LC_ALL=C is UTF-8 mode
+        # LC_ALL=C is UTF-8 mode, except on Windows before Python 3.15.
+        f"a1 2.5 1.5 0.25 {int(os.name != 'nt' or sys.version_info >= (3, 15))} 1 1.5 1",
     ),
     "Vector": (
         """strdef s

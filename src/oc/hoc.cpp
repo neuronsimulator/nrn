@@ -1040,7 +1040,7 @@ static const char* double_at2space(const char* infile) {
 /* Windows filenames are case-insensitive; SCRIPT.PY is a Python file and
    FROMFUNC.HOC is a HOC file. Unix stays case-sensitive. Last 3/4 chars of
    the whole path is not the filesystem filename extension. */
-static bool nrn_path_has_ext(const char* path, const char* ext) {
+bool nrn_path_has_ext(const char* path, const char* ext) {
     std::string got = std::filesystem::path(path).extension().string();
 #if defined(WIN32)
     for (char& c: got) {

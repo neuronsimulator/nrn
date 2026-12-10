@@ -349,6 +349,7 @@ void sym_extra_alloc(Symbol*);
 int hoc_chdir(const char* path);
 
 void hoc_final_exit();
+bool nrn_path_has_ext(const char* path, const char* ext);
 void hoc_sprint1(char**, int);
 double hoc_scan(std::FILE*);
 char* hoc_symbol_units(Symbol* sym, const char* units);
