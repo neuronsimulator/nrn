@@ -27,10 +27,8 @@ foreach(case RANGE 1 8)
     SCRIPT_PATTERNS pc_pickle_hooks_unset.hoc)
   # The diagnostic must be the intended one and the case must reach its end. execute1 can turn a
   # segmentation violation into a nonzero return, so reject crash text explicitly.
-  set_property(
-    TEST parallel_context::pickle_hooks_unset_${case}
-    PROPERTY PASS_REGULAR_EXPRESSION "${pc_case_${case}}.*pcase ${case}: ok")
-  set_property(
-    TEST parallel_context::pickle_hooks_unset_${case}
-    PROPERTY FAIL_REGULAR_EXPRESSION "[Ss]egmentation|[Aa]ssert|[Aa]borted|wrong value")
+  set_property(TEST parallel_context::pickle_hooks_unset_${case}
+               PROPERTY PASS_REGULAR_EXPRESSION "${pc_case_${case}}.*pcase ${case}: ok")
+  set_property(TEST parallel_context::pickle_hooks_unset_${case}
+               PROPERTY FAIL_REGULAR_EXPRESSION "[Ss]egmentation|[Aa]ssert|[Aa]borted|wrong value")
 endforeach()
