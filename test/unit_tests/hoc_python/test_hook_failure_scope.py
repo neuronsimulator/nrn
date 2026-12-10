@@ -10,7 +10,8 @@ import pytest
 from neuron import h
 
 
-def _template():
+@pytest.fixture
+def sec():
     if not h.name_declared("HookFailPnt"):  # first use in this process
         h(
             "begintemplate HookFailPnt\n"
@@ -20,6 +21,8 @@ def _template():
             'make_pointprocess("HookFailPnt")\n'
         )
     h("objref hook_fail_seg, hook_fail_obj\n")
+    yield h.Section(name="hook_fail_rejected")
+    h("objref hook_fail_seg, hook_fail_obj\n")  # they keep the section
 
 
 def _hoc(code, sec):
@@ -37,9 +40,7 @@ def _valid_location_works(sec):
     return _hoc("hook_fail_obj = new IClamp(hook_fail_seg)\n", sec)
 
 
-def test_rejected_point_process_location(capfd):
-    _template()
-    sec = h.Section(name="hook_fail_rejected")
+def test_rejected_point_process_location(sec, capfd):
     assert _valid_location_works(sec)
     capfd.readouterr()
     # The location hook rejects a Vector, constructing and in loc().
