@@ -96,9 +96,14 @@ void* symbol(const char* name) {
 
 bool bind_functions() {
 #ifdef NRNPYTHON_DYNAMICLOAD
-    library = nrnpy_open_libpython();
-    if (!library) {
-        return false;
+    // If the program NEURON runs in started Python, use that one: a libpython opened next to a
+    // python that contains its own is a second interpreter, waiting for the first one's GIL.
+    auto* const running = reinterpret_cast<int (*)()>(symbol("Py_IsInitialized"));
+    if (!running || !running()) {
+        library = nrnpy_open_libpython();
+        if (!library) {
+            return false;
+        }
     }
 #define X(ret, name, args)                                                    \
     py.name = reinterpret_cast<ret(*) args>(symbol(#name));                   \
@@ -123,8 +128,9 @@ constexpr int file_input = 257;
 constexpr auto bootstrap = R"py(
 import os, sys
 
-sys.executable = executable
-sys.argv = argv
+if executable:  # not in a program that started Python itself
+    sys.executable = executable
+    sys.argv = argv
 if neuron_parent and neuron_parent not in sys.path:
     sys.path.append(neuron_parent)
 basic_path = tuple(sys.path)
@@ -202,6 +208,7 @@ sys.meta_path.append(Facades)
 PyObject* launcher{};  // the bootstrap code's namespace
 wchar_t* saved_progname{};
 bool started{};
+bool host{};  // the program NEURON runs in started Python
 
 struct Gil {
     int state{py.PyGILState_Ensure()};
@@ -294,7 +301,8 @@ bool utf8_mode() {
 #endif
 }
 
-void initialize() {
+// Start CPython. Returns the path of the Python program.
+std::string initialize() {
     if (nrnpy_nositeflag) {
         if (auto* const flag = static_cast<int*>(symbol("Py_NoSiteFlag"))) {
             *flag = 1;
@@ -327,7 +335,11 @@ void initialize() {
     }
     py.Py_SetProgramName(saved_progname);
     py.Py_Initialize();
+    return pyexe;
+}
 
+void run_bootstrap(std::string const& pyexe) {
+    Gil gil{};
     launcher = py.PyDict_New();
     auto const set = [](const char* name, PyObject* value) {
         py.PyDict_SetItemString(launcher, name, value);
@@ -356,9 +368,8 @@ bool start() {
             unavailable = true;
             return false;
         }
-        if (!py.Py_IsInitialized()) {
-            initialize();
-        }
+        host = py.Py_IsInitialized();
+        run_bootstrap(host ? std::string{} : initialize());
         started = true;
     }
     return true;
@@ -501,7 +512,7 @@ void nrnpython_statement() {
         bool const first = !started;
         if (start()) {
             Gil gil{};
-            if (first) {
+            if (first && !host) {
                 call_or_print("set_path", "");
             }
             ok = run_string(hoc_gargstr(1)) == 0;
