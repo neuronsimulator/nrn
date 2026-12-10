@@ -87,8 +87,8 @@ extern void set_seed(double);
 extern int nrn_matrix_cnt_;          // defined in treeset.cpp
 extern NRN_DLLSYM int diam_changed;  // defined in cabcode.cpp
 extern int tree_changed;             // defined in cabcode.cpp
-extern size_t nrn_data_changed;      // defined in container.cpp
 extern size_t nrn_sections_changed;  // defined in cabcode.cpp
+extern size_t nrn_data_changed;      // defined in container.cpp
 // ctypes (rxd, gui2) looks these up by C name. MSVC C++ mangles data.
 #ifdef __cplusplus
 extern "C" {
