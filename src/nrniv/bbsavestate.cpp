@@ -596,13 +596,34 @@ static void destruct(void* v) {
     delete ss;
 }
 
+// Makes io the BBSaveState's f and owns it. However the scope is left, a HOC
+// error (hoc_execerr_ext throws) included, io is deleted and f is put back.
+class FScope {
+  public:
+    FScope(BBSaveState* ss, BBSS_IO* io)
+        : ss_(ss)
+        , prev_(ss->f)
+        , io_(io) {
+        ss_->f = io;
+    }
+    ~FScope() {
+        ss_->f = prev_;
+    }
+    FScope(const FScope&) = delete;
+    FScope& operator=(const FScope&) = delete;
+
+  private:
+    BBSaveState* ss_;
+    BBSS_IO* prev_;
+    std::unique_ptr<BBSS_IO> io_;
+};
+
 static double save(void* v) {
     usebin_ = 0;
     BBSaveState* ss = (BBSaveState*) v;
-    BBSS_IO* io = new BBSS_TxtFileOut(gargstr(1));
-    io->d(1, nrn_threads->_t);  // save time
-    ss->apply(io);
-    delete io;
+    FScope scope(ss, new BBSS_TxtFileOut(gargstr(1)));
+    ss->f->d(1, nrn_threads->_t);  // save time
+    ss->apply(ss->f);
     return 1.;
 }
 
@@ -628,13 +649,12 @@ static void bbss_restore_begin() {
 static double restore(void* v) {
     usebin_ = 0;
     BBSaveState* ss = (BBSaveState*) v;
-    BBSS_IO* io = new BBSS_TxtFileIn(gargstr(1));
-    io->d(1, t);
+    FScope scope(ss, new BBSS_TxtFileIn(gargstr(1)));
+    ss->f->d(1, t);
     nrn_threads->_t = t;  // single thread assumption here
 
     bbss_restore_begin();
-    ss->apply(io);
-    delete io;
+    ss->apply(ss->f);
     bbss_restore_done(0);
     return 1.;
 }
@@ -692,10 +712,8 @@ static double save_test(void* v) {
     for (int i = 0; i < len; ++i) {
         char fn[200];
         Sprintf(fn, "bbss_out/tmp.%d.%d", gids[i], nrnmpi_myid);
-        BBSS_IO* io = new BBSS_TxtFileOut(fn);
-        ss->f = io;
+        FScope scope(ss, new BBSS_TxtFileOut(fn));
         ss->gidobj(gids[i]);
-        delete io;
     }
     if (len) {
         free(gids);
@@ -803,21 +821,17 @@ void bbss_restore_global(void* bbss, char* buffer,
 void bbss_save(void* bbss, int gid, char* buffer, int sz) {
     usebin_ = 1;
     BBSaveState* ss = (BBSaveState*) bbss;
-    BBSS_IO* io = new BBSS_BufferOut(buffer, sz);
-    ss->f = io;
+    FScope scope(ss, new BBSS_BufferOut(buffer, sz));
     ss->gidobj(gid);
-    delete io;
 }
 void bbss_restore(void* bbss, int gid, int ngroup, char* buffer, int sz) {
     usebin_ = 1;
     BBSaveState* ss = (BBSaveState*) bbss;
-    BBSS_IO* io = new BBSS_BufferIn(buffer, sz);
-    ss->f = io;
+    FScope scope(ss, new BBSS_BufferIn(buffer, sz));
     for (int i = 0; i < ngroup; ++i) {
         ss->gidobj(gid);
         t = nrn_threads->_t;
     }
-    delete io;
 }
 void bbss_save_done(void* bbss) {
     BBSaveState* ss = (BBSaveState*) bbss;
@@ -914,14 +928,12 @@ static double restore_test(void* v) {
     for (int i = 0; i < len; ++i) {
         char fn[200];
         Sprintf(fn, "in/tmp.%d", gids[i]);
-        BBSS_IO* io = new BBSS_TxtFileIn(fn);
-        ss->f = io;
+        FScope scope(ss, new BBSS_TxtFileIn(fn));
         int ngroup;
         ss->f->i(ngroup);
         for (int j = 0; j < ngroup; ++j) {
             ss->gidobj(gids[i]);
         }
-        delete io;
     }
     if (len) {
         free(gids);
@@ -1469,7 +1481,8 @@ void BBSaveState::del_pp2de() {
     del_presyn_info();
 }
 
-BBSaveState::BBSaveState() {
+BBSaveState::BBSaveState()
+    : f(nullptr) {
     pycell_name2sec_maps_clear();
     if (!ssi) {
         ssi_def();
@@ -1484,7 +1497,15 @@ BBSaveState::~BBSaveState() {
 void BBSaveState::apply(BBSS_IO* io) {
     f = io;
     bbss = this;
-    core();
+    try {
+        core();
+    } catch (...) {
+        // A HOC error part way leaves what init() built (finish() did not run),
+        // and mk_pp2de asserts on it at the next save. io is the caller's.
+        del_pp2de();
+        base2spgid.reset();
+        throw;
+    }
 };
 
 void BBSaveState::core() {
@@ -1529,6 +1550,18 @@ static void release_cell(Object* obj) {
         hoc_obj_unref(obj);
     }
 }
+
+// Releases the cell on every way out of a scope, a HOC error included.
+struct CellRelease {
+    explicit CellRelease(Object* o)
+        : obj(o) {}
+    ~CellRelease() {
+        release_cell(obj);
+    }
+    CellRelease(const CellRelease&) = delete;
+    CellRelease& operator=(const CellRelease&) = delete;
+    Object* obj;
+};
 
 static void base2spgid_item(int spgid, Object* obj) {
     int base = spgid % 10000000;
@@ -1600,6 +1633,7 @@ int BBSaveState::counts(int** gids, int** cnts) {
         }
         delete f;
         f = nullptr;
+        del_pp2de();
         throw;
     }
     delete f;
@@ -1629,31 +1663,27 @@ int BBSaveState::counts(int** gids, int** cnts) {
 void BBSaveState::gid2buffer(int gid, char* buffer, int size) {
     if (f) {
         delete f;
+        f = nullptr;
     }
-    f = new BBSS_BufferOut(buffer, size);
-    Object* obj = nrn_gid2obj(gid);
-    gidobj(gid, obj);
-    release_cell(obj);
-    delete f;
-    f = 0;
+    FScope scope(this, new BBSS_BufferOut(buffer, size));
+    CellRelease cell(nrn_gid2obj(gid));
+    gidobj(gid, cell.obj);
 }
 
 // a gid item for first phase of reading
 void BBSaveState::buffer2gid(int gid, char* buffer, int size) {
     if (f) {
         delete f;
+        f = nullptr;
     }
-    f = new BBSS_BufferIn(buffer, size);
-    Object* obj = nrn_gid2obj(gid);
-    gidobj(gid, obj);
-    release_cell(obj);
-    delete f;
-    f = 0;
+    FScope scope(this, new BBSS_BufferIn(buffer, size));
+    CellRelease cell(nrn_gid2obj(gid));
+    gidobj(gid, cell.obj);
 }
 
 static void cb_gidobj(int gid, Object* obj) {
+    CellRelease cell(obj);
     bbss->gidobj(gid, obj);
-    release_cell(obj);
 }
 
 void BBSaveState::gids() {
@@ -1675,8 +1705,8 @@ void BBSaveState::gidobj(int basegid) {
     nrn_assert(spgiditer != base2spgid->end());
     spgid = spgiditer->second;
     obj = nrn_gid2obj(spgid);
+    CellRelease cell(obj);
     gidobj(spgid, obj);
-    release_cell(obj);
 }
 
 void BBSaveState::gidobj(int gid, Object* obj) {
@@ -1708,12 +1738,9 @@ int BBSaveState::cellsize(Object* c) {
     }
     int cnt = -1;
     if (f->type() == BBSS_IO::OUT) {
-        BBSS_IO* sav = f;
-        f = new BBSS_Cnt();
+        FScope scope(this, new BBSS_Cnt());
         cell(c);
         cnt = ((BBSS_Cnt*) f)->bytecnt();
-        delete f;
-        f = sav;
     }
     if (debug) {
         Sprintf(dbuf, "Leave cellsize(%s)", hoc_object_name(c));
