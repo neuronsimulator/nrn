@@ -32,6 +32,7 @@
 #include "rot3band.h"
 #include "nrniv_mf.h"
 #include "nrnoc2iv.h"
+#include "nrnpy_hooks.h"
 #include "objcmd.h"
 #include "idraw.h"
 #include "hocmark.h"
@@ -295,11 +296,12 @@ Object** nrniv_sh_nearest_seg(void* v) {
         ShapeSection* ssec = NULL;
         double d = ss->nearest(*getarg(1), *getarg(2));
         ssec = ss->selected();
+        nrnpy_need_hook(nrnpy_seg_from_sec_x);
         if (d < 1e15 && nrnpy_seg_from_sec_x && ssec) {
             d = ss->arc_selected();
-            obj = (*nrnpy_seg_from_sec_x)(ssec->section(), d);
+            obj = nrnpy_call(nrnpy_seg_from_sec_x, ssec->section(), d);
+            --obj->refcount;
         }
-        --obj->refcount;
     }
 #endif
     return hoc_temp_objptr(obj);
@@ -313,11 +315,12 @@ Object** nrniv_sh_selected_seg(void* v) {
         ShapeScene* ss = (ShapeScene*) v;
         ShapeSection* ssec = NULL;
         ssec = ss->selected();
+        nrnpy_need_hook(nrnpy_seg_from_sec_x);
         if (nrnpy_seg_from_sec_x && ssec) {
             double d = ss->arc_selected();
-            obj = (*nrnpy_seg_from_sec_x)(ssec->section(), d);
+            obj = nrnpy_call(nrnpy_seg_from_sec_x, ssec->section(), d);
+            --obj->refcount;
         }
-        --obj->refcount;
     }
 #endif
     return hoc_temp_objptr(obj);
