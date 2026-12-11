@@ -9,6 +9,7 @@ objects in sys.modules, not files: a compiled ``hoc`` module next to a
 """
 import sys
 import types
+from importlib.machinery import ModuleSpec
 
 _NAMES = ("hoc", "nrn", "_neuron_section")
 
@@ -100,6 +101,12 @@ def _hoc_module(h, legacy=None):
     from .object import _HocClassMeta
 
     hoc = types.ModuleType("hoc", "HOC object types for the neuron package.")
+    # importlib.util.find_spec("neuron.hoc") raises ValueError without a spec, and
+    # `import hoc` in nrniv -python raises ImportError if the spec has no loader.
+    loader = types.SimpleNamespace(
+        create_module=lambda spec: hoc, exec_module=lambda module: None
+    )
+    hoc.__spec__ = ModuleSpec("neuron.hoc", loader)
     hoc.HocObject = _hoc_object_class(h, legacy)
     hoc.HocClass = _HocClassMeta
 
