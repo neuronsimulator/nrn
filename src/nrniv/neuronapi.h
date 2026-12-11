@@ -38,6 +38,9 @@ typedef struct ShapePlotInterface ShapePlotInterface;
  * a foreign ABI must use the return channel.) */
 typedef const char* (*nrn_component_func)(Object*, Symbol*, int nindex, int isfunc);
 typedef const char* (*nrn_component_asgn_func)(Object*);
+typedef char* (*nrn_section_owner_name_func)(Section*);
+typedef Object* (*nrn_section_owner_cell_func)(Section*);
+typedef int (*nrn_section_owner_cell_equals_func)(Section*, Object*);
 
 typedef enum {
     STACK_IS_STR = 1,
@@ -60,6 +63,15 @@ NRN_DLLSYM void nrn_stdout_redirect(int (*myprint)(int, char*));
  * Sections
  ****************************************/
 NRN_DLLSYM Section* nrn_section_new(const char* name);
+NRN_DLLSYM bool nrn_section_owner_hooks_set(nrn_section_owner_name_func name,
+                                            nrn_section_owner_cell_func cell,
+                                            nrn_section_owner_cell_equals_func cell_equals,
+                                            char* error_msg,
+                                            size_t error_msg_size);
+NRN_DLLSYM bool nrn_section_owner_hooks_clear(char* error_msg, size_t error_msg_size);
+NRN_DLLSYM Section* nrn_section_new_owned(void* owner);
+NRN_DLLSYM void* nrn_section_owner_get(Section* sec);
+NRN_DLLSYM void nrn_section_owned_release(Section* sec);
 NRN_DLLSYM void nrn_section_connect(Section* child_sec,
                                     double child_x,
                                     Section* parent_sec,
@@ -99,6 +111,7 @@ NRN_DLLSYM int nrn_segment_mechanisms(Section* sec, double x, Symbol** mechanism
 NRN_DLLSYM void nrn_rangevar_push(Symbol* sym, Section* sec, double x);
 NRN_DLLSYM double nrn_rangevar_get(Symbol* sym, Section* sec, double x);
 NRN_DLLSYM const size_t* nrn_data_change_counter(void);
+NRN_DLLSYM double* nrn_rangevar_ptr_or_null(Symbol* sym, Section* sec, double x);
 NRN_DLLSYM void nrn_rangevar_set(Symbol* sym, Section* sec, double x, double value);
 NRN_DLLSYM int nrn_rangevar_get_nothrow(Symbol* sym,
                                         Section* sec,
@@ -116,6 +129,11 @@ NRN_DLLSYM int nrn_rangevar_set_nothrow(Symbol* sym,
                                         double value,
                                         char* error_msg,
                                         size_t error_msg_size);
+NRN_DLLSYM int nrn_rangevar_set_all(Symbol* sym,
+                                    Section* sec,
+                                    double value,
+                                    char* error_msg,
+                                    size_t error_msg_size);
 NRN_DLLSYM int nrn_rangevar_push_nothrow(Symbol* sym,
                                          Section* sec,
                                          double x,
@@ -223,6 +241,7 @@ NRN_DLLSYM Symbol* nrn_symbol_table_iterator_next(SymbolTableIterator* st);
 NRN_DLLSYM int nrn_symbol_table_iterator_done(SymbolTableIterator* st);
 NRN_DLLSYM int nrn_vector_capacity(const Object* vec);
 NRN_DLLSYM double* nrn_vector_data(Object* vec);
+NRN_DLLSYM const size_t* nrn_vector_change_counter(Object* vec);
 NRN_DLLSYM double nrn_property_get(const Object* obj, const char* name);
 NRN_DLLSYM double nrn_property_array_get(const Object* obj, const char* name, int i);
 NRN_DLLSYM void nrn_property_set(Object* obj, const char* name, double value);

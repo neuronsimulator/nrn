@@ -286,6 +286,8 @@ static void* s_cons(Object*) {
 static void s_destruct(void* v) {
 #if HAVE_IV
     Resource::unref((RangeVarPlot*) v);
+#else
+    delete static_cast<RangeVarPlot*>(v);  // only the HOC object has it
 #endif
 }
 

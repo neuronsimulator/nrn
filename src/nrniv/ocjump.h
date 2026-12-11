@@ -1,4 +1,11 @@
 #pragma once
+#include <cstddef>
+#include <cstring>
+#include <exception>
+#ifdef __GLIBCXX__
+#include <cxxabi.h>
+#endif
+
 union Inst;
 struct Object;
 union Objectdata;
@@ -25,6 +32,34 @@ struct try_catch_depth_increment {
         --nrn_try_catch_nest_depth;
     }
 };
+
+/// Call f. False if it threw anything; error is the text then. The unwinding of a cancelled thread
+/// is not an error and goes on.
+template <typename F>
+bool nrn_nothrow(F const& f, char* error = nullptr, std::size_t size = 0) {
+    auto const report = [&](char const* text) {
+        if (error && size) {
+            std::strncpy(error, text, size - 1);
+            error[size - 1] = '\0';
+        }
+        return false;
+    };
+    if (error && size) {
+        error[0] = '\0';
+    }
+    try {
+        f();
+        return true;
+#ifdef __GLIBCXX__
+    } catch (abi::__forced_unwind const&) {
+        throw;
+#endif
+    } catch (std::exception const& e) {
+        return report(e.what());
+    } catch (...) {
+        return report("Unknown exception occurred");
+    }
+}
 
 struct ObjectContext {
     ObjectContext(Object*);

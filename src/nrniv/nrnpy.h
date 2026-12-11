@@ -5,9 +5,8 @@
 #include <string_view>
 #include <vector>
 /**
- * Declarations of global symbols in NEURON that have to be populated with python-version-specific
- * values when dynamic Python is enabled. These are set by the nrnpython_reg_real function, and
- * defined in nrnpy.cpp.
+ * The functions and hooks with which HOC and the simulator call Python. The Python interface sets
+ * most of them when it is imported; nrnpy_launch.cpp sets the launcher's. Defined in nrnpy.cpp.
  */
 struct Object;
 // Back-compat pointer filled from methods.hoccommand_exec. MOD VERBATIM
@@ -24,10 +23,10 @@ struct Symbol;
 class IvocVect;
 namespace neuron::python {
 /**
- * @brief Collection of pointers to functions with python-version-specific implementations.
+ * @brief Collection of pointers to the functions with which NEURON calls Python.
  *
- * When dynamic Python is enabled, these are filled in from libnrnpython.abi3 and then
- * called from python-version-agnostic code inside NEURON.
+ * The interface writes some of them at their byte offsets, so a field is not removed or moved
+ * while it does: hpoasgn and py2n_component are unused (the component hooks replace them).
  */
 struct impl_ptrs {
     Object* (*callable_with_args)(Object*, int narg){};
@@ -68,17 +67,10 @@ struct impl_ptrs {
         }
     }
 };
-/**
- * @brief Collection of pointers to functions with python-version-specific implementations.
- *
- * This is defined in nrnpy.cpp.
- */
 extern impl_ptrs methods;
 }  // namespace neuron::python
 
-// DYNAMIC Python: these live in nrniv.dll and libnrnpythonX.Y.dll assigns them.
 extern NRN_DLLSYM Symbol* nrnpy_pyobj_sym_;
-extern NRN_DLLSYM std::vector<const char*> py_exposed_classes;
 extern NRN_DLLSYM std::string nrnpy_pyexe;
 extern NRN_DLLSYM int nrnpy_nositeflag;
 extern NRN_DLLSYM int hoc_max_builtin_class_id;
@@ -99,7 +91,6 @@ extern NRN_DLLSYM Object* (*nrnpy_rvp_rxd_to_callable)(Object*);
 extern NRN_DLLSYM int (*nrnpy_nrncore_enable_value_p_)();
 extern NRN_DLLSYM int (*nrnpy_nrncore_file_mode_value_p_)();
 extern NRN_DLLSYM char* (*nrnpy_nrncore_arg_p_)(double);
-extern NRN_DLLSYM void (*nrnpy_reg_mech_p_)(int);
 extern NRN_DLLSYM int (*nrnpy_ob_is_seg)(Object*);
 extern NRN_DLLSYM Object* (*nrnpy_seg_from_sec_x)(Section*, double);
 extern NRN_DLLSYM Section* (*nrnpy_o2sec_p_)(Object*);

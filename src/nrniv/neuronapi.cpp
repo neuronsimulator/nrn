@@ -2,9 +2,11 @@
 
 #include "../../nrnconf.h"
 #include "hocdec.h"
+#include "ivocvect.h"
 #include "membfunc.h"
 #include "oc_ansi.h"
 #include "cabcode.h"
+#include "code.h"
 #include "nrniv_mf.h"
 #include "nrnmpi.h"
 #include "nrnmpiuse.h"
@@ -14,6 +16,7 @@
 #include "nrn_ansi.h"
 #include "section.h"
 #include "shapeplt.h"
+#include <array>
 #include <cstring>
 #include <exception>
 #include <cstdio>
@@ -51,11 +54,16 @@ extern int nrn_nobanner_;
 extern int diam_changed;
 extern int nrn_try_catch_nest_depth;
 extern int hoc_execerror_messages;
+extern char** nrn_global_argv;
+extern NRN_DLLSYM int hoc_max_builtin_class_id;
 extern "C" NRN_DLLSYM void nrnpy_set_pr_etal(int (*cbpr_stdoe)(int, char*), int (*cbpass)());
 int ivocmain_session(int, const char**, const char**, int start_session);
 void simpleconnectsection();
 extern Object* hoc_newobj1(Symbol*, int);
 extern void hoc_unref_defer();
+extern NRN_DLLSYM char* (*nrnpy_pysec_name_p_)(Section*);
+extern NRN_DLLSYM Object* (*nrnpy_pysec_cell_p_)(Section*);
+extern NRN_DLLSYM int (*nrnpy_pysec_cell_equals_p_)(Section*, Object*);
 extern std::tuple<int, const char**> nrn_mpi_setup(int argc, const char** argv);
 extern std::size_t nrn_kschan_symbols_changed;
 
@@ -88,17 +96,30 @@ bool nrn_template_set_component_hooks(Symbol* template_sym,
  ****************************************/
 
 int nrn_init(int argc, const char** argv) {
+    if (nrn_global_argv) {
+        return 0;  // NEURON is running: nrniv, or another client of this API, started it
+    }
     nrn_nobanner_ = 1;
     auto [final_argc, final_argv] = nrn_mpi_setup(argc, argv);
     errno = 0;
     return ivocmain_session(final_argc, final_argv, nullptr, 0);
 }
 
+static int (*stdout_callback)(int, char*);
+
+static int print_at_top_level(int stream, char* message) {
+    // It may call HOC, as any other callback, also when a template's method prints.
+    ObjectContext const top_level{nullptr};
+    return stdout_callback(stream, message);
+}
+
 void nrn_stdout_redirect(int (*myprint)(int, char*)) {
     // the first argument of myprint is an integer indicating the output stream
     // if the int is 1, then stdout, else stderr
     // the char* is the message to display
-    nrnpy_set_pr_etal(myprint, nullptr);
+    std::fflush(stdout);  // what HOC has printed comes first
+    stdout_callback = myprint;
+    nrnpy_set_pr_etal(myprint ? print_at_top_level : nullptr, nullptr);
 }
 
 /****************************************
@@ -116,6 +137,113 @@ Section* nrn_section_new(char const* const name) {
     hoc_top_level_data[symbol->u.oboff].psecitm = pitm;
     new_sections(nullptr, symbol, pitm, 1);
     return (*pitm)->element.sec;
+}
+
+// The hooks installed with nrn_section_owner_hooks_set. Sections are created
+// only while these are the installed hooks: another provider's (NEURON's
+// Python module installs its own) would read our owners as its objects.
+static nrn_section_owner_name_func capi_owner_name;
+static nrn_section_owner_cell_func capi_owner_cell;
+static nrn_section_owner_cell_equals_func capi_owner_cell_equals;
+
+static bool capi_owner_hooks_installed() {
+    return capi_owner_name && nrnpy_pysec_name_p_ == capi_owner_name &&
+           nrnpy_pysec_cell_p_ == capi_owner_cell &&
+           nrnpy_pysec_cell_equals_p_ == capi_owner_cell_equals;
+}
+
+// Is there a section owned through the hooks, by any provider?
+static bool owned_sections_exist() {
+    hoc_Item* qsec;
+    ITERATE(qsec, section_list) {
+        Section* sec = hocSEC(qsec);
+        if (sec->prop && sec->prop->dparam[PROP_PY_INDEX].get<void*>()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool owner_hooks_fail(char* error_msg, size_t error_msg_size, const char* message) {
+    if (error_msg && error_msg_size) {
+        std::strncpy(error_msg, message, error_msg_size - 1);
+        error_msg[error_msg_size - 1] = '\0';
+    }
+    return false;
+}
+
+bool nrn_section_owner_hooks_set(nrn_section_owner_name_func name,
+                                 nrn_section_owner_cell_func cell,
+                                 nrn_section_owner_cell_equals_func cell_equals,
+                                 char* error_msg,
+                                 size_t error_msg_size) {
+    if (!name || !cell || !cell_equals) {
+        return owner_hooks_fail(error_msg,
+                                error_msg_size,
+                                "all three section owner hooks are required");
+    }
+    // The hooks are global. Refuse to replace another provider's (NEURON's own
+    // Python module installs them), whose sections would then be misread.
+    if ((nrnpy_pysec_name_p_ && nrnpy_pysec_name_p_ != name) ||
+        (nrnpy_pysec_cell_p_ && nrnpy_pysec_cell_p_ != cell) ||
+        (nrnpy_pysec_cell_equals_p_ && nrnpy_pysec_cell_equals_p_ != cell_equals)) {
+        return owner_hooks_fail(error_msg,
+                                error_msg_size,
+                                "section owner hooks are already installed by another provider");
+    }
+    nrnpy_pysec_name_p_ = capi_owner_name = name;
+    nrnpy_pysec_cell_p_ = capi_owner_cell = cell;
+    nrnpy_pysec_cell_equals_p_ = capi_owner_cell_equals = cell_equals;
+    return true;
+}
+
+bool nrn_section_owner_hooks_clear(char* error_msg, size_t error_msg_size) {
+    // Whoever installed them: an interface that replaces NEURON's Python module
+    // (nrniv -python) takes over its hooks this way.
+    if (owned_sections_exist()) {
+        return owner_hooks_fail(error_msg,
+                                error_msg_size,
+                                "owned sections exist; release them first");
+    }
+    nrnpy_pysec_name_p_ = capi_owner_name = nullptr;
+    nrnpy_pysec_cell_p_ = capi_owner_cell = nullptr;
+    nrnpy_pysec_cell_equals_p_ = capi_owner_cell_equals = nullptr;
+    return true;
+}
+
+Section* nrn_section_new_owned(void* owner) {
+    // A section owned by an interface object, as NEURON's Python module creates its own:
+    // no HOC symbol, owner stored in dparam[PROP_PY_INDEX]; the name and cell
+    // come from the hooks.
+    if (!owner || !capi_owner_hooks_installed()) {
+        return nullptr;
+    }
+    Section* sec = section_new_owned(owner);
+    nrnpy_pysecname2sec_add(sec);
+    return sec;
+}
+
+void* nrn_section_owner_get(Section* sec) {
+    if (sec && sec->prop) {
+        return sec->prop->dparam[PROP_PY_INDEX].get<void*>();
+    }
+    return nullptr;
+}
+
+void nrn_section_owned_release(Section* sec) {
+    // Called when the owner is destroyed; mirrors the Python module's section
+    // deallocation. Frees the section, or drops the reference HOC's
+    // delete_section kept if it was deleted from HOC first.
+    if (!sec) {
+        return;
+    }
+    if (sec->prop && sec->prop->dparam[PROP_PY_INDEX].get<void*>()) {
+        nrnpy_pysecname2sec_remove(sec);
+        sec->prop->dparam[PROP_PY_INDEX] = nullptr;
+        sec_free(sec->prop->dparam[8].get<hoc_Item*>());
+    } else if (!sec->prop) {
+        section_unref(sec);
+    }
 }
 
 void nrn_section_connect(Section* child_sec, double child_x, Section* parent_sec, double parent_x) {
@@ -219,6 +347,12 @@ void nrn_nseg_set(Section* const sec, const int nseg) {
 }
 
 void nrn_segment_diam_set(Section* const sec, const double x, const double diam) {
+    if (sec && sec->recalc_area_ && sec->npt3d) {
+        // As nrn_rangevar_set (#3921): derive the segment diameters from pending 3-d points
+        // first, or the other segments keep stale ones. Without 3-d points nothing is pending
+        // that this write would lose, and a 0 diameter keeps its error for the next read.
+        nrn_area_ri_no_diam_error(sec);
+    }
     Node* const node = node_exact(sec, x);
     // TODO: this is fine if no 3D points; does it work if there are 3D points?
     for (auto prop = node->prop; prop; prop = prop->next) {
@@ -279,6 +413,39 @@ int nrn_segment_mechanisms(Section* const sec,
 
 const size_t* nrn_data_change_counter(void) {
     return &nrn_data_changed;
+}
+
+double* nrn_rangevar_ptr_or_null(Symbol* sym, Section* sec, double x) {
+    try {
+        if (!sym || sym->type != RANGEVAR || !sec || !sec->prop || !sec->pnode || sec->nnode <= 1 ||
+            !(0.0 < x && x < 1.0)) {
+            return nullptr;
+        }
+        // Null while an nseg change with keep_nseg_parm(0) frees the nodes one
+        // by one, which can run Python.
+        Node* const nd = sec->pnode[node_index(sec, x)];
+        if (!nd) {
+            return nullptr;
+        }
+        if (sym->u.rng.type == VINDEX) {
+            auto handle = nd->v_handle();
+            return handle ? static_cast<double*>(handle) : nullptr;
+        }
+        // diam's writes have side effects; extracellular and fast_imem values
+        // and object-dataspace mechanisms are not in the counted storage.
+        if (sym->u.rng.type == MORPHOLOGY || sym->u.rng.type == EXTRACELL ||
+            sym->u.rng.type == IMEMFAST || sym->subtype == NRNPOINTER || is_array(*sym)) {
+            return nullptr;
+        }
+        Prop* const m = nrn_mechanism(sym->u.rng.type, nd);
+        if (!m || m->ob) {
+            return nullptr;
+        }
+        auto handle = m->param_handle_legacy(sym->u.rng.index);
+        return handle ? static_cast<double*>(handle) : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 double nrn_rangevar_get(Symbol* sym, Section* sec, double x) {
@@ -477,6 +644,110 @@ int nrn_rangevar_set_nothrow(Symbol* sym,
             error_msg[error_msg_size - 1] = '\0';
         }
         return 1;
+    }
+}
+
+namespace {
+// The parent's node at sec's connected end, found as nrn_parent_info does,
+// from the parent's current nodes and without changing anything. While the
+// parent's nseg change frees its old nodes, sec->parentnode can be one of them.
+Node* current_parent_node(Section* sec) {
+    for (Section* psec = sec->parentsec; psec; sec = psec, psec = sec->parentsec) {
+        if (!psec->prop) {
+            return nullptr;
+        }
+        double const x = nrn_connection_position(sec);
+        if (x != nrn_section_orientation(psec)) {
+            if (!psec->pnode) {
+                return nullptr;
+            }
+            return (x == 0.0 || x == 1.0) ? psec->pnode[psec->nnode - 1]
+                                          : psec->pnode[node_index(psec, x)];
+        }
+    }
+    return sec->parentnode;
+}
+}  // namespace
+
+int nrn_rangevar_set_all(Symbol* sym,
+                         Section* sec,
+                         double value,
+                         char* error_msg,
+                         size_t error_msg_size) {
+    if (error_msg && error_msg_size) {
+        error_msg[0] = '\0';
+    }
+    auto fail = [&](const std::string& message) {
+        if (error_msg && error_msg_size) {
+            std::strncpy(error_msg, message.c_str(), error_msg_size - 1);
+            error_msg[error_msg_size - 1] = '\0';
+        }
+        return 1;
+    };
+    try {
+        if (!sym || sym->type != RANGEVAR) {
+            return fail("not a range variable");
+        }
+        if (!sec || !sec->prop) {
+            return fail("section was deleted");
+        }
+        if (is_array(*sym)) {
+            return fail(std::string(sym->name) + ": missing index");
+        }
+        int const type = sym->u.rng.type;
+        if (type == IMEMFAST) {
+            // nrn_rangeconst would raise a HOC error.
+            return fail("i_membrane_ cannot be assigned a value");
+        }
+        if (type == MORPHOLOGY && !can_change_morph(sec)) {
+            // nrn_rangeconst would write nothing.
+            return fail("diam cannot be changed while pt3dconst is set");
+        }
+        // Check every node nrn_rangeconst writes before it writes any: it
+        // raises a HOC error at the first segment it cannot write. A node is
+        // null while an nseg change with keep_nseg_parm(0) frees the nodes one
+        // by one, which can run Python.
+        if (!sec->pnode) {
+            return fail("the section's nodes are being changed");
+        }
+        for (int i = 0; i < sec->nnode; ++i) {
+            if (!sec->pnode[i]) {
+                return fail("the section's nodes are being changed");
+            }
+        }
+        if (type == VINDEX) {
+            // v is also written at the connected end, a node of the parent. As
+            // node_ptr does, set up the topology first if it is pending.
+            if (tree_changed) {
+                setup_topology();
+            }
+            if (!sec->parentnode || sec->parentnode != current_parent_node(sec)) {
+                return fail("the parent's nodes are being changed");
+            }
+        } else {
+            for (int i = 0; i < sec->nnode - 1; ++i) {
+                int err = 0;
+                auto const handle = nrnpy_dprop(sym, 0, sec, i, &err);
+                if (handle.is_invalid_handle()) {
+                    return fail(std::string(sym->name) +
+                                (err == 2 ? ": POINTER is not set in every segment"
+                                          : ": mechanism is not inserted in every segment"));
+                }
+                if (!handle.holds<double*>()) {
+                    return fail(std::string(sym->name) + ": opaque pointer has no numeric value");
+                }
+            }
+        }
+        // As HOC's sec.name = value: the geometry is not brought up to date
+        // first (that can fail for a diam <= 0), since every segment is written.
+        double d = value;
+        nrn_rangeconst(sec,
+                       sym,
+                       neuron::container::data_handle<double>{neuron::container::do_not_search, &d},
+                       0);
+        return 0;
+    } catch (const std::exception& e) {
+        return fail(e.what());
     }
 }
 
@@ -978,31 +1249,14 @@ int nrn_object_new_nothrow(Symbol* sym,
     // caller (ctypes, MATLAB, ...) does not have a C++ exception propagate
     // across the FFI boundary. On success returns 0 with *result set; on error
     // returns nonzero with *result NULL and error_msg populated.
-    if (error_msg && error_msg_size > 0) {
-        error_msg[0] = '\0';
-    }
+    Object* object{};
+    bool const ok = nrn_nothrow([&] { object = OcJump::newobj_throw_on_exception(sym, narg); },
+                                error_msg,
+                                error_msg_size);
     if (result) {
-        *result = nullptr;
+        *result = object;
     }
-    try {
-        Object* obj = OcJump::newobj_throw_on_exception(sym, narg);
-        if (result) {
-            *result = obj;
-        }
-        return 0;
-    } catch (const std::exception& e) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, neuron::oc::safe_what(e), error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        return 1;
-    } catch (...) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, "Unknown exception occurred", error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        return 1;
-    }
+    return !ok;
 }
 
 Symbol* nrn_method_symbol(const Object* obj, char const* const name) {
@@ -1019,64 +1273,49 @@ void nrn_function_call(Symbol* sym, int narg) {
     OcJump::execute_throw_on_exception(sym, narg);
 }
 
+static bool call_method(Object* obj,
+                        Symbol* method_sym,
+                        int narg,
+                        char* error_msg,
+                        size_t error_msg_size,
+                        HocReturnType* type) {
+    // obj may not outlive the call.
+    bool const builtin = obj->ctemplate->id <= hoc_max_builtin_class_id;
+    auto const outer = hoc_return_type_code;
+    if (type) {
+        hoc_return_type_code = HocReturnType::floating;
+    }
+    bool const ok = nrn_nothrow([&] { OcJump::execute_throw_on_exception(obj, method_sym, narg); },
+                                error_msg,
+                                error_msg_size);
+    if (type) {
+        // After a method in HOC it is of what that called.
+        *type = builtin ? hoc_return_type_code : HocReturnType::floating;
+        hoc_return_type_code = outer;
+    }
+    // Release the temporary object HOC kept alive during the call (hoc_pop_defer),
+    // as the Python binding does after each call; the result has its own reference.
+    hoc_unref_defer();
+    return ok;
+}
+
 int nrn_method_call_nothrow(Object* obj,
                             Symbol* method_sym,
                             int narg,
                             char* error_msg,
                             size_t error_msg_size) {
-    // Initialize error message buffer
-    if (error_msg && error_msg_size > 0) {
-        error_msg[0] = '\0';
-    }
-
-    int status = 0;
-    try {
-        OcJump::execute_throw_on_exception(obj, method_sym, narg);
-    } catch (const std::exception& e) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, neuron::oc::safe_what(e), error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        status = 1;
-    } catch (...) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, "Unknown exception occurred", error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        status = 1;
-    }
-    // Release the temporary object HOC kept alive during the call (hoc_pop_defer),
-    // as the Python binding does after each call; the result has its own reference.
-    hoc_unref_defer();
-    return status;
+    // hoc_return_type_code stays as the method set it, for a caller that reads it.
+    return !call_method(obj, method_sym, narg, error_msg, error_msg_size, nullptr);
 }
 
 int nrn_function_call_nothrow(Symbol* sym, int narg, char* error_msg, size_t error_msg_size) {
-    // Initialize error message buffer
-    if (error_msg && error_msg_size > 0) {
-        error_msg[0] = '\0';
-    }
-
-    int status = 0;
-    try {
-        OcJump::execute_throw_on_exception(sym, narg);
-    } catch (const std::exception& e) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, neuron::oc::safe_what(e), error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        status = 1;
-    } catch (...) {
-        if (error_msg && error_msg_size > 0) {
-            strncpy(error_msg, "Unknown exception occurred", error_msg_size - 1);
-            error_msg[error_msg_size - 1] = '\0';
-        }
-        status = 1;
-    }
+    bool const ok = nrn_nothrow([&] { OcJump::execute_throw_on_exception(sym, narg); },
+                                error_msg,
+                                error_msg_size);
     // Release the temporary object HOC kept alive during the call (hoc_pop_defer),
     // as the Python binding does after each call; the result has its own reference.
     hoc_unref_defer();
-    return status;
+    return !ok;
 }
 
 void nrn_object_ref(Object* obj) {
@@ -1084,7 +1323,18 @@ void nrn_object_ref(Object* obj) {
 }
 
 void nrn_object_unref(Object* obj) {
-    hoc_obj_unref(obj);
+    // Deleting the object can run HOC, and Python: a template's unref() procedure. There is nobody
+    // to raise its error in, and it has been printed.
+    nrn_nothrow([&] {
+        OcJump::fpycall(
+            [](void* o, void*) -> void* {
+                hoc_obj_unref(static_cast<Object*>(o));
+                hoc_unref_defer();
+                return nullptr;
+            },
+            obj,
+            nullptr);
+    });
 }
 
 char const* nrn_class_name(const Object* obj) {
@@ -1238,6 +1488,11 @@ int nrn_vector_capacity(const Object* vec) {
 double* nrn_vector_data(Object* vec) {
     // TODO: throw exception if vec is not a Vector
     return vector_vec((IvocVect*) vec->u.this_pointer);
+}
+
+const size_t* nrn_vector_change_counter(Object* vec) {
+    // TODO: throw exception if vec is not a Vector
+    return &static_cast<IvocVect*>(vec->u.this_pointer)->changes();
 }
 
 namespace {
