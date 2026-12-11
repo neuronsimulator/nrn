@@ -18,6 +18,7 @@ foreach(
   property_element_ptr.cpp
   rangevar_get_diam.cpp
   rangevar_get_or_nan.cpp
+  rangevar_ptr_or_null.cpp
   raw_hoc_errors.cpp
   runtime_pythonobject_marshaling.cpp
   section_change_counter.cpp
