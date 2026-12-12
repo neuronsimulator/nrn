@@ -211,7 +211,8 @@ jobs:
             export HOMEBREW_NO_AUTO_UPDATE=1
             export HOMEBREW_NO_INSTALL_UPGRADE=1
             export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-            brew_pour_only doxygen bison ninja autoconf automake libtool
+            # automake 1.20 has no Intel bottle. The helper pours 1.18.1.
+            brew_pour_only doxygen bison ninja autoconf libtool
             bash ci/deps/install_macos15_intel_bottles.sh --with-ccache
             brew install --cask xquartz
           else

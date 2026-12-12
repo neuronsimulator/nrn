@@ -180,6 +180,9 @@ pour_bottle must macos15-intel-flex-2.6.4_2 macos15-intel-flex-2.6.4_2-tab flex
 pour_bottle must macos15-intel-bash-5.3.15 macos15-intel-bash-5.3.15-tab bash
 pour_bottle must macos15-intel-libomp-22.1.8 macos15-intel-libomp-22.1.8-tab libomp
 pour_bottle must macos15-intel-gcc-16.2.0 macos15-intel-gcc-16.2.0-tab gcc
+# Current automake has no Intel bottle. MUSIC autogen.sh needs one, and
+# building 1.20 from source is the next thing the Intel install would compile.
+pour_bottle must macos15-intel-automake-1.18.1_1 macos15-intel-automake-1.18.1_1-tab automake
 
 # mpich and open-mpi both install MPI compiler wrappers. Pour mpich, unlink
 # it, then pour open-mpi. That is the same end state as the old brew lines.
@@ -232,7 +235,7 @@ else
   exit 1
 fi
 
-for formula in gcc mpich open-mpi flex hwloc libevent pmix prrte bash libomp readline gettext; do
+for formula in gcc mpich open-mpi flex hwloc libevent pmix prrte bash libomp readline gettext automake; do
   if ! poured_from_bottle "${formula}"; then
     echo "error: ${formula} was not poured from a bottle" >&2
     exit 1

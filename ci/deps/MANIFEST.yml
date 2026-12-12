@@ -837,6 +837,37 @@ assets:
       xxhash--0.8.3.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
       this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
       sh.brew.tab annotation on homebrew/core/xxhash manifest 0.8.3.sonoma.
+  - id: macos15-intel-automake-1.18.1_1
+    file: automake--1.18.1_1.sequoia.bottle.tar.gz
+    sha256: b903bd0af0e9b92893627e57a9f2ba912741665bd66585fd5439325f6e333927
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of automake 1.18.1_1. Current automake 1.20 has
+      no Intel bottle, and the macOS MUSIC job runs autogen.sh. The sha256
+      is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/automake/blobs/sha256:b903bd0af0e9b92893627e57a9f2ba912741665bd66585fd5439325f6e333927).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-automake-1.18.1_1-tab beside it.
+  - id: macos15-intel-automake-1.18.1_1-tab
+    file: automake--1.18.1_1.sequoia.bottle.json
+    sha256: 6de12698512ca39f6a6b064df5d2113d3773691a6ac5381cb4f2981e119b1300
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for automake--1.18.1_1.sequoia.bottle.tar.gz, filename
+      automake--1.18.1_1.sequoia.bottle.json. brew load_tab reads
+      tags.sequoia.tab from this file to replace @@HOMEBREW_PREFIX@@
+      placeholders. Source is the sh.brew.tab annotation on
+      homebrew/core/automake manifest 1.18.1_1.sequoia.
   # --- P1: Windows installer toolchain ---
   - id: nsis-3.05
     file: nsis-3.05-setup.exe
