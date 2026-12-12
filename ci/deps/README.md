@@ -80,7 +80,7 @@ Hosted on **nrn-ci-deps** release **`ci-deps-v1`**:
 - `mpich_4.2.0-5.1_{amd64,arm64}.deb` + `libmpich12_4.2.0-5.1_{amd64,arm64}.deb` — Ubuntu 24.04 wheel tests (LP#2072338); `install_mpich_noble.sh` selects by `dpkg --print-architecture`
 - `ncurses-6.4.tar.gz` — Mac static termcap (`build_static_ncurses_osx.bash`) and the manylinux wheel image (`packaging/python/Dockerfile`). Wheels fetch BSD libedit.
 - `automake-1.16.5.tar.xz` — Ubuntu MUSIC path in `neuron-ci.yml`
-- macOS 15 Intel Homebrew bottles (`gcc--16.2.0.sequoia.bottle.tar.gz`, MPICH, Open MPI, automake 1.18.1, and the rest of that closure) plus the sibling `.bottle.json` tabs. `install_macos15_intel_bottles.sh` pours them on the x86_64 runner only. arm64 stays on `brew install`. Current automake has no Intel bottle. The static ncurses 6.4 source pin is a different asset (`ncurses-6.4-src`).
+- macOS 15 Intel Homebrew bottles (`gcc--16.2.0.sequoia.bottle.tar.gz`, MPICH, Open MPI, automake 1.18.1, and the rest of that closure) plus the sibling `.bottle.json` tabs. `install_macos15_intel_bottles.sh` pours them on x86_64 only (GitHub `macos-15-intel` and Azure `MacOSWheels`). arm64 stays on `brew install`. Current automake has no Intel bottle. The static ncurses 6.4 source pin is a different asset (`ncurses-6.4-src`).
 
 ## Related but not yet managed (`managed: false`)
 

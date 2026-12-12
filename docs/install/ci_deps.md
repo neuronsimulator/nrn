@@ -72,7 +72,7 @@ On **nrn-ci-deps** release **`ci-deps-v1`**:
 
 - GNU **ncurses** sources for the Mac static termcap and the manylinux Dockerfile. Wheels fetch BSD libedit; GNU readline tarballs are not used.
 - **automake** 1.16.5 for the Ubuntu MUSIC job in `neuron-ci`
-- macOS 15 Intel Homebrew bottles (GCC, MPICH, Open MPI, automake 1.18.1, and the formulae that install would otherwise compile) and their bottle-tab JSON files. `wheels-template.yml` and `neuron-ci.yml` pour them on `macos-15-intel` only. arm64 macOS still uses `brew install`. This is separate from the static ncurses 6.4 source pin.
+- macOS 15 Intel Homebrew bottles (GCC, MPICH, Open MPI, automake 1.18.1, and the formulae that install would otherwise compile) and their bottle-tab JSON files. `wheels-template.yml`, `neuron-ci.yml`, and the x86_64 `MacOSWheels` job in `azure-pipelines.yml` pour them. arm64 macOS still uses `brew install`. This is separate from the static ncurses 6.4 source pin.
 
 Other MANIFEST rows stay `managed: false` until promoted the same way.
 

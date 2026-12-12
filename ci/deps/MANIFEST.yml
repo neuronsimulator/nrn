@@ -95,6 +95,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of gcc 16.2.0. The sha256 is the ghcr layer digest
@@ -109,6 +110,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for gcc--16.2.0.sequoia.bottle.tar.gz, filename
@@ -123,6 +125,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of mpich 5.0.1. The sha256 is the ghcr layer digest
@@ -137,6 +140,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for mpich--5.0.1.sonoma.bottle.1.tar.gz, filename
@@ -151,6 +155,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of open-mpi 5.0.10. The sha256 is the ghcr layer
@@ -166,6 +171,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for open-mpi--5.0.10.sonoma.bottle.tar.gz, filename
@@ -180,6 +186,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of flex 2.6.4_2. The sha256 is the ghcr layer digest
@@ -194,6 +201,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for flex--2.6.4_2.sonoma.bottle.tar.gz, filename
@@ -208,6 +216,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of bash 5.3.15. The sha256 is the ghcr layer digest
@@ -222,6 +231,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for bash--5.3.15.sonoma.bottle.tar.gz, filename
@@ -236,6 +246,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of libomp 22.1.8. The sha256 is the ghcr layer digest
@@ -250,6 +261,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for libomp--22.1.8.sonoma.bottle.tar.gz, filename
@@ -264,6 +276,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of libevent 2.1.13. The sha256 is the ghcr layer
@@ -279,6 +292,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for libevent--2.1.13.sonoma.bottle.tar.gz, filename
@@ -293,6 +307,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of pmix 6.1.0. The sha256 is the ghcr layer digest
@@ -307,6 +322,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for pmix--6.1.0.sonoma.bottle.tar.gz, filename
@@ -321,6 +337,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of prrte 4.1.0_1. The sha256 is the ghcr layer digest
@@ -335,6 +352,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for prrte--4.1.0_1.sonoma.bottle.tar.gz, filename
@@ -349,6 +367,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of gmp 6.3.0. The sha256 is the ghcr layer digest
@@ -363,6 +382,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for gmp--6.3.0.sequoia.bottle.tar.gz, filename
@@ -377,6 +397,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of zstd 1.5.7_1. The sha256 is the ghcr layer digest
@@ -391,6 +412,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for zstd--1.5.7_1.sequoia.bottle.tar.gz, filename
@@ -405,6 +427,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of readline 8.3.3. The sha256 is the ghcr layer
@@ -420,6 +443,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for readline--8.3.3.sequoia.bottle.tar.gz, filename
@@ -434,6 +458,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of gettext 1.0. The sha256 is the ghcr layer digest
@@ -448,6 +473,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for gettext--1.0.sonoma.bottle.1.tar.gz, filename
@@ -462,6 +488,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of ncurses 6.6. The sha256 is the ghcr layer digest
@@ -476,6 +503,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for ncurses--6.6.sonoma.bottle.tar.gz, filename
@@ -490,6 +518,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of isl 0.28. The sha256 is the ghcr layer digest
@@ -504,6 +533,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for isl--0.28.sequoia.bottle.tar.gz, filename
@@ -518,6 +548,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of mpfr 4.2.2. The sha256 is the ghcr layer digest
@@ -532,6 +563,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for mpfr--4.2.2.sequoia.bottle.tar.gz, filename
@@ -546,6 +578,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of libmpc 1.4.1. The sha256 is the ghcr layer digest
@@ -560,6 +593,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for libmpc--1.4.1.sequoia.bottle.tar.gz, filename
@@ -574,6 +608,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sonoma bottle of hwloc 2.14.0. The sha256 is the ghcr layer digest
@@ -588,6 +623,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for hwloc--2.14.0.sonoma.bottle.tar.gz, filename
@@ -602,6 +638,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of openssl@3 3.6.3. The sha256 is the ghcr layer
@@ -617,6 +654,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for openssl@3--3.6.3.sequoia.bottle.2.tar.gz, filename
@@ -632,6 +670,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of lz4 1.10.0. The sha256 is the ghcr layer digest
@@ -646,6 +685,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for lz4--1.10.0.sequoia.bottle.1.tar.gz, filename
@@ -660,6 +700,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of xz 5.8.3. The sha256 is the ghcr layer digest
@@ -674,6 +715,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for xz--5.8.3.sequoia.bottle.tar.gz, filename
@@ -845,6 +887,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       x86_64 sequoia bottle of automake 1.18.1_1. Current automake 1.20 has
@@ -861,6 +904,7 @@ assets:
     consumers:
       - ci/deps/install_macos15_intel_bottles.sh
       - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
       - .github/workflows/neuron-ci.yml
     notes: >
       Bottle tab for automake--1.18.1_1.sequoia.bottle.tar.gz, filename
