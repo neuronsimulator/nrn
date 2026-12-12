@@ -1170,6 +1170,10 @@ static Object** v_histogram(void* v) {
     //	for (i=0; i< n; i++) y->elem(i) = h.inBucket(i);
 
     for (i = 0; i < x->size(); ++i) {
+        // data outside [low, high) is not binned
+        if (x->elem(i) < low || x->elem(i) >= high) {
+            continue;
+        }
         int ind = int(floor((x->elem(i) - low) / width)) + 1;
         if (ind >= 0 && ind < y->size()) {
             y->elem(ind) += 1.0;
