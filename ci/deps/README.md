@@ -18,6 +18,7 @@ Sphinx / website entry point: [docs/install/ci_deps.md](../../docs/install/ci_de
 | `check-upstream.sh` | Report when upstream no longer matches the pin |
 | `publish.sh` | Upload local scratch files to **nrn-ci-deps** Releases |
 | `install_mpich_noble.sh` | Ubuntu 24.04 wheel-test helper (first consumer) |
+| `install_macos15_intel_bottles.sh` | macOS 15 Intel (x86_64) Homebrew bottles. Not used on arm64 |
 
 ## `managed: true|false`
 
@@ -79,13 +80,14 @@ Hosted on **nrn-ci-deps** release **`ci-deps-v1`**:
 - `mpich_4.2.0-5.1_{amd64,arm64}.deb` + `libmpich12_4.2.0-5.1_{amd64,arm64}.deb` — Ubuntu 24.04 wheel tests (LP#2072338); `install_mpich_noble.sh` selects by `dpkg --print-architecture`
 - `ncurses-6.4.tar.gz` — Mac static termcap (`build_static_ncurses_osx.bash`) and the manylinux wheel image (`packaging/python/Dockerfile`). Wheels fetch BSD libedit.
 - `automake-1.16.5.tar.xz` — Ubuntu MUSIC path in `neuron-ci.yml`
+- macOS 15 Intel Homebrew bottles (`gcc--16.2.0.sequoia.bottle.tar.gz`, MPICH, Open MPI, and the rest of that closure) plus the sibling `.bottle.json` tabs. `install_macos15_intel_bottles.sh` pours them on the x86_64 runner only. arm64 stays on `brew install`. The static ncurses 6.4 source pin is a different asset (`ncurses-6.4-src`).
 
 ## Related but not yet managed (`managed: false`)
 
 - Azure secure file `mpt_headears.2.21.tar.gz` (Linux wheel MPI headers). `readline7.0-ncurses6.4.tar.gz` is no longer downloaded; macOS wheels build ncurses with `build_static_ncurses_osx.bash`.
 - python.org installers (large)
 - Windows NSIS / MS-MPI installers
-- apt / brew / pip (package managers — different strategy)
+- apt / brew / pip on hosts that still publish bottles. macos-15-intel is the exception: Homebrew no longer publishes x86_64 Sequoia bottles, so that runner pours the pins above instead of `brew install` (which would compile GCC)
 
 ## MPI coverage note
 

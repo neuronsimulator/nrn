@@ -103,19 +103,57 @@ jobs:
             echo "command failed after 3 tries: $*"
             return 1
           }
-          brew_retry brew install --cask xquartz
-          brew uninstall cmake || echo "CMake was not pre-installed"
-          brew_retry brew install flex bison cmake mpich ninja
-          brew unlink mpich || echo "mpich was not linked"
-          brew_retry brew install openmpi
-          # Install newer version of Bash on MacOS
-          brew_retry brew install bash
+          # By-name install only when the dry-run will pour a bottle.
+          brew_pour_only() {
+            local formula dry
+            for formula in "$@"; do
+              if brew list --versions "$formula" >/dev/null 2>&1; then
+                echo "${formula} already installed; not upgrading"
+                continue
+              fi
+              if ! dry="$(brew install --dry-run "$formula" 2>&1)"; then
+                echo "dry-run failed for ${formula}" >&2
+                printf '%s\n' "$dry" >&2
+                return 1
+              fi
+              if grep -E -i -q 'from source' <<<"$dry"; then
+                echo "refusing to build ${formula} from source" >&2
+                printf '%s\n' "$dry" >&2
+                return 1
+              fi
+              brew install "$formula"
+            done
+          }
+          if [[ "${{ inputs.platform }}" == "macos-15-intel" ]]; then
+            # Sequoia Intel no longer has Homebrew bottles. Do not brew install
+            # gcc, mpich, openmpi, flex, bash, or libomp: those compile GCC.
+            # Leave the runner CMake and Ninja in place.
+            export HOMEBREW_NO_AUTO_UPDATE=1
+            export HOMEBREW_NO_INSTALL_UPGRADE=1
+            export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            brew_retry brew install --cask xquartz
+            brew_pour_only bison ninja
+            bash ci/deps/install_macos15_intel_bottles.sh
+          else
+            brew_retry brew install --cask xquartz
+            brew uninstall cmake || echo "CMake was not pre-installed"
+            brew_retry brew install flex bison cmake mpich ninja
+            brew unlink mpich || echo "mpich was not linked"
+            brew_retry brew install openmpi
+            # Install newer version of Bash on MacOS
+            brew_retry brew install bash
+          fi
           # For debugging
           bash --version
           cmake --version
 
-          # Handle libomp: ensure it's installed (no longer pre-installed on recent macos-15 runners)
+          # Handle libomp: ensure it's installed (no longer pre-installed on recent macos-15 runners).
+          # Intel already poured the pinned bottle above; do not brew install libomp there.
           if ! brew list --versions libomp >/dev/null 2>&1; then
+            if [[ "${{ inputs.platform }}" == "macos-15-intel" ]]; then
+              echo "libomp missing after pinned bottle install" >&2
+              exit 1
+            fi
             echo "libomp not found --> installing"
             brew_retry brew install libomp
           else

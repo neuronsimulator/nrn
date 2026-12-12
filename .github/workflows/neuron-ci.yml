@@ -120,22 +120,60 @@ jobs:
         with:
           cmake-version : ${{(matrix.config.python_dynamic || matrix.config.build_mode == 'python') && env.DYNAMIC_PYTHON_CMAKE_VERSION || env.DESIRED_CMAKE_VERSION}}
 
+      # Before Homebrew so the macOS Intel step can run ci/deps from this checkout.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
       - name: Install homebrew packages
         if: startsWith(matrix.os, 'macOS')
         run: |
+          # By-name install only when the dry-run will pour a bottle.
+          brew_pour_only() {
+            local formula dry
+            for formula in "$@"; do
+              if brew list --versions "$formula" >/dev/null 2>&1; then
+                echo "${formula} already installed; not upgrading"
+                continue
+              fi
+              if ! dry="$(brew install --dry-run "$formula" 2>&1)"; then
+                echo "dry-run failed for ${formula}" >&2
+                printf '%s\n' "$dry" >&2
+                return 1
+              fi
+              if grep -E -i -q 'from source' <<<"$dry"; then
+                echo "refusing to build ${formula} from source" >&2
+                printf '%s\n' "$dry" >&2
+                return 1
+              fi
+              brew install "$formula"
+            done
+          }
           # Unlink and re-link to prevent errors when GitHub macOS runner images
           # install Python outside of brew; See actions/setup-python#577 and BlueBrain/libsonata/pull/317
           brew list -1 | grep python | while read formula; do brew unlink $formula; brew link --overwrite $formula; done
-          brew install ccache coreutils doxygen flex bison mpich ninja xz autoconf automake libtool
-          # We use both for dynamic mpi in nrn
-          brew unlink mpich
-          brew install openmpi
-          brew install --cask xquartz
-          # arm64 only. Prefer Homebrew CMake over actions-setup-cmake (#3585).
-          if [[ "${{matrix.os}}" == "macOS-15" ]]; then
-            brew uninstall cmake || echo "CMake was not pre-installed"
-            brew install cmake
-            echo "$(brew --prefix)/opt/cmake/bin" >> $GITHUB_PATH
+          if [[ "${{matrix.os}}" == "macOS-15-intel" ]]; then
+            # Sequoia Intel no longer has Homebrew bottles. Poured pins replace
+            # flex, mpich, openmpi, ccache, and coreutils so GCC is not compiled.
+            # Do not uninstall or upgrade the runner CMake.
+            export HOMEBREW_NO_AUTO_UPDATE=1
+            export HOMEBREW_NO_INSTALL_UPGRADE=1
+            export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            brew_pour_only doxygen bison ninja autoconf automake libtool
+            bash ci/deps/install_macos15_intel_bottles.sh --with-ccache
+            brew install --cask xquartz
+          else
+            brew install ccache coreutils doxygen flex bison mpich ninja xz autoconf automake libtool
+            # We use both for dynamic mpi in nrn
+            brew unlink mpich
+            brew install openmpi
+            brew install --cask xquartz
+            # arm64 only. Prefer Homebrew CMake over actions-setup-cmake (#3585).
+            if [[ "${{matrix.os}}" == "macOS-15" ]]; then
+              brew uninstall cmake || echo "CMake was not pre-installed"
+              brew install cmake
+              echo "$(brew --prefix)/opt/cmake/bin" >> $GITHUB_PATH
+            fi
           fi
           # workaround for fmt 11.1 (see https://github.com/gabime/spdlog/pull/3312)
           brew unlink fmt
@@ -165,10 +203,6 @@ jobs:
           echo CTEST_PARALLEL_LEVEL=4 >> $GITHUB_ENV
           echo CI_OS_NAME=linux >> $GITHUB_ENV
         shell: bash
-
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
 
       # Restore (and later save) dependencies for min version of Python
       - name: Restore Python@${{ env.PY_MIN_VERSION }} dependencies
