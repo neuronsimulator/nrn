@@ -621,7 +621,7 @@ MechanismStandard (Parameter Control)
 
             ``varname`` follows the HOC form convention of ``name_mech``; e.g. ``gnabar_hh``.
 
-            See :meth:`MechanismStandard.out` for an example.
+            See :meth:`MechanismStandard._in` for an example.
          
 
     .. tab:: HOC
