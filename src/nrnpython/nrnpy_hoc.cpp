@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <climits>
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <sstream>
 #include <unordered_map>
@@ -29,22 +30,23 @@
 namespace nb = nanobind;
 
 extern PyTypeObject* psection_type;
-extern std::vector<const char*> py_exposed_classes;
 
 #include "parse.hpp"
-extern void (*nrnpy_sectionlist_helper_)(void*, Object*);
-extern void* (*nrnpy_get_pyobj)(Object* obj);
-extern void (*nrnpy_restore_savestate)(int64_t, char*);
-extern void (*nrnpy_store_savestate)(char** save_data, uint64_t* save_data_size);
-extern void (*nrnpy_decref)(void* pyobj);
-extern double (*nrnpy_call_func)(Object*, double);
-extern int (*nrnpy_call_obj_method)(Object* obj, const char* method, Object* obj2);
-extern int (*nrnpy_call_obj_method_double)(Object* obj, const char* method, double value);
+extern NRN_DLLSYM void (*nrnpy_sectionlist_helper_)(void*, Object*);
+extern NRN_DLLSYM void* (*nrnpy_get_pyobj)(Object* obj);
+extern NRN_DLLSYM void (*nrnpy_restore_savestate)(int64_t, char*);
+extern NRN_DLLSYM void (*nrnpy_store_savestate)(char** save_data, uint64_t* save_data_size);
+extern NRN_DLLSYM void (*nrnpy_decref)(void* pyobj);
+extern NRN_DLLSYM double (*nrnpy_call_func)(Object*, double);
+extern NRN_DLLSYM int (*nrnpy_call_obj_method)(Object* obj, const char* method, Object* obj2);
+extern NRN_DLLSYM int (*nrnpy_call_obj_method_double)(Object* obj,
+                                                      const char* method,
+                                                      double value);
 extern void hoc_pushs(Symbol*);
 extern double cable_prop_eval(Symbol* sym);
-extern Symlist* hoc_top_level_symlist;
-extern Symlist* hoc_built_in_symlist;
-extern Inst* hoc_pc;
+extern NRN_DLLSYM Symlist* hoc_top_level_symlist;
+extern NRN_DLLSYM Symlist* hoc_built_in_symlist;
+extern NRN_DLLSYM Inst* hoc_pc;
 extern void hoc_push_string();
 extern char** hoc_strpop();
 extern void hoc_objectvar();
@@ -53,10 +55,10 @@ extern int ivoc_list_count(Object*);
 extern Object** hoc_objpop();
 extern Object* hoc_obj_look_inside_stack(int);
 extern void hoc_object_component();
-extern int nrn_inpython_;
+extern NRN_DLLSYM int nrn_inpython_;
 extern int hoc_stack_type();
 extern void hoc_call();
-extern Objectdata* hoc_top_level_data;
+extern NRN_DLLSYM Objectdata* hoc_top_level_data;
 extern void hoc_tobj_unref(Object**);
 extern void hoc_unref_defer();
 extern void sec_access_push();
@@ -66,17 +68,17 @@ extern PyObject* nrnpy_cas(PyObject*, PyObject*);
 extern PyObject* nrnpy_cas_safe(PyObject*, PyObject*);
 extern PyObject* nrnpy_forall_safe(PyObject*, PyObject*);
 extern PyObject* nrnpy_newsecobj_safe(PyObject*, PyObject*, PyObject*);
-extern int section_object_seen;
-extern Symbol* nrn_child_sym;
+extern NRN_DLLSYM int section_object_seen;
+extern NRN_DLLSYM Symbol* nrn_child_sym;
 extern int nrn_secref_nchild(Section*);
 static void pyobject_in_objptr(Object**, PyObject*);
 static double nrnpy_call_func_(Object*, double);
 static int nrnpy_call_obj_method_(Object*, const char*, Object*);
 static int nrnpy_call_obj_method_double_(Object*, const char*, double);
-extern IvocVect* (*nrnpy_vec_from_python_p_)(void*);
-extern Object** (*nrnpy_vec_to_python_p_)(void*);
-extern Object** (*nrnpy_vec_as_numpy_helper_)(int, double*);
-extern Object* (*nrnpy_rvp_rxd_to_callable)(Object*);
+extern NRN_DLLSYM IvocVect* (*nrnpy_vec_from_python_p_)(void*);
+extern NRN_DLLSYM Object** (*nrnpy_vec_to_python_p_)(void*);
+extern NRN_DLLSYM Object** (*nrnpy_vec_as_numpy_helper_)(int, double*);
+extern NRN_DLLSYM Object* (*nrnpy_rvp_rxd_to_callable)(Object*);
 extern Symbol* ivoc_alias_lookup(const char* name, Object* ob);
 class NetCon;
 extern int nrn_netcon_weight(NetCon*, double**);
@@ -85,7 +87,7 @@ extern int nrn_matrix_dim(void*, int);
 extern PyObject* pmech_types;  // Python map for name to Mechanism
 extern PyObject* rangevars_;   // Python map for name to Symbol
 
-extern int hoc_max_builtin_class_id;
+extern NRN_DLLSYM int hoc_max_builtin_class_id;
 
 static cTemplate* hoc_vec_template_;
 static cTemplate* hoc_list_template_;
@@ -138,22 +140,42 @@ PyTypeObject* hocobject_type;
 static PyObject* hocobj_call(PyHocObject* self, PyObject* args, PyObject* kwrds);
 static PyObject* hocclass_getattro(PyObject* self, PyObject* pyname);
 
+#ifdef Py_LIMITED_API
+static PyTypeObject* hocclass_meta = nullptr;
+
+static Symbol*& hocclass_sym(PyObject* cls) {
+    return *static_cast<Symbol**>(PyObject_GetTypeData(cls, hocclass_meta));
+}
+
+static int hocclass_init(PyObject* cls, PyObject* args, PyObject* kwds) {
+    using initproc_t = int (*)(PyObject*, PyObject*, PyObject*);
+    auto type_init = reinterpret_cast<initproc_t>(PyType_GetSlot(&PyType_Type, Py_tp_init));
+    if (type_init(cls, args, kwds) < 0) {
+        return -1;
+    }
+    return 0;
+}
+#else
 struct hocclass {
     PyTypeObject head;
     Symbol* sym;
 };
 
-static int hocclass_init(hocclass* cls, PyObject* args, PyObject* kwds) {
-    if (PyType_Type.tp_init((PyObject*) cls, args, kwds) < 0) {
+static Symbol*& hocclass_sym(PyObject* cls) {
+    return reinterpret_cast<hocclass*>(cls)->sym;
+}
+
+static int hocclass_init(PyObject* cls, PyObject* args, PyObject* kwds) {
+    if (PyType_Type.tp_init(cls, args, kwds) < 0) {
         return -1;
     }
     return 0;
 }
+#endif
 
 // Returns a new reference.
 static PyObject* hocclass_getitem(PyObject* self, Py_ssize_t ix) {
-    hocclass* hclass = (hocclass*) self;
-    Symbol* sym = hclass->sym;
+    Symbol* sym = hocclass_sym(self);
     assert(sym);
 
     assert(sym->type == TEMPLATE);
@@ -256,7 +278,7 @@ static void hocobj_dealloc(PyHocObject* self) {
     if (self->type_ == PyHoc::HocRefPStr && self->u.pstr_) {
         // nothing deleted
     }
-    ((PyObject*) self)->ob_type->tp_free((PyObject*) self);
+    nrnpy_tp_free(self);
 
     // Deferred deletion of HOC Objects is unnecessary when a HocObject is
     // destroyed. And we would like to have prompt deletion if this HocObject
@@ -269,7 +291,7 @@ static PyObject* hocobj_new(PyTypeObject* subtype, PyObject* args, PyObject* kwd
     PyObject* base;
     PyHocObject* hbase = nullptr;
 
-    auto subself = nb::steal(subtype->tp_alloc(subtype, 0));
+    auto subself = nb::steal(nrnpy_tp_alloc(subtype, 0));
     // printf("hocobj_new %s %p %p\n", subtype->tp_name, subtype, subself.ptr());
     if (!subself) {
         return nullptr;
@@ -284,9 +306,13 @@ static PyObject* hocobj_new(PyTypeObject* subtype, PyObject* args, PyObject* kwd
     self->iteritem_ = 0;
 
     // if subtype is a subclass of some NEURON class, then one of its
-    // tp_mro's is in sym_to_type_map
-    for (Py_ssize_t i = 0; i < PyTuple_Size(subtype->tp_mro); i++) {
-        PyObject* item = PyTuple_GetItem(subtype->tp_mro, i);
+    // MRO entries is in sym_to_type_map
+    auto mro = nb::steal(nrnpy_type_mro(subtype));
+    if (!mro) {
+        return nullptr;
+    }
+    for (Py_ssize_t i = 0; i < PyTuple_Size(mro.ptr()); i++) {
+        PyObject* item = PyTuple_GetItem(mro.ptr(), i);
         auto symbol_result = type_to_sym_map.find((PyTypeObject*) item);
         if (symbol_result != type_to_sym_map.end()) {
             hbase = (PyHocObject*) hocobj_new(hocobject_type, 0, 0);
@@ -306,7 +332,7 @@ static PyObject* hocobj_new(PyTypeObject* subtype, PyObject* args, PyObject* kwd
         PyDict_DelItemString(kwds, "hocbase");
     }
 
-    if (hbase and hbase->type_ == PyHoc::HocFunction && hbase->sym_->type == TEMPLATE) {
+    if (hbase && hbase->type_ == PyHoc::HocFunction && hbase->sym_->type == TEMPLATE) {
         // printf("hocobj_new base %s\n", hbase->sym_->name);
         // remove the hocbase keyword since hocobj_call only allows
         // the "sec" keyword argument
@@ -553,7 +579,7 @@ int nrnpy_numbercheck(PyObject* po) {
     // number system, e.g. type(1) is <type 'sage.rings.integer.Integer'>
     int rval = PyNumber_Check(po);
     // but do not allow sequences
-    if (rval == 1 && po->ob_type->tp_as_sequence) {
+    if (rval == 1 && PySequence_Check(po)) {
         rval = 0;
     }
     // or things that fail when float(po) fails. ARGGH! This
@@ -587,7 +613,7 @@ PyObject* nrnpy_ho2po(Object* o) {
         auto location = sym_to_type_map.find(o->ctemplate->sym);
         if (location != sym_to_type_map.end()) {
             Py_INCREF(location->second);
-            po.ptr()->ob_type = location->second;
+            Py_SET_TYPE(po.ptr(), location->second);
         }
         hoc_obj_ref(o);
     }
@@ -759,7 +785,7 @@ static void* fcall(void* vself, void* vargs) {
         auto location = sym_to_type_map.find(ho->ctemplate->sym);
         if (location != sym_to_type_map.end()) {
             Py_INCREF(location->second);
-            result.ptr()->ob_type = location->second;
+            Py_SET_TYPE(result.ptr(), location->second);
         }
 
         return result.release().ptr();
@@ -780,8 +806,20 @@ static void* fcall(void* vself, void* vargs) {
 }
 
 static PyObject* curargs_;
+// The HOC function curargs_ are for, and the object it is called on. HOC code that a
+// call runs (h("...") or a HOC procedure) can call one of those methods with HOC
+// arguments.
+static Symbol* cursym_;
+static Object* curobj_;
 
-PyObject* hocobj_call_arg(int i) {
+// Python's argument i when Python called the ParallelContext method name directly,
+// else nullptr.
+PyObject* hocobj_call_arg(const char* name, int i) {
+    if (!curargs_ || !cursym_ || !curobj_ || std::strcmp(cursym_->name, name) != 0 ||
+        std::strcmp(curobj_->ctemplate->sym->name, "ParallelContext") != 0 ||
+        i >= PyTuple_Size(curargs_)) {
+        return nullptr;
+    }
     return PyTuple_GetItem(curargs_, i);
 }
 
@@ -791,6 +829,17 @@ static PyObject* hocobj_call(PyHocObject* self, PyObject* args, PyObject* kwrds)
     // eg pc.py_broadcast, pc.py_gather, pc.py_allgather
     PyObject* prevargs_ = curargs_;
     curargs_ = args;
+    struct RestoreCall {
+        Symbol* sym;
+        Object* obj;
+        ~RestoreCall() {
+            cursym_ = sym;
+            curobj_ = obj;
+        }
+    } restore_call{cursym_, curobj_};
+    const bool function = self->type_ == PyHoc::HocFunction;
+    cursym_ = function ? self->sym_ : nullptr;
+    curobj_ = function ? self->ho_ : nullptr;
 
     PyObject* section = nullptr;
     nb::object result;
@@ -839,9 +888,13 @@ static PyObject* hocobj_call(PyHocObject* self, PyObject* args, PyObject* kwrds)
     } else if (self->type_ == PyHoc::HocFunction) {
         try {
             result = nb::steal(static_cast<PyObject*>(OcJump::fpycall(fcall, self, args)));
+        } catch (nb::python_error& e) {
+            // Do not call e.what(): it is noexcept and raises std::bad_cast under
+            // Py_LIMITED_API (obj_vectorcall with a null arg), which aborts.
+            e.restore();
         } catch (std::exception const& e) {
             std::ostringstream oss;
-            oss << "hocobj_call error: " << e.what();
+            oss << "hocobj_call error: " << neuron::oc::safe_what(e);
             PyErr_SetString(PyExc_RuntimeError, oss.str().c_str());
         }
         hoc_unref_defer();
@@ -932,7 +985,7 @@ static int hocobj_objectvar(Symbol* sym) {
         hoc_pc = pcsav;
     } catch (std::exception const& e) {
         std::ostringstream oss;
-        oss << "number of dimensions error:" << e.what();
+        oss << "number of dimensions error:" << neuron::oc::safe_what(e);
         PyErr_SetString(PyExc_IndexError, oss.str().c_str());
         err = 1;
     }
@@ -1023,7 +1076,6 @@ static int setup_doc_system() {
 
 // Returns a new reference.
 static PyObject* hocclass_getattro(PyObject* self, PyObject* pyname) {
-    hocclass* hclass = (hocclass*) self;
     auto name = Py2NRNString::as_ascii(pyname);
     const auto n = name.c_str();
     if (!n) {
@@ -1034,9 +1086,10 @@ static PyObject* hocclass_getattro(PyObject* self, PyObject* pyname) {
     if (strcmp(n, "__doc__") == 0) {
         if (setup_doc_system()) {
             nb::object docobj;
-            if (hclass->sym) {
+            Symbol* sym = hocclass_sym(self);
+            if (sym) {
                 // For class types, pass the class name and empty string for symbol
-                docobj = nb::make_tuple("", hclass->sym->name);
+                docobj = nb::make_tuple("", sym->name);
             } else {
                 // Fallback
                 docobj = nb::make_tuple("", "");
@@ -1050,7 +1103,10 @@ static PyObject* hocclass_getattro(PyObject* self, PyObject* pyname) {
     }
 
     // Fall back to the base type's getattro
-    return PyType_Type.tp_getattro(self, pyname);
+    using getattrofunc_t = PyObject* (*) (PyObject*, PyObject*);
+    auto type_getattro = reinterpret_cast<getattrofunc_t>(
+        PyType_GetSlot(&PyType_Type, Py_tp_getattro));
+    return type_getattro(self, pyname);
 }
 
 // Most likely returns a new reference.
@@ -1059,9 +1115,11 @@ PyObject* toplevel_get(PyObject* subself, const char* n) {
     if (self->type_ == PyHoc::HocTopLevelInterpreter) {
         auto descr = nb::borrow(PyDict_GetItemString(topmethdict, n));
         if (descr) {
-            descrgetfunc f = descr.ptr()->ob_type->tp_descr_get;
-            assert(f);
-            return f(descr.ptr(), subself, (PyObject*) Py_TYPE(subself));
+            return PyObject_CallMethod(descr.ptr(),
+                                       "__get__",
+                                       "OO",
+                                       subself,
+                                       reinterpret_cast<PyObject*>(Py_TYPE(subself)));
         }
     }
     return nullptr;
@@ -1455,6 +1513,11 @@ static PyObject* hocobj_getattro(PyObject* subself, PyObject* name) {
     if (!refuse_to_look) {
         return hocobj_getattr(subself, name);
     }
+    // tp_getattro must set an exception when it returns NULL. Python 3.15
+    // PyObject_HasAttr treats a missing exception as a failed lookup and calls
+    // PyErr_FormatUnraisable, which crashes when none is set. AttributeError
+    // means the Python object has no such attribute, so HOC assignment proceeds.
+    PyErr_SetString(PyExc_AttributeError, "no attribute");
     return nullptr;
 }
 
@@ -2646,7 +2709,8 @@ static void nrnpy_restore_savestate_(int64_t size, char* data) {
         if (!py_data) {
             hoc_execerror("SaveState:", "Data restore failure.");
         }
-        auto result = nb::steal(PyObject_CallOneArg(restore_savestate_, py_data.ptr()));
+        auto result = nb::steal(
+            PyObject_CallFunctionObjArgs(restore_savestate_, py_data.ptr(), nullptr));
         if (!result) {
             hoc_execerror("SaveState:", "Data restore failure.");
         }
@@ -2700,8 +2764,11 @@ static void nrnpy_decref_(void* pyobj) {
 }
 
 static PyObject* gui_helper_3_helper_(const char* name, Object* obj, int handle_strptr) {
+    // A destructor (e.g. "~Graph") runs when the object is freed, possibly outside any HOC call,
+    // so there is no argument frame to read.
+    const bool destructor = name[0] == '~';
     int narg = 1;
-    while (ifarg(narg)) {
+    while (!destructor && ifarg(narg)) {
         narg++;
     }
     narg--;
@@ -2743,7 +2810,7 @@ static PyObject* gui_helper_3_helper_(const char* name, Object* obj, int handle_
     }
     PyTuple_SetItem(args.ptr(), 1, my_obj.release().ptr());  // steals a reference
     nb::object my_obj2;
-    if (hoc_thisobject && name[0] != '~') {
+    if (hoc_thisobject && !destructor) {
         my_obj2 = nb::steal(nrnpy_ho2po(hoc_thisobject));  // in the case of a HOC object, such as
                                                            // happens with List.browser, the ref
                                                            // count will be 1
@@ -3258,10 +3325,10 @@ static void sectionlist_helper_(void* sl, Object* args) {
 }
 
 /// value of neuron.coreneuron.enable as 0, 1 (-1 if error)
-extern int (*nrnpy_nrncore_enable_value_p_)();
+extern NRN_DLLSYM int (*nrnpy_nrncore_enable_value_p_)();
 
 /// value of neuron.coreneuron.file_mode as 0, 1 (-1 if error)
-extern int (*nrnpy_nrncore_file_mode_value_p_)();
+extern NRN_DLLSYM int (*nrnpy_nrncore_file_mode_value_p_)();
 
 /*
  * Helper function to inspect value of int/boolean option
@@ -3306,7 +3373,7 @@ static int nrncore_file_mode_value() {
     finishes with it. Return NULL if error or bool(neuron.coreneuron.enable)
     is False.
 */
-extern char* (*nrnpy_nrncore_arg_p_)(double tstop);
+extern NRN_DLLSYM char* (*nrnpy_nrncore_arg_p_)(double tstop);
 static char* nrncore_arg(double tstop) {
     PyObject* modules = PyImport_GetModuleDict();
     if (modules) {
@@ -3395,34 +3462,27 @@ extern "C" NRN_EXPORT PyObject* nrnpy_hoc() {
     }
 
     hocclass_slots[0].pfunc = (PyObject*) &PyType_Type;
-    // I have no idea what is going on here. If use
-    // hocclass_spec.basicsize = sizeof(hocclass);
-    // then get error
-    // TypeError: tp_basicsize for type 'hoc.HocClass' (424) is
-    // too small for base 'type' (920)
-
-#if 1
+#ifdef Py_LIMITED_API
+    // PEP 697: negative basicsize is extra bytes after the metaclass instance
+    // size (opaque PyTypeObject). Holds Symbol* for each exposed HOC class.
+    hocclass_spec.basicsize = -static_cast<int>(sizeof(Symbol*));
+#else
+    // Full C API: Symbol* lives after PyTypeObject (CPython < 3.12 / ABI3=OFF).
     hocclass_spec.basicsize = PyType_Type.tp_basicsize + sizeof(Symbol*);
-    // and what about alignment?
-    // recommended by chatgpt
     size_t alignment = alignof(Symbol*);
     size_t remainder = hocclass_spec.basicsize % alignment;
     if (remainder != 0) {
         hocclass_spec.basicsize += alignment - remainder;
-        // printf("aligned hocclass_spec.basicsize = %d\n", hocclass_spec.basicsize);
     }
-#else
-    // chatgpt agrees that the following suggestion
-    // https://github.com/neuronsimulator/nrn/pull/2862/files#r1749797713
-    // is equivalent to the '#if 1' fragment above. However the above
-    // may "ensures portability and correctness across different architectures."
-    hocclass_spec.basicsize = PyType_Type.tp_basicsize + sizeof(hocclass) - sizeof(PyTypeObject);
 #endif
 
     PyObject* custom_hocclass = PyType_FromSpec(&hocclass_spec);
     if (!custom_hocclass) {
         return nullptr;
     }
+#ifdef Py_LIMITED_API
+    hocclass_meta = (PyTypeObject*) custom_hocclass;
+#endif
     if (PyModule_AddObject(m, "HocClass", custom_hocclass) < 0) {
         return nullptr;
     }
@@ -3434,12 +3494,10 @@ extern "C" NRN_EXPORT PyObject* nrnpy_hoc() {
         spec = obj_spec_from_name(exposed_py_type_names.back().c_str());
         pto = (PyTypeObject*)
             nrn_type_from_metaclass((PyTypeObject*) custom_hocclass, m, &spec, bases.ptr());
-        hocclass* hclass = (hocclass*) pto;
-        hclass->sym = hoc_lookup(name);
-        // printf("%s hocclass pto->tp_basicsize = %zd sizeof(*pto)=%zd\n",
-        // hclass->sym->name, pto->tp_basicsize, sizeof(*pto));
-        sym_to_type_map[hclass->sym] = pto;
-        type_to_sym_map[pto] = hclass->sym;
+        Symbol* hsym = hoc_lookup(name);
+        hocclass_sym((PyObject*) pto) = hsym;
+        sym_to_type_map[hsym] = pto;
+        type_to_sym_map[pto] = hsym;
         if (PyType_Ready(pto) < 0) {
             return nullptr;
         }
