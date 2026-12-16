@@ -246,6 +246,12 @@ def test_vector_api():
     assert h.Vector().indvwhere(v, ">=", 16).to_python() == [2.0, 3.0]
 
     assert v.histogram(1.0, 20.0, 10).to_python() == [0.0, 1.0, 2.0]
+    vh = h.Vector([-0.2, 0.0, 0.3, 1.7, 2.0, 2.4, 2.6, 3.4])
+    assert vh.histogram(0.0, 2.5, 0.5).to_python() == [0, 2, 0, 0, 1, 2, 0]
+    # width does not divide the span; high itself is not binned
+    vw = h.Vector([-0.1, 0.0, 0.7, 2.45, 2.5, 3.0])
+    assert vw.histogram(0.0, 2.5, 0.6).to_python() == [0, 1, 1, 0, 0, 1]
+    assert h.Vector([-0.5, 5.0, 5.5]).histogram(0, 5, 1).to_python() == [0] * 7
     assert h.Vector().hist(v, 1.0, 2.0, 10).to_python() == [1.0, 2.0]
     assert v.ind(h.Vector((1, 3))).to_python() == [11.0, 21.0]
     assert h.Vector().spikebin(v.c(), 12.0).to_python() == [0.0, 0.0, 1.0, 0.0]

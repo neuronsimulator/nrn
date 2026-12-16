@@ -14,7 +14,7 @@ on:
       test_python_versions:
         description: Comma-separated GIL Python versions to test the abi3 wheel with (3.11 is always tested only on 3.11)
         required: false
-        default: '3.12,3.13,3.14'
+        default: '3.12,3.13,3.14,3.15'
         type: string
       commit:
         description: The commit of NEURON for which to build the wheel
@@ -81,18 +81,35 @@ jobs:
           installer_name="macos11.pkg"
           installer_filename="python-${version}-${installer_name}"
           url="https://www.python.org/ftp/python/${version}/${installer_filename}"
-          curl $url -o $installer_filename
-          sudo installer -pkg $installer_filename -target /
+          # A dropped connection used to fail the job before the installer ran.
+          curl --proto "=https" --tlsv1.2 --retry 5 --retry-all-errors --retry-delay 5 -fL \
+            "$url" -o "$installer_filename"
+          sudo installer -pkg "$installer_filename" -target /
 
       - name: Install system dependencies
         if: runner.os == 'macOS'
         run: |
-          brew install --cask xquartz
+          # Homebrew bottle downloads fail on a dropped connection. Retry the
+          # install itself. unlink may already have happened on an earlier try.
+          brew_retry() {
+            local try
+            for try in 1 2 3; do
+              if "$@"; then
+                return 0
+              fi
+              echo "command failed (try ${try}): $*"
+              sleep 15
+            done
+            echo "command failed after 3 tries: $*"
+            return 1
+          }
+          brew_retry brew install --cask xquartz
           brew uninstall cmake || echo "CMake was not pre-installed"
-          brew install flex bison cmake mpich ninja
-          brew unlink mpich && brew install openmpi
+          brew_retry brew install flex bison cmake mpich ninja
+          brew unlink mpich || echo "mpich was not linked"
+          brew_retry brew install openmpi
           # Install newer version of Bash on MacOS
-          brew install bash
+          brew_retry brew install bash
           # For debugging
           bash --version
           cmake --version
@@ -100,7 +117,7 @@ jobs:
           # Handle libomp: ensure it's installed (no longer pre-installed on recent macos-15 runners)
           if ! brew list --versions libomp >/dev/null 2>&1; then
             echo "libomp not found --> installing"
-            brew install libomp
+            brew_retry brew install libomp
           else
             echo "libomp already installed"
           fi
@@ -134,10 +151,18 @@ jobs:
         if: inputs.build_type == 'nightly'
         shell: bash
         run: |
-          # Do not `source venv/bin/activate`: default Windows shell is pwsh,
-          # and a Windows venv has Scripts/, not bin/. The runner is disposable.
-          python3 -m pip install tomli tomli-w
-          python3 packaging/python/change_name.py ./pyproject.toml neuron-nightly
+          # macos-15 python3 is Homebrew and refuses pip install (PEP 668).
+          # Do not source venv/bin/activate: a Windows venv has Scripts/, not bin/.
+          python3 -m venv venv
+          if [ -x venv/bin/python ]; then
+            py=venv/bin/python
+          elif [ -x venv/Scripts/python.exe ]; then
+            py=venv/Scripts/python.exe
+          else
+            py=venv/Scripts/python
+          fi
+          "$py" -m pip install tomli tomli-w
+          "$py" packaging/python/change_name.py ./pyproject.toml neuron-nightly
 
       - name: Optimize RX3D Python module
         if: inputs.optimize_rxd == true
@@ -189,14 +214,49 @@ jobs:
         with:
           python-version: '3.14'
 
+      - name: Setup Python 3.15 for testing
+        id: py315
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+
       - name: Install test dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt update
-          sudo apt install -y mpich openmpi-bin libopenmpi-dev libmpich-dev ninja-build
+          # The wheel artifact is already uploaded. A mirror blip here used to
+          # fail the cell and hold the nightly publish. Retry the fetch.
+          # A hung apt update sat until the 60-minute job limit, and GitHub
+          # marked that run cancelled. Healthy runs finish this step in about
+          # a minute. Five minutes is enough for a slow mirror, and three
+          # tries still fail the job inside that limit. timeout runs as root
+          # so it can kill apt, and KILL follows TERM so an ignored TERM
+          # cannot sit for the rest of the job.
+          apt_try_limit=5m
+          apt_ok=0
+          for try in 1 2 3; do
+            if sudo timeout --kill-after=30s "${apt_try_limit}" \
+                apt -o Acquire::Retries=5 update \
+              && sudo timeout --kill-after=30s "${apt_try_limit}" \
+                apt -o Acquire::Retries=5 install -y \
+                mpich openmpi-bin libopenmpi-dev libmpich-dev ninja-build; then
+              apt_ok=1
+              break
+            fi
+            echo "apt failed or timed out (try ${try})"
+            sleep 15
+          done
+          if [ "${apt_ok}" -ne 1 ]; then
+            echo "apt failed after 3 tries"
+            exit 1
+          fi
           # Ubuntu 24.04: pin working mpich from ci/deps (no Launchpad download).
-          # See ci/deps/README.md and LP#2072338.
-          bash ci/deps/install_mpich_noble.sh
+          # See ci/deps/README.md and LP#2072338. The same bound covers a hung
+          # download in that script.
+          if ! sudo timeout --kill-after=30s "${apt_try_limit}" \
+              bash ci/deps/install_mpich_noble.sh; then
+            echo "pinned mpich install failed or timed out"
+            exit 1
+          fi
 
       - name: Set env vars for testing (Linux)
         if: startsWith(inputs.platform, 'ubuntu')
@@ -215,7 +275,7 @@ jobs:
           echo CMAKE_GENERATOR=Ninja >> $GITHUB_ENV
 
       # test_wheels.sh is Unix (venv/bin, gcc, mpirun). 3.11 wheel is tested
-      # only on 3.11. The 3.12 job is cp312-abi3 and is tested on 3.12-3.14.
+      # only on 3.11. The 3.12 job is cp312-abi3 and is tested on 3.12-3.15.
       - name: Test wheel
         if: runner.os != 'Windows'
         run: |
@@ -239,9 +299,9 @@ jobs:
       # cacum.mod -> nrnmech.dll), neurondemo.cmd demo(4)/run/quit (Test 10,
       # demo/release nrnmech.dll), modlunit.cmd tmp_mod/cacum.mod (Test 11,
       # nrnunits.lib), python MS-MPI, then nrniv.cmd hoc under mpiexec.
-      # setup-python leaves `python` as 3.14. Use the step paths so the 3.11
-      # job does not test the 3.11 wheel on 3.14, and the abi3 job tests
-      # 3.12-3.14.
+      # The last setup-python leaves `python` as 3.15. Use the step paths so
+      # the 3.11 job does not test the 3.11 wheel on 3.15, and the abi3 job
+      # tests 3.12-3.15.
       - name: Test Windows wheel
         if: runner.os == 'Windows'
         shell: pwsh
@@ -250,6 +310,7 @@ jobs:
           PY_312: ${{ steps.py312.outputs.python-path }}
           PY_313: ${{ steps.py313.outputs.python-path }}
           PY_314: ${{ steps.py314.outputs.python-path }}
+          PY_315: ${{ steps.py315.outputs.python-path }}
         run: |
           $whl = Get-ChildItem wheelhouse/*cp3*.whl | Select-Object -First 1
           if (-not $whl) { throw "no wheel in wheelhouse" }
@@ -280,6 +341,7 @@ jobs:
             '3.12' = $env:PY_312
             '3.13' = $env:PY_313
             '3.14' = $env:PY_314
+            '3.15' = $env:PY_315
           }
           foreach ($ver in $versions) {
             Set-Location $repo

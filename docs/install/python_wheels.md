@@ -90,8 +90,9 @@ docker pull neuronsimulator/neuron_wheel:manylinux_2_28_x86_64
 
 ### MPI support
 
-The `neuronsimulator/neuron_wheel` provides out-of-the-box support for `mpich` and `openmpi`.
-For `HPE-MPT MPI`, since it's not open source, they are provided automatically as part of Azure Pipelines and are not locally downloadable.
+The `neuronsimulator/neuron_wheel` image supplies MPICH and OpenMPI. The GitHub Linux wheel is compatible with OpenMPI and MPICH only. Compatibility with HPE MPT is left out of that wheel because the headers are not open source, so the wheel no longer includes `libnrnmpi_mpt.so`.
+
+HPE MPI use of NEURON is generally a build from source on that machine. The headers and `libmpi.so` are already there, and `NRN_MPI_DYNAMIC` can name their include directory. Azure's Linux wheel job still unpacks the secure file `mpt_headears.2.21.tar.gz` and builds `libnrnmpi_mpt.so` when `TF_BUILD` is set. Those headers are not locally downloadable.
 
 ### CI dependency archive (pinned downloads)
 
@@ -309,7 +310,16 @@ Do not treat Azure `NRN_RELEASE_UPLOAD` as the release path.
 
 Nightly wheels are published from `master` by
 [wheels-nightly.yml](https://github.com/neuronsimulator/nrn/actions/workflows/wheels-nightly.yml)
-on a schedule (and can be dispatched manually).
+on a schedule (and can be dispatched manually). One run checks out a single
+commit and uploads Linux x86_64 (`ubuntu-24.04`), Linux arm64
+(`ubuntu-24.04-arm`), macOS x86_64 (`macos-15-intel`), macOS arm64
+(`macos-15`), and the MSVC `win_amd64` wheel (`windows-2022`) when that
+dev version has no files on PyPI yet. `skip-existing` leaves a file that is
+already there, so a later upload of the same version adds only the missing
+wheels. A manual Azure run can still upload when `NRN_NIGHTLY_UPLOAD` is
+not false.
+Azure has no nightly wheel schedule. Pull requests,
+pushes, and manual runs still build wheels there.
 
 ## How to test GHA wheels locally
 
@@ -317,7 +327,7 @@ Download the merged `wheels` artifact from a [NEURON Release](https://github.com
 
 ## How to test Azure wheels locally
 
-Azure still publishes a `drop` zip for some PR/nightly builds. After retrieving the Azure drop URL (i.e. from the GitHub PR comment, or by going to Azure for a specific build):
+Azure still publishes a `drop` zip for some PR builds. After retrieving the Azure drop URL (i.e. from the GitHub PR comment, or by going to Azure for a specific build):
 
 ```bash
 python3 -m pip wheel neuron-gpu-nightly --wheel-dir tmp --find-links 'https://dev.azure.com/neuronsimulator/aa1fb98d-a914-45c3-a215-5e5ef1bd7687/_apis/build/builds/7600/artifacts?artifactName=drop&api-version=7.0&%24format=zip'
