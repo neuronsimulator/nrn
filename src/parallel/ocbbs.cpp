@@ -98,6 +98,35 @@ struct PostingGuard {
     bool done_ = false;
 };
 
+// Pickling a Python object runs its __reduce__, which can call back into
+// ParallelContext. The message being built is global, so such a call would
+// append to it, post it half built, or (when it fails) discard it. Refuse the
+// call instead.
+static bool pickling_ = false;
+
+struct PicklingScope {
+    PicklingScope() {
+        pickling_ = true;
+    }
+    ~PicklingScope() {
+        pickling_ = false;
+    }
+};
+
+static void refuse_nested(const char* op) {
+    if (pickling_) {
+        std::string what = std::string{"ParallelContext."} + op + ":";
+        hoc_execerror(what.c_str(),
+                      "can't be called while an object is being pickled for another "
+                      "ParallelContext message");
+    }
+}
+
+static std::vector<char> pickle_object(Object* ob) {
+    PicklingScope scope;
+    return neuron::python::methods.po2pickle(ob);
+}
+
 static void pack_help(int, OcBBS*, const char*);
 static void unpack_help(int, OcBBS*);
 static int submit_help(OcBBS*, const char*);
@@ -122,6 +151,7 @@ void bbs_done() {
 
 static int submit_help(OcBBS* bbs, const char* op) {
     int id, i, firstarg, style;
+    refuse_nested(op);
     PostingGuard guard;
     posting_ = true;
     bbs->pkbegin();
@@ -144,7 +174,7 @@ static int submit_help(OcBBS* bbs, const char* op) {
             Object* ob = *hoc_objgetarg(i++);
             std::vector<char> pname{};
             if (neuron::python::methods.po2pickle) {
-                pname = neuron::python::methods.po2pickle(ob);
+                pname = pickle_object(ob);
             }
             if (!pname.empty()) {
                 style = 3;
@@ -182,7 +212,7 @@ static int submit_help(OcBBS* bbs, const char* op) {
             bbs->pkstr(gargstr(i));
         } else {
             require_pickle_hook(neuron::python::methods.po2pickle != nullptr, op, cannot_send);
-            auto pname = neuron::python::methods.po2pickle(*hoc_objgetarg(i));
+            auto pname = pickle_object(*hoc_objgetarg(i));
             bbs->pkint(3);  // pyfun with no arg style
             bbs->pkpickle(pname);
             bbs->pkint(0);  // argtypes
@@ -305,7 +335,7 @@ static void pack_help(int i, OcBBS* bbs, const char* op) {
             bbs->pkvec(n, px);
         } else {  // must be a PythonObject
             require_pickle_hook(neuron::python::methods.po2pickle != nullptr, op, cannot_send);
-            auto s = neuron::python::methods.po2pickle(*hoc_objgetarg(i));
+            auto s = pickle_object(*hoc_objgetarg(i));
             bbs->pkpickle(s);
         }
     }
@@ -313,6 +343,7 @@ static void pack_help(int i, OcBBS* bbs, const char* op) {
 
 static double pack(void* v) {
     OcBBS* bbs = (OcBBS*) v;
+    refuse_nested("pack");
     PostingGuard guard;
     pack_help(1, bbs, "pack");
     guard.done_ = true;
@@ -321,6 +352,7 @@ static double pack(void* v) {
 
 static double post(void* v) {
     OcBBS* bbs = (OcBBS*) v;
+    refuse_nested("post");
     PostingGuard guard;
     pack_help(2, bbs, "post");
     posting_ = false;
