@@ -120,8 +120,10 @@ Sections
         :c:func:`nrn_section_owner_hooks_clear`).
 
     The hooks are used by :func:`secname`, :func:`section_owner`,
-    :meth:`ParallelContext.gid2cell`, :meth:`NetCon.precell` and
-    ``precelllist``, :meth:`CVode.statename`, the ``_pysec`` name lookup and
+    :meth:`ParallelContext.gid2cell`, :meth:`NetCon.precell`,
+    :meth:`NetCon.precelllist` and :meth:`NetCon.postcelllist`,
+    :meth:`CVode.netconlist`,
+    :meth:`CVode.statename`, the ``_pysec`` name lookup and
     :class:`BBSaveState`. They must not raise HOC errors. :class:`BBSaveState`
     saves an owned section's cell only if it is a ``PythonObject`` known to an
     installed Python provider; for no cell or any other cell, including a

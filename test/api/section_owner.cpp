@@ -67,7 +67,8 @@ static char* section_name(Section* sec) {
 static Object* section_cell(Section* sec) {
     Owner* owner = owner_of(sec);
     if (owner && owner->new_cell_each) {
-        return nrn_object_new(nrn_symbol("List"), 0);  // the new object's one reference
+        // The new object's one reference. TmpCell counts the ones not yet freed.
+        return nrn_object_new(nrn_symbol("TmpCell"), 0);
     }
     if (!owner || !owner->cell) {
         return nullptr;
@@ -80,6 +81,10 @@ static int cell_equals_calls;
 static int section_cell_equals(Section* sec, Object* obj) {
     ++cell_equals_calls;
     Owner* owner = owner_of(sec);
+    if (owner && owner->new_cell_each) {
+        // Each TmpCell the hook makes stands for the same cell.
+        return obj && std::strcmp(nrn_class_name(obj), "TmpCell") == 0;
+    }
     return owner && owner->cell && owner->cell == obj;
 }
 
@@ -107,7 +112,10 @@ int main(void) {
     nrn_hoc_call(
         "func section_count() { local n  n = 0  forall n += 1  return n }\n"
         "pysec_L = 0\n"
-        "objref nil, nc, ncl\n");
+        "objref nil, nc, ncl\n"
+        "tmp_cells = 0\n"
+        "begintemplate TmpCell\nexternal tmp_cells\nproc init() { tmp_cells += 1 }\n"
+        "proc unref() { if ($1 <= 0) tmp_cells -= 1 }\nendtemplate TmpCell\n");
     owner_a.cell = nrn_object_new(nrn_symbol("List"), 0);
 
     ok &= check(nrn_section_new_owned(&owner_a) == nullptr,
@@ -258,6 +266,31 @@ int main(void) {
     owned = nrn_section_new_owned(&layered);
     ok &= check(nrn_hoc_call("_pysec.layer.cell.soma { pysec_L = L }\n") != 0,
                 "_pysec does not find a name of three parts");
+    nrn_section_owned_release(owned);
+
+    // A cell hook may make a new object for each call, as NEURON's Python
+    // module does: the cell-list queries free the ones they get, and compare
+    // cells with the cell_equals hook.
+    Owner owner_e{"cellE.soma", nullptr, true};
+    owned = nrn_section_new_owned(&owner_e);
+    nrn_hoc_call(
+        "objref syn_e, nc_e, cv_e, tmp_cell\n"
+        "tmp_cell = new TmpCell()\n"
+        "cv_e = new CVode()\n"
+        "_pysec.cellE.soma syn_e = new ExpSyn(0.5)\n"
+        "_pysec.cellE.soma nc_e = new NetCon(&v(0.5), syn_e)\n"
+        "pre_count = nc_e.precelllist().count()\n"
+        "post_count = nc_e.postcelllist().count()\n"
+        "name_count = cv_e.netconlist(\"TmpCell\", \"TmpCell\", \"\").count()\n"
+        "pre_obj_count = cv_e.netconlist(tmp_cell, \"\", \"\").count()\n"
+        "post_obj_count = cv_e.netconlist(\"\", tmp_cell, \"\").count()\n");
+    ok &= check(hoc_value("pre_count") == 1.0 && hoc_value("post_count") == 1.0,
+                "precelllist and postcelllist find the NetCon");
+    ok &= check(hoc_value("name_count") == 1.0, "netconlist finds the NetCon by cell names");
+    ok &= check(hoc_value("pre_obj_count") == 1.0, "netconlist finds the NetCon by its precell");
+    ok &= check(hoc_value("post_obj_count") == 1.0, "netconlist finds the NetCon by its postcell");
+    ok &= check(hoc_value("tmp_cells") == 1.0, "the cell-list queries free the cells they get");
+    nrn_hoc_call("objref syn_e, nc_e, cv_e, tmp_cell\n");
     nrn_section_owned_release(owned);
 
     // BBSaveState saves an owned section only as part of a Python cell; a cell

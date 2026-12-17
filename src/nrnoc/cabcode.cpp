@@ -264,6 +264,15 @@ Object* nrn_sec2cell(Section* sec) {
     return nullptr;
 }
 
+// Done with a cell from nrn_sec2cell. One the cell hook made for the call (a
+// Python cell's PythonObject wrapper) has no reference left and is freed; a
+// cell someone holds is left alone.
+void nrn_sec2cell_release(Object* cell) {
+    if (cell && cell->refcount == 0) {
+        hoc_obj_unref(cell);
+    }
+}
+
 int nrn_sec2cell_equals(Section* sec, Object* obj) {
     if (sec && sec->prop) {
         if (auto o = sec->prop->dparam[6].get<Object*>(); o) {
