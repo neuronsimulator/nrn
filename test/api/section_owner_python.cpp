@@ -6,8 +6,10 @@
 // module while C API hooks are installed is tested in
 // test/unit_tests/hoc_python/test_section_owner_capi.py.)
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <string>
 #include "neuronapi.h"
 
 using std::cerr;
@@ -23,14 +25,19 @@ static bool check(bool cond, const char* msg) {
 }
 
 static int owner_token;
-static char name[] = "capi_cell.soma";
+static char name[256] = "capi_cell.soma";  // of each owned section; one at a time
 static int name_calls;
 static char* section_name(Section*) {
     ++name_calls;
     return name;
 }
 static bool cell_is_list;  // the cell hook returns a new HOC List, not a Python object
+static Object* held_cell;  // or else this cell, which the test holds
 static Object* section_cell(Section*) {
+    if (held_cell) {
+        nrn_object_ref(held_cell);
+        return held_cell;
+    }
     if (!cell_is_list) {
         return nullptr;
     }
@@ -123,5 +130,61 @@ int main(void) {
     cell_is_list = false;
 
     nrn_section_owned_release(owned);
+
+    // A Python cell, a PythonObject, owns sections through these hooks.
+    // BBSaveState saves and restores each by its name after the last dot.
+    ok &= check(run_python("class CapiCell:\n  pass\ncapi_pycell = CapiCell()\n") == 1.0,
+                "a Python cell");
+    nrn_hoc_call(
+        "objref po_main, po_cell\npo_main = new PythonObject()\npo_cell = po_main.capi_pycell\n");
+    held_cell = nrn_symbol_object_get(nrn_symbol("po_cell"));
+    Symbol* const v = nrn_symbol("v");
+    // Saves the Python cell with one owned section, named sec_name, sets v and
+    // restores; true if v is back. err has the error of a refused save or restore.
+    auto save_restore = [&](const char* sec_name) {
+        std::snprintf(name, sizeof(name), "%s", sec_name);
+        Section* sec = nrn_section_new_owned(&owner_token);
+        nrn_section_push(sec);
+        nrn_hoc_call(
+            "objref pc_bbss, nc_bbss\n"
+            "pc_bbss = new ParallelContext()\n"
+            "pc_bbss.set_gid2node(8, pc_bbss.id())\n"
+            "nc_bbss = new NetCon(&v(0.5), nil_bbss)\n"
+            "pc_bbss.cell(8, nc_bbss)\n"
+            "finitialize(-65)\n");
+        nrn_section_pop();
+        Object* ss = nrn_object_new(nrn_symbol("BBSaveState"), 0);
+        auto call_with_file = [&](const char* method) {
+            char fname[] = "section_owner_python_bbss.dat";
+            char* fname_p = fname;
+            nrn_str_push(&fname_p);
+            Symbol* const m = nrn_method_symbol(ss, method);
+            bool const done = nrn_method_call_nothrow(ss, m, 1, err, sizeof(err)) == 0;
+            if (done) {
+                nrn_double_pop();
+            }
+            return done;
+        };
+        bool restored = call_with_file("save");
+        if (restored) {
+            nrn_rangevar_set(v, sec, 0.5, -10.0);
+            restored = call_with_file("restore") && nrn_rangevar_get(v, sec, 0.5) == -65.0;
+        }
+        nrn_object_unref(ss);
+        nrn_hoc_call("pc_bbss.gid_clear()\nobjref nc_bbss, pc_bbss\n");
+        nrn_section_owned_release(sec);
+        std::snprintf(name, sizeof(name), "capi_cell.soma");
+        return restored;
+    };
+    // The C API allows a name of up to 189 characters.
+    std::string const long_name = "capi_cell." + std::string(150, 'd');
+    ok &= check(save_restore(long_name.c_str()), "BBSaveState restores a section with a long name");
+    // A name without a dot is all the name after the last dot.
+    ok &= check(save_restore("soma"), "BBSaveState restores a section whose name has no dot");
+    ok &= check(!save_restore("capi_cell.") &&
+                    std::strstr(err, "needs a name after the last dot") != nullptr,
+                "BBSaveState refuses a section whose name ends with a dot");
+    held_cell = nullptr;
+    nrn_hoc_call("objref po_main, po_cell\n");
     return ok ? 0 : 1;
 }

@@ -120,8 +120,11 @@ Sections
     ``precelllist``, :meth:`CVode.statename`, the ``_pysec`` name lookup and
     :class:`BBSaveState`. They must not raise HOC errors. :class:`BBSaveState`
     saves an owned section's cell only if it is a ``PythonObject`` known to an
-    installed Python provider; for any other cell, including a HOC cell that
-    also has HOC sections, the save stops with a HOC error.
+    installed Python provider; for no cell or any other cell, including a
+    point process or a HOC cell that also has HOC sections, the save stops
+    with a HOC error. It knows each section of a Python cell by the part of
+    its name after the last dot (all of a name without a dot), which must not
+    be empty and must differ from the other sections' in the cell.
 
     In a Python-enabled build, :c:func:`nrn_init` starts NEURON's Python module
     unless given ``-nopython``, and the module's hooks are then installed.

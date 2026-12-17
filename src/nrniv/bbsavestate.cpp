@@ -476,8 +476,10 @@ void BBSS_TxtFileIn::d(int n, neuron::container::data_handle<double> h) {
     *h = v;
 }
 void BBSS_TxtFileIn::s(char* cp, int chk) {
-    char buf[100];
-    nrn_assert(fscanf(f, "%[^\n]\n", buf) == 1);
+    // A line is at most a section name, under 190 characters. Callers that do
+    // not check the line give a buffer of at least 256.
+    char buf[256];
+    nrn_assert(fscanf(f, "%255[^\n]\n", buf) == 1);
     if (chk) {
         assert(strcmp(buf, cp) == 0);
     }
@@ -627,8 +629,11 @@ static double save(void* v) {
     return 1.;
 }
 
+static bool restore_begun;  // bbss_restore_begin ran, bbss_restore_done has not
+
 static void bbss_restore_begin() {
     clear_event_queue();
+    restore_begun = true;
 
     // turn off compression. Will turn back on in bbss_restore_done.
 #if NRNMPI
@@ -644,6 +649,21 @@ static void bbss_restore_begin() {
         tq->shift_bin(nrn_threads->_t - 0.5 * nrn_threads->_dt);
         nrn_binq_enqueue_error_handler = bbss_early;
     }
+}
+
+// A restore that a HOC error stops (in counts or apply) puts back the settings
+// bbss_restore_begin changed, as bbss_restore_done does for one that finishes.
+// The event queue it cleared stays clear.
+static void bbss_restore_abandon() {
+    if (!restore_begun) {
+        return;
+    }
+    restore_begun = false;
+#if NRNMPI
+    nrn_use_localgid_ = use_gidcompress_;
+    nrn_use_compress_ = use_spikecompress_;
+#endif
+    nrn_binq_enqueue_error_handler = 0;
 }
 
 static double restore(void* v) {
@@ -691,6 +711,7 @@ static double restore_gid(void* v) {
 
 static void pycell_name2sec_maps_clear();
 static void mixed_cells_reset();
+static void* pycell_of(Object* ho);
 
 static double save_test(void* v) {
     int *gids, *sizes;
@@ -794,7 +815,8 @@ static int ignored(Prop* p) {
 
 void* bbss_buffer_counts(int* len, int** gids, int** sizes, int* global_size) {
     usebin_ = 1;
-    BBSaveState* ss = new BBSaveState();
+    // freed here if counts stops on a HOC error, before the caller has it
+    auto ss = std::make_unique<BBSaveState>();
     *global_size = 0;
     if (nrnmpi_myid == 0) {  // save global time
         BBSS_Cnt io{};
@@ -802,7 +824,7 @@ void* bbss_buffer_counts(int* len, int** gids, int** sizes, int* global_size) {
         *global_size = io.bytecnt();
     }
     *len = ss->counts(gids, sizes);
-    return ss;
+    return ss.release();
 }
 void bbss_save_global(void* bbss, char* buffer,
                       int sz) {  // call only on host 0
@@ -872,6 +894,7 @@ static void bbss_remove_delivered() {
 }
 
 void bbss_restore_done(void* bbss) {
+    restore_begun = false;
     if (bbss) {
         BBSaveState* ss = (BBSaveState*) bbss;
         delete ss;
@@ -1504,6 +1527,7 @@ void BBSaveState::apply(BBSS_IO* io) {
         // and mk_pp2de asserts on it at the next save. io is the caller's.
         del_pp2de();
         base2spgid.reset();
+        bbss_restore_abandon();
         throw;
     }
 };
@@ -1634,6 +1658,7 @@ int BBSaveState::counts(int** gids, int** cnts) {
         delete f;
         f = nullptr;
         del_pp2de();
+        bbss_restore_abandon();
         throw;
     }
     delete f;
@@ -1715,6 +1740,14 @@ void BBSaveState::gidobj(int gid, Object* obj) {
     if (debug) {
         Sprintf(dbuf, "Enter gidobj(%d, %s)", gid, hoc_object_name(obj));
         PDEBUG;
+    }
+    // The cell of an owned source section is what the cell hook gives, which
+    // may be no cell or a point process. Only a Python cell has its owned
+    // sections (pycell_name2sec_map).
+    Section* src = nrn_gid2presyn(gid)->ssrc_;
+    if (src && src->prop && src->prop->dparam[PROP_PY_INDEX].get<void*>() && !pycell_of(obj)) {
+        hoc_execerr_ext("BBSaveState can save the owned Section %s only as part of a Python cell",
+                        secname(src));
     }
     Sprintf(buf, "begin cell");
     f->s(buf, 1);
@@ -1825,11 +1858,20 @@ static void pycell_name2sec_maps_fill() {
                 if (pycell) {
                     SecName2Sec& sn2s = pycell_name2sec_maps[pycell];
                     std::string name = secname(sec);
-                    // basename is after the cell name component that ends in '.'.
+                    // basename is after the cell name component that ends in '.',
+                    // or all of a name without one. A line of the text format
+                    // cannot be empty.
                     size_t last_dot = name.rfind(".");
-                    assert(last_dot != std::string::npos);
-                    assert(name.size() > (last_dot + 1));
-                    std::string basename = name.substr(last_dot + 1);
+                    std::string basename = last_dot == std::string::npos
+                                               ? name
+                                               : name.substr(last_dot + 1);
+                    if (basename.empty()) {
+                        pycell_name2sec_maps_clear();
+                        hoc_execerr_ext(
+                            "BBSaveState needs a name after the last dot of the owned Section "
+                            "'%s'",
+                            name.c_str());
+                    }
                     if (sn2s.find(basename) != sn2s.end()) {
                         // a partial map must not be reused by the next save
                         pycell_name2sec_maps_clear();
@@ -2056,7 +2098,7 @@ void BBSaveState::seccontents(Section* sec) {
         PDEBUG;
     }
     int i, nseg;
-    char buf[100];
+    char buf[256];  // read without a check: as long as a line BBSS_TxtFileIn::s reads
     Sprintf(buf, "//contents");
     f->s(buf);
     nseg = sec->nnode - 1;

@@ -6,6 +6,8 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include "neuronapi.h"
 
@@ -13,6 +15,11 @@ using std::cerr;
 using std::endl;
 
 extern "C" void modl_reg() {}
+
+// What the bin queue does with an event earlier than its current bin: a restore
+// sets it for the time it runs (bbsavestate.cpp), and must put it back.
+class TQItem;
+extern void (*nrn_binq_enqueue_error_handler)(double, TQItem*);
 
 static bool check(bool cond, const char* msg) {
     if (!cond) {
@@ -273,6 +280,50 @@ int main(void) {
         nrn_object_unref(owner_c.cell);
     }
 
+    // Makes the owned section named name the spike source of a gid and calls the
+    // BBSaveState method; true if that stops with an error that has message.
+    auto bbss_refuses = [&](const char* name, const char* method, const char* message) {
+        char cmd[256];
+        std::snprintf(cmd,
+                      sizeof(cmd),
+                      "objref pc_bbss, nc_bbss\n"
+                      "pc_bbss = new ParallelContext()\n"
+                      "pc_bbss.set_gid2node(10, pc_bbss.id())\n"
+                      "_pysec.%s nc_bbss = new NetCon(&v(0.5), nil)\n"
+                      "pc_bbss.cell(10, nc_bbss)\n",
+                      name);
+        nrn_hoc_call(cmd);
+        Object* ss = nrn_object_new(nrn_symbol("BBSaveState"), 0);
+        Symbol* const m = nrn_method_symbol(ss, method);
+        bool const refused = nrn_method_call_nothrow(ss, m, 0, err, sizeof(err)) != 0 &&
+                             std::strstr(err, message) != nullptr;
+        nrn_object_unref(ss);
+        nrn_hoc_call("pc_bbss.gid_clear()\nobjref nc_bbss, pc_bbss\n");
+        return refused;
+    };
+
+    // The cell hook may give a point process, or no cell: neither is a Python
+    // cell, which BBSaveState needs for an owned spike source.
+    Owner owner_g{"cellG.soma", nrn_object_new(nrn_symbol("IntFire1"), 0)};
+    owned = nrn_section_new_owned(&owner_g);
+    ok &= check(bbss_refuses("cellG.soma", "save_test", "only as part of a Python cell"),
+                "BBSaveState refuses an owned spike source whose cell is a point process");
+    nrn_section_owned_release(owned);
+    nrn_object_unref(owner_g.cell);
+    Owner owner_f{"cellF.soma", nullptr};
+    owned = nrn_section_new_owned(&owner_f);
+    ok &= check(bbss_refuses("cellF.soma", "save_test", "only as part of a Python cell"),
+                "BBSaveState refuses an owned spike source without a cell");
+    nrn_section_owned_release(owned);
+
+    // A binary save refused in its counting pass frees the BBSaveState it made
+    // (a leak shows in a sanitizer build).
+    Owner owner_h{"cellH.soma", nullptr, true};
+    owned = nrn_section_new_owned(&owner_h);
+    ok &= check(bbss_refuses("cellH.soma", "save_test_bin", "only as part of a Python cell"),
+                "BBSaveState refuses a binary save of a cell that is not a Python object");
+    nrn_section_owned_release(owned);
+
     // A HOC cell with HOC sections: BBSaveState would write only those, so a
     // cell that also has owned sections stops the save. The same BBSaveState
     // looks again on each save: the owned section comes after a first save.
@@ -287,24 +338,43 @@ int main(void) {
         "finitialize(-65)\n");
     // save, unlike save_test, finishes, so the object can save again.
     bbss = nrn_object_new(nrn_symbol("BBSaveState"), 0);
-    Symbol* const save = nrn_method_symbol(bbss, "save");
-    auto save_to_file = [&]() {
-        char fname[] = "section_owner_bbss.dat";
-        char* fname_p = fname;
+    // save or restore with the file
+    auto call_with_file = [&](const char* method, const char* fname) {
+        char* fname_p = const_cast<char*>(fname);
         nrn_str_push(&fname_p);
-        bool const saved = nrn_method_call_nothrow(bbss, save, 1, err, sizeof(err)) == 0;
-        if (saved) {
+        Symbol* const m = nrn_method_symbol(bbss, method);
+        bool const done = nrn_method_call_nothrow(bbss, m, 1, err, sizeof(err)) == 0;
+        if (done) {
             nrn_double_pop();
         }
-        return saved;
+        return done;
     };
-    ok &= check(save_to_file(), "BBSaveState saves a HOC cell");
+    ok &= check(call_with_file("save", "section_owner_bbss.dat"), "BBSaveState saves a HOC cell");
     // mix_cell holds the cell; the hook returns a new reference to it.
     Owner owner_d{"cellD.dend", nrn_symbol_object_get(nrn_symbol("mix_cell"))};
     owned = nrn_section_new_owned(&owner_d);
-    ok &= check(!save_to_file() &&
+    // A refused save leaves its file partly written: keep the first one.
+    ok &= check(!call_with_file("save", "section_owner_bbss_refused.dat") &&
                     std::strstr(err, "owned sections as well as HOC sections") != nullptr,
                 "BBSaveState refuses a HOC cell that also has owned sections");
+    // A restore refused part way puts back the settings it changed for the time
+    // it runs, as one that finishes does: here, with the bin queue, its handler.
+    nrn_hoc_call("objref cv_q\ncv_q = new CVode()\ncv_q.queue_mode(1, 0)\n");
+    ok &= check(!call_with_file("restore", "section_owner_bbss.dat") &&
+                    std::strstr(err, "owned sections as well as HOC sections") != nullptr,
+                "BBSaveState refuses to restore a HOC cell that also has owned sections");
+    ok &= check(nrn_binq_enqueue_error_handler == nullptr,
+                "a refused restore puts back the bin queue's handler");
+    // restore_test refuses the cell in its counting pass. It reads the time from in/tmp.
+    std::filesystem::create_directory("in");
+    std::ofstream("in/tmp") << "0\n";
+    ok &= check(nrn_method_call_nothrow(
+                    bbss, nrn_method_symbol(bbss, "restore_test"), 0, err, sizeof(err)) != 0 &&
+                    std::strstr(err, "owned sections as well as HOC sections") != nullptr,
+                "BBSaveState.restore_test refuses a HOC cell that also has owned sections");
+    ok &= check(nrn_binq_enqueue_error_handler == nullptr,
+                "a restore refused in its counting pass puts back the bin queue's handler");
+    nrn_hoc_call("cv_q.queue_mode(0, 0)\nobjref cv_q\n");
     nrn_object_unref(bbss);
     nrn_hoc_call("pc_bbss.gid_clear()\nobjref nc_bbss, pc_bbss\n");
     nrn_section_owned_release(owned);
