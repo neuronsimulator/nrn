@@ -135,9 +135,21 @@ def test_vector_api():
     assert np.allclose(v.mag(), 6.928203230275509)
     assert v.c().reverse().meansqerr(v) == 3.2
     assert v.c().reverse().meansqerr(v, h.Vector((1, 2, 5, 4, 3))) == 8.0
-    assert (
-        v.c().trigavg(h.Vector((1, 2, 3, 4, 5)), h.Vector((1, 2, 3, 4, 5)), 1, 2) == 2
-    )
+    avg = h.Vector()
+    assert avg.trigavg(h.Vector((1, 2, 3, 4, 5)), h.Vector((1, 2, 3, 4, 5)), 1, 2) == 3
+    assert avg.to_python() == [2.0, 3.0, 4.0]
+    data10 = h.Vector(range(10))
+    assert avg.trigavg(data10, h.Vector((2, 8)), 2, 2) == 2
+    assert avg.to_python() == [3.0, 4.0, 5.0, 6.0]
+    assert avg.trigavg(data10, h.Vector((8,)), 2, 2) == 1
+    assert avg.to_python() == [6.0, 7.0, 8.0, 9.0]
+    assert avg.trigavg(data10, h.Vector((9,)), 2, 2) == 0
+    for pre, post in ((0, 2), (2, 3), (4, 2)):
+        assert avg.trigavg(data10, h.Vector((pre, 10 - post)), pre, post) == 2
+        assert avg.trigavg(data10, h.Vector((pre - 1, 11 - post)), pre, post) == 0
+    assert avg.trigavg(data10, h.Vector((9,)), 2, 0) == 1
+    assert avg.to_python() == [7.0, 8.0]
+    assert avg.trigavg(data10, h.Vector((10,)), 2, 0) == 0
 
     """
     Copying
