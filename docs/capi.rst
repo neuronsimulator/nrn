@@ -105,7 +105,11 @@ Sections
         is keyed by it). Keep it under 190 characters: core copies it into fixed
         buffers. A section without a name must be named
         ``__nrnsec_0x<address>``, as NEURON's Python module names it; such
-        sections are left out of the ``_pysec`` lookup.
+        sections are left out of the ``_pysec`` lookup, as are names with
+        ``<``. The lookup finds a name of one or two parts, ``soma`` or
+        ``cell.soma``, each a HOC name with an optional ``[index]``; it does
+        not find a name of more parts, such as ``layer.cell.soma``, or a name
+        that more than one section has.
     :param cell: Returns the owning cell with a new reference, or ``NULL``. Called
         for any section, so it must return ``NULL`` for sections it does not own.
     :param cell_equals: Returns nonzero if the section belongs to the given cell.

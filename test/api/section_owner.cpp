@@ -226,6 +226,40 @@ int main(void) {
     ok &= check(hoc_value("pysec_L") == 0.0, "_pysec name removed by delete_section");
     nrn_section_owned_release(owned);
 
+    // Two sections with one name: the _pysec lookup cannot tell which is meant
+    // and refuses the name with an error, until one goes; then it finds the other.
+    Owner dup_a{"dup.soma", nullptr}, dup_b{"dup.soma", nullptr};
+    Owner top_a{"dupsoma", nullptr}, top_b{"dupsoma", nullptr};
+    std::array<Section*, 4> dups{nrn_section_new_owned(&dup_a),
+                                 nrn_section_new_owned(&dup_b),
+                                 nrn_section_new_owned(&top_a),
+                                 nrn_section_new_owned(&top_b)};
+    nrn_section_length_set(dups[1], 20.0);
+    nrn_section_length_set(dups[3], 30.0);
+    for (const char* name: {"dup.soma", "dupsoma"}) {
+        char cmd[64];
+        std::snprintf(cmd, sizeof(cmd), "_pysec.%s { pysec_L = L }\n", name);
+        nrn_hoc_call("pysec_L = 0\n");
+        ok &= check(nrn_hoc_call(cmd) != 0 && hoc_value("pysec_L") == 0.0,
+                    "_pysec refuses a name two sections have");
+    }
+    nrn_section_owned_release(dups[0]);
+    nrn_section_owned_release(dups[2]);
+    nrn_hoc_call("pysec_L = 0\n_pysec.dup.soma { pysec_L = L }\n");
+    ok &= check(hoc_value("pysec_L") == 20.0, "_pysec finds the cell section left of two");
+    nrn_hoc_call("pysec_L = 0\n_pysec.dupsoma { pysec_L = L }\n");
+    ok &= check(hoc_value("pysec_L") == 30.0, "_pysec finds the section left of two");
+    nrn_section_owned_release(dups[1]);
+    nrn_section_owned_release(dups[3]);
+
+    // The _pysec lookup finds a name of one or two parts, section or
+    // cell.section; a name with more parts is not found.
+    Owner layered{"layer.cell.soma", nullptr};
+    owned = nrn_section_new_owned(&layered);
+    ok &= check(nrn_hoc_call("_pysec.layer.cell.soma { pysec_L = L }\n") != 0,
+                "_pysec does not find a name of three parts");
+    nrn_section_owned_release(owned);
+
     // BBSaveState saves an owned section only as part of a Python cell; a cell
     // that is a plain HOC object stops the save with an error. Here the cell
     // hook makes a new object each time, which BBSaveState frees.
