@@ -1433,6 +1433,106 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
         Using pointers risks dereferencing invalid memory if the pointer is not valid.
         Prefer other strategies for memory safety.
 
+.. c:function:: nrn_DoubleHandle* nrn_double_handle_pop(void)
+
+    Pop the pointer to a double that an earlier push left on the stack
+    (:c:func:`nrn_rangevar_push`, :c:func:`nrn_rangevar_push_nothrow`,
+    :c:func:`nrn_property_push`, :c:func:`nrn_property_array_push`, ...) and
+    return a handle to it that the caller keeps. A handle is what NEURON's Python
+    interface holds for ``seg._ref_v``: it follows the value when NEURON moves its
+    storage (``finitialize`` sorts it, an ``insert`` grows it), and it
+    reports that the value is gone once its storage is freed, where a ``double*``
+    would point at memory that is now another variable's or nobody's. It does not
+    keep the section, node or mechanism alive.
+
+    :returns: A new handle, to be released with :c:func:`nrn_double_handle_free`.
+        ``NULL`` if the top of the stack is not a pointer to a double; the stack is
+        then as it was, so the caller can pop the entry by its type. Like every
+        ``_pop``, it must not be called on an empty stack.
+
+    A handle to storage NEURON does not track, such as the extracellular
+    ``vext``, an element of a ``Vector`` or a HOC variable, keeps the address it
+    was given and has no lifetime: :c:func:`nrn_double_handle_ptr` returns it for
+    as long as the handle exists, as a ``_ref_`` does in Python. The caller ties
+    such a handle to the lifetime of what owns the storage.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        nrn_rangevar_push(nrn_symbol("v"), soma, 0.5);
+        nrn_DoubleHandle* h = nrn_double_handle_pop();
+
+    **Python Equivalent:**
+
+    .. code-block:: python
+
+        ref = soma(0.5)._ref_v
+
+.. c:function:: double* nrn_double_handle_ptr(nrn_DoubleHandle* h)
+
+    The current address of the value ``h`` refers to, for reading and writing.
+
+    :param h: A handle from :c:func:`nrn_double_handle_pop`.
+    :returns: The address, or ``NULL`` once the value's storage is gone (the
+        mechanism was uninserted, the node was freed by an ``nseg`` change, the
+        section or point process was deleted), and also for a ``NULL`` ``h``. A
+        value that is ``NaN`` is not gone: its address is not ``NULL``.
+
+    The address can change when NEURON moves its storage. It stays valid while the
+    count at :c:func:`nrn_data_change_counter` is unchanged; when the count has
+    moved, call this again. A caller can therefore keep the address and the count
+    it saw, and read through the address without a function call until the count
+    changes.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_data_change_counter();
+        size_t seen = *changes;
+        double* p = nrn_double_handle_ptr(h);
+        // ... while p is not NULL and *changes == seen, *p is soma(0.5).v
+        if (*changes != seen) {
+            p = nrn_double_handle_ptr(h);
+            seen = *changes;
+        }
+
+.. c:function:: bool nrn_double_handle_push(nrn_DoubleHandle* h)
+
+    Push the handle itself onto the stack, for a function that takes a pointer
+    argument and keeps it (``Vector.record``, ``Vector.play``, ``NetCon``). What
+    that function keeps is a handle too, so it keeps following the value when
+    NEURON moves its storage.
+
+    :param h: A handle from :c:func:`nrn_double_handle_pop`.
+    :returns: ``true`` on success. ``false``, with nothing pushed, once the value's
+        storage is gone (as NEURON refuses a dead pointer before a call), for a
+        ``NULL`` ``h`` or if the stack is full. A push is undone with
+        :c:func:`nrn_double_ptr_pop`.
+
+    Pushing copies the handle. What the called function keeps is its own copy, so
+    freeing ``h`` afterwards does not affect it, and it does not keep ``h`` alive.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        Object* vec = nrn_object_new(nrn_symbol("Vector"), 0);
+        if (nrn_double_handle_push(h)) {
+            nrn_method_call(vec, nrn_method_symbol(vec, "record"), 1);
+            nrn_object_unref(nrn_object_pop());  // record returns the vector
+        }
+
+.. c:function:: void nrn_double_handle_free(nrn_DoubleHandle* h)
+
+    Release a handle. This never reads or writes the model, so it is safe in a
+    finalizer, in a function that NEURON called back into, while a section's
+    storage is being freed and after the model is gone at exit. ``NULL`` is
+    accepted.
+
+    :param h: A handle from :c:func:`nrn_double_handle_pop`, or ``NULL``.
+
 .. c:function:: void nrn_str_push(char** str)
 
     Push a string onto the stack.

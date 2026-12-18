@@ -20,6 +20,7 @@ typedef struct Section Section;
 typedef struct SectionListIterator SectionListIterator;
 typedef struct nrn_Item nrn_Item;
 typedef struct SymbolTableIterator SymbolTableIterator;
+typedef struct nrn_DoubleHandle nrn_DoubleHandle;
 typedef struct Symlist Symlist;
 typedef struct ShapePlotInterface ShapePlotInterface;
 
@@ -163,6 +164,10 @@ NRN_DLLSYM void nrn_double_push(double val);
 NRN_DLLSYM double nrn_double_pop(void);
 NRN_DLLSYM void nrn_double_ptr_push(double* addr);
 NRN_DLLSYM double* nrn_double_ptr_pop(void);
+NRN_DLLSYM nrn_DoubleHandle* nrn_double_handle_pop(void);
+NRN_DLLSYM double* nrn_double_handle_ptr(nrn_DoubleHandle* h);
+NRN_DLLSYM bool nrn_double_handle_push(nrn_DoubleHandle* h);
+NRN_DLLSYM void nrn_double_handle_free(nrn_DoubleHandle* h);
 NRN_DLLSYM void nrn_str_push(char** str);
 NRN_DLLSYM char** nrn_str_pop(void);
 NRN_DLLSYM void nrn_int_push(int i);
