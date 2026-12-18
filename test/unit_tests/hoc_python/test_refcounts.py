@@ -1,6 +1,7 @@
 from neuron import h, nrn
 import gc
 import sys
+import tracemalloc
 
 version_info = sys.version_info
 major_minor = version_info.major * 100 + version_info.minor
@@ -66,3 +67,25 @@ def test_seg_from_sec_x_ref_hocpy():
     h('soma_is_valid=section_exists("soma")')
     assert h.n_sections == 1
     assert h.soma_is_valid
+
+
+def test_new_builtin_instance_does_not_leak():
+    """Creating an instance of a built-in class, or of a Python subclass of one, must not leave
+    the temporary HocObject of the class call behind (96 bytes per instance before the fix)."""
+
+    class MyVector(h.Vector):
+        pass
+
+    sec = h.Section(name="leak_test")
+    syn = h.ExpSyn(sec(0.5))
+    n = 10_000
+    for make in (h.Vector, MyVector, lambda: h.NetCon(None, syn)):
+        make()
+        gc.collect()
+        tracemalloc.start()
+        for _ in range(n):
+            make()
+        gc.collect()
+        leaked = tracemalloc.get_traced_memory()[0]
+        tracemalloc.stop()
+        assert leaked < 8 * n, f"{make}: {leaked / n:.0f} bytes left per instance"
