@@ -31,6 +31,17 @@ def test_setpointer2():
     expect_err("h.setpointer(seg._ref_v, 5, seg.sdatats)")
 
 
+def test_setpointer_stale():
+    s = h.Section("soma")
+    s.insert("sdatats")
+    seg = s(0.5)
+    mech = seg.sdatats
+    s.uninsert("sdatats")
+    s.insert("sdatats")
+    expect_err('h.setpointer(seg._ref_v, "p", mech)')
+
+
 if __name__ == "__main__":
     s = test_setpointer1()
     s = test_setpointer2()
+    test_setpointer_stale()
