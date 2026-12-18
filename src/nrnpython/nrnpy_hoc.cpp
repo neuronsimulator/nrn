@@ -2424,6 +2424,9 @@ static PyObject* setpointer(PyObject* self, PyObject* args) {
         } else {
             gh = nrnpy_setpointer_helper(name, pp);
             if (!gh) {
+                if (PyErr_Occurred()) {
+                    return nullptr;
+                }
                 goto done;
             }
         }
