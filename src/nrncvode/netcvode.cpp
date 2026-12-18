@@ -573,6 +573,7 @@ static Object** nc_postcelllist(void* v) {
                 }
             }
         }
+    nrn_sec2cell_release(cell);
     return po;
 }
 
@@ -592,6 +593,7 @@ static Object** nc_precelllist(void* v) {
                 }
             }
         }
+    nrn_sec2cell_release(cell);
     return po;
 }
 
@@ -933,11 +935,14 @@ Object** NetCvode::netconlist() {
         for (PreSyn* ps: *psl_) {
             bool b = false;
             if (ps->ssrc_) {
-                Object* precell = nrn_sec2cell(ps->ssrc_);
+                // A cell hook may make a new object for each call: compare
+                // with the cell_equals hook, and free what nrn_sec2cell gives.
                 if (opre) {
-                    b = precell == opre;
+                    b = nrn_sec2cell_equals(ps->ssrc_, opre);
                 } else {
+                    Object* precell = nrn_sec2cell(ps->ssrc_);
                     std::string s(hoc_object_name(precell));
+                    nrn_sec2cell_release(precell);
                     b = std::regex_search(s, spre);
                 }
             } else if (ps->osrc_) {
@@ -951,19 +956,19 @@ Object** NetCvode::netconlist() {
             }
             if (b) {
                 for (const auto& d: ps->dil_) {
-                    Object* postcell = nullptr;
+                    Section* postsec = nullptr;
                     Object* target = nullptr;
                     if (d->target_) {
                         Point_process* p = d->target_;
                         target = p->ob;
-                        if (p->sec) {
-                            postcell = nrn_sec2cell(p->sec);
-                        }
+                        postsec = p->sec;
                     }
                     if (opost) {
-                        b = postcell == opost;
+                        b = postsec && nrn_sec2cell_equals(postsec, opost);
                     } else {
+                        Object* postcell = postsec ? nrn_sec2cell(postsec) : nullptr;
                         std::string s(hoc_object_name(postcell));
+                        nrn_sec2cell_release(postcell);
                         b = std::regex_search(s, spost);
                     }
                     if (b) {
