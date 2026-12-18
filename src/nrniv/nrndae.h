@@ -95,6 +95,20 @@ class NrnDAE {
      */
     void dkmap(std::vector<double*>& pv, std::vector<double*>& pvdot);
 
+    /** Append the current y_ to buf. Used to restore a failed IC projection. */
+    void append_y_to(std::vector<double>& buf) const {
+        for (int i = 0; i < size_; ++i) {
+            buf.push_back(y_[i]);
+        }
+    }
+    /** Write size_ values from buf[at] into y_. Returns the next index. */
+    int restore_y_from(const std::vector<double>& buf, int at) {
+        for (int i = 0; i < size_; ++i) {
+            y_[i] = buf.at(at++);
+        }
+        return at;
+    }
+
     /**
      * Destructor.
      */
@@ -235,6 +249,11 @@ void nrndae_deregister(NrnDAE* n);
  * (capacitors → held Δv voltage sources, etc.). Returns 0 if all projections OK.
  */
 int nrndae_battery_ic_project();
+
+/** Save Node::v, extracellular voltages, and every NrnDAE y_ before a projector. */
+void nrn_ic_state_save(std::vector<double>& buf);
+/** Inverse of nrn_ic_state_save. The model structure must be unchanged. */
+void nrn_ic_state_restore(const std::vector<double>& buf);
 
 /**
  * After y is fixed, seed yp from diagonal / single-column C rows so that

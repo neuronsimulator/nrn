@@ -6,6 +6,8 @@
 #include "nrndae.h"
 #include "nrndae_c.h"
 #include "nrnoc2iv.h"
+#include "multicore.h"
+#include "membfunc.h"
 #include "treeset.h"
 #include "utils/enumerate.h"
 #include "linmod.h"
@@ -125,6 +127,62 @@ int nrndae_battery_ic_project() {
         }
     }
     return err;
+}
+
+void nrn_ic_state_save(std::vector<double>& buf) {
+    buf.clear();
+    for (int it = 0; it < nrn_nthread; ++it) {
+        NrnThread* nt = nrn_threads + it;
+        for (int i = 0; i < nt->end; ++i) {
+            buf.push_back(nt->_v_node[i]->v());
+        }
+    }
+#if EXTRACELLULAR
+    const int nl = nrn_nlayer_extracellular;
+    for (int it = 0; it < nrn_nthread; ++it) {
+        NrnThread* nt = nrn_threads + it;
+        for (int i = 0; i < nt->end; ++i) {
+            Extnode* nde = nt->_v_node[i]->extnode;
+            if (!nde) {
+                continue;
+            }
+            for (int j = 0; j < nl; ++j) {
+                buf.push_back(nde->v[j]);
+            }
+        }
+    }
+#endif
+    for (NrnDAE* item: nrndae_list) {
+        item->append_y_to(buf);
+    }
+}
+
+void nrn_ic_state_restore(const std::vector<double>& buf) {
+    int at = 0;
+    for (int it = 0; it < nrn_nthread; ++it) {
+        NrnThread* nt = nrn_threads + it;
+        for (int i = 0; i < nt->end; ++i) {
+            nt->_v_node[i]->v() = buf.at(at++);
+        }
+    }
+#if EXTRACELLULAR
+    const int nl = nrn_nlayer_extracellular;
+    for (int it = 0; it < nrn_nthread; ++it) {
+        NrnThread* nt = nrn_threads + it;
+        for (int i = 0; i < nt->end; ++i) {
+            Extnode* nde = nt->_v_node[i]->extnode;
+            if (!nde) {
+                continue;
+            }
+            for (int j = 0; j < nl; ++j) {
+                nde->v[j] = buf.at(at++);
+            }
+        }
+    }
+#endif
+    for (NrnDAE* item: nrndae_list) {
+        at = item->restore_y_from(buf, at);
+    }
 }
 
 inline void NrnDAE::alloc_(int size, int start, int nnode, Node** nodes, int* elayer) {}
@@ -383,17 +441,15 @@ int nrndae_complete_yp_from_forcing(double* yp, const std::vector<NrnForcingTPlu
     }
     std::vector<PlayRecord*>* prl = net_cvode_instance ? net_cvode_instance->playrec_list()
                                                        : nullptr;
-    extern double t;
 
+    int lm_i = 0;
     for (NrnDAE* item: nrndae_list) {
         auto* lm = dynamic_cast<LinearModelAddition*>(item);
-        if (!lm) {
+        if (!lm || lm->size() <= 0) {
+            ++lm_i;
             continue;
         }
         const int n = lm->size();
-        if (n <= 0) {
-            continue;
-        }
         std::vector<double> bdot(n, 0.);
         bool have_bdot = false;
         int src = 0;
@@ -426,27 +482,21 @@ int nrndae_complete_yp_from_forcing(double* yp, const std::vector<NrnForcingTPlu
             }
         }
 
-        // A4: dforce / bdot vector (overrides play); else FD if f_callable and no play
-        const bool have_dforce = lm->bdot_vec() || lm->dforce_callable();
-        if (have_dforce || (lm->f_callable() && !have_bdot)) {
-            std::vector<double> bdot_df(n, 0.);
-            if (lm->fill_bdot_for_ic(t, bdot_df.data())) {
-                for (int i = 0; i < n; ++i) {
-                    bdot[i] = bdot_df[i];
-                }
-                have_bdot = true;
-                if (have_dforce) {
-                    src |= NRN_IC_FORCING_DFORCE;
-                } else {
-                    src |= NRN_IC_FORCING_FD;
-                }
+        // dforce / FD samples were collected once into the forcing list.
+        for (const auto& e: forcing) {
+            if (e.playrec_index != -1 - lm_i || e.ubound_index < 0 || e.ubound_index >= n) {
+                continue;
             }
+            bdot[e.ubound_index] = e.deriv;
+            have_bdot = true;
+            src |= e.ic_source;
         }
 
         if (have_bdot) {
             lm->complete_yp_from_bdot(bdot.data(), yp);
             flags |= src | NRN_IC_FORCING_APPLIED;
         }
+        ++lm_i;
     }
     return flags;
 }
@@ -473,11 +523,16 @@ void nrndae_append_dforce_to_forcing_list(double tt, std::vector<NrnForcingTPlus
             e.deriv = bdot[i];
             e.playrec_index = -1 - lm_i;
             e.ubound_index = i;
-            if (lm->dforce_callable()) {
-                std::snprintf(e.label, sizeof e.label, "LM[%d].dforce b'[%d]", lm_i, i);
-            } else if (lm->bdot_vec()) {
-                std::snprintf(e.label, sizeof e.label, "LM[%d].bdot[%d]", lm_i, i);
+            if (lm->dforce_callable() || lm->bdot_vec()) {
+                e.ic_source = NRN_IC_FORCING_DFORCE;
+                std::snprintf(e.label,
+                              sizeof e.label,
+                              "LM[%d].%s b'[%d]",
+                              lm_i,
+                              lm->dforce_callable() ? "dforce" : "bdot",
+                              i);
             } else {
+                e.ic_source = NRN_IC_FORCING_FD;
                 std::snprintf(e.label, sizeof e.label, "LM[%d].bdot_fd[%d]", lm_i, i);
             }
             out.push_back(e);

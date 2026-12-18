@@ -94,11 +94,11 @@ extern void hoc_level_pushsec(Section*);
 void nrn_ba(neuron::model_sorted_token const&, NrnThread&, int);
 extern void nrn_rhs_ext(NrnThread*);
 extern void nrn_setup_ext(NrnThread*);
-/** Battery-style IC: hold positive-area node V; free zero-area algebraics (end PP). */
+/** Mode 3: hold CAP-list voltages; section ends stay free. */
 void nrn_cable_battery_ic();
 #if EXTRACELLULAR
-/** Battery-style IC: hold Vm and xc continuous content when extracellular present. */
-void nrn_extracellular_battery_ic();
+/** Mode 3: hold CAP-list Vm and xc>0 content. Returns 1 on factor error. */
+int nrn_extracellular_battery_ic();
 #endif
 void nrn_cap_jacob(neuron::model_sorted_token const&, NrnThread*, Memb_list*);
 void nrn_div_capacity(neuron::model_sorted_token const&, NrnThread*, Memb_list*);

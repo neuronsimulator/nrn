@@ -43,6 +43,7 @@ LinearModelAddition::LinearModelAddition(Matrix* cmat,
     , b_(*bvec)
     , f_callable_(f_callable)
     , dforce_callable_(nullptr)
+    , bdot_obj_(nullptr)
     , bdot_(nullptr) {
     // printf("LinearModelAddition %p\n", this);
     g_ = new MatrixMap(gmat);
@@ -54,10 +55,14 @@ LinearModelAddition::~LinearModelAddition() {
         hoc_obj_unref(dforce_callable_);
         dforce_callable_ = nullptr;
     }
+    if (bdot_obj_) {
+        hoc_obj_unref(bdot_obj_);
+        bdot_obj_ = nullptr;
+    }
     delete g_;
 }
 
-void LinearModelAddition::set_dforce(Object* dforce_callable, Vect* bdot) {
+void LinearModelAddition::set_dforce(Object* dforce_callable, Vect* bdot, Object* bdot_obj) {
     if (dforce_callable && !bdot) {
         hoc_execerror("LinearMechanism.dforce: callable requires a bdot Vector", 0);
     }
@@ -68,6 +73,14 @@ void LinearModelAddition::set_dforce(Object* dforce_callable, Vect* bdot) {
     if (dforce_callable) {
         dforce_callable_ = dforce_callable;
         hoc_obj_ref(dforce_callable_);
+    }
+    if (bdot_obj_) {
+        hoc_obj_unref(bdot_obj_);
+        bdot_obj_ = nullptr;
+    }
+    if (bdot_obj) {
+        bdot_obj_ = bdot_obj;
+        hoc_obj_ref(bdot_obj_);
     }
     bdot_ = bdot;
     // size_ may still be 0 before first matrix alloc; compare to b_
@@ -181,16 +194,8 @@ MatrixMap* LinearModelAddition::jacobian_(Vect& y) {
 }
 
 int LinearModelAddition::battery_ic_project() {
-    // Consistent IC: hold continuous content, solve algebraics.
-    //
-    // 1) Floating capacitors (both Cij and Cji nonzero): replace with voltage
-    //    sources yi - yj = hold, free battery current (classic C→battery).
-    // 2) Diagonal C_ii only (inductor current state): hold yi, drop eqn i
-    //    (L→current source of value yi).
-    // 3) One-sided C_row,col (op-amp lag tau*vk' in row o): hold y_col (vk),
-    //    drop dynamic equation row (not a floating two-terminal cap).
-    //
-    // Solves augmented [G stamps + constraints] for y.
+    // Hold continuous capacitor content. Section-node voltages stay with the
+    // cable and extracellular projectors; only internal states are unknowns.
     if (assumed_identity_) {
         return 0;
     }
@@ -198,6 +203,7 @@ int LinearModelAddition::battery_ic_project() {
     if (n <= 0) {
         return -1;
     }
+    v2y();
 
     constexpr double ctol = 1e-18;
 
@@ -276,9 +282,32 @@ int LinearModelAddition::battery_ic_project() {
 
     const int nc = static_cast<int>(caps.size());
     const int nh = static_cast<int>(holds.size());
-    const int m = n + nc;  // unknowns: y[0..n) and is[0..nc)
 
-    // Equations: (n - nh) KCL/alg rows + nc floating constraints + nh holds = n+nc
+    // Section nodes (i < nnode_) are fixed. Battery current is an unknown
+    // only when a floating cap has an internal terminal.
+    std::vector<int> cap_unknown;
+    cap_unknown.reserve(nc);
+    for (int k = 0; k < nc; ++k) {
+        if (caps[k].i >= nnode_ || caps[k].j >= nnode_) {
+            cap_unknown.push_back(k);
+        }
+    }
+    const int n_is = static_cast<int>(cap_unknown.size());
+    const int n_yfree = n - nnode_;
+    const int m = n_yfree + n_is;
+    if (m == 0) {
+        return 0;
+    }
+
+    std::vector<char> drop(n, 0);
+    for (const auto& h: holds) {
+        drop[h.drop_eqn] = 1;
+    }
+    std::vector<int> col(n, -1);
+    for (int i = nnode_; i < n; ++i) {
+        col[i] = i - nnode_;
+    }
+
     Matrix* A = Matrix::instance(m, m);
     Vect rhs(m);
     Vect sol(m);
@@ -289,55 +318,82 @@ int LinearModelAddition::battery_ic_project() {
         }
     }
 
-    std::vector<char> drop(n, 0);
-    for (const auto& h: holds) {
-        drop[h.drop_eqn] = 1;
-    }
-
     int eq = 0;
-    // Keep algebraic/KCL rows (not dropped dynamic equations)
-    for (int r = 0; r < n; ++r) {
+    // Internal KCL rows. Fixed node voltages move to the right-hand side.
+    for (int r = nnode_; r < n; ++r) {
         if (drop[r]) {
             continue;
         }
-        for (int j = 0; j < n; ++j) {
-            (*A)(eq, j) = (*g_)(r, j);
+        if (eq >= m) {
+            delete A;
+            return -1;
         }
-        // battery currents on floating caps
-        for (int k = 0; k < nc; ++k) {
-            const int i = caps[k].i;
-            const int j = caps[k].j;
-            if (r == i) {
-                (*A)(eq, n + k) = 1.;
-            } else if (r == j) {
-                (*A)(eq, n + k) = -1.;
+        for (int j = 0; j < n; ++j) {
+            const double g = (*g_)(r, j);
+            if (col[j] >= 0) {
+                (*A)(eq, col[j]) = g;
+            } else {
+                rhs[eq] -= g * y_[j];
             }
         }
-        rhs[eq] = b_[r];
+        for (int u = 0; u < n_is; ++u) {
+            const int i = caps[cap_unknown[u]].i;
+            const int j = caps[cap_unknown[u]].j;
+            if (r == i) {
+                (*A)(eq, n_yfree + u) = 1.;
+            } else if (r == j) {
+                (*A)(eq, n_yfree + u) = -1.;
+            }
+        }
+        rhs[eq] += b_[r];
         ++eq;
     }
-    // Floating capacitor constraints
-    for (int k = 0; k < nc; ++k) {
-        (*A)(eq, caps[k].i) = 1.;
-        (*A)(eq, caps[k].j) = -1.;
-        rhs[eq] = caps[k].hold;
+    // Floating-capacitor constraints. A fixed terminal is moved to the RHS.
+    for (int u = 0; u < n_is; ++u) {
+        if (eq >= m) {
+            delete A;
+            return -1;
+        }
+        const FloatingCap& cap = caps[cap_unknown[u]];
+        rhs[eq] = cap.hold;
+        if (col[cap.i] >= 0) {
+            (*A)(eq, col[cap.i]) = 1.;
+        } else {
+            rhs[eq] -= y_[cap.i];
+        }
+        if (col[cap.j] >= 0) {
+            (*A)(eq, col[cap.j]) = -1.;
+        } else {
+            rhs[eq] += y_[cap.j];
+        }
         ++eq;
     }
-    // State holds (inductor current, op-amp output voltage, …)
+    // State holds on internal variables. A hold on a section node is already
+    // enforced by leaving that voltage unchanged.
     for (int k = 0; k < nh; ++k) {
-        (*A)(eq, holds[k].var) = 1.;
+        if (holds[k].var < nnode_) {
+            continue;
+        }
+        if (eq >= m) {
+            delete A;
+            return -1;
+        }
+        (*A)(eq, col[holds[k].var]) = 1.;
         rhs[eq] = holds[k].hold;
         ++eq;
     }
     if (eq != m) {
-        // Structure mismatch — refuse rather than solve a bad system
         delete A;
         return -1;
     }
 
-    A->solv(&rhs, &sol, true);
-    for (int i = 0; i < n; ++i) {
-        y_[i] = sol[i];
+    auto* full = dynamic_cast<OcFullMatrix*>(A);
+    if (!full || full->solv_if_full_rank(&rhs, &sol, 1e-8) != 0) {
+        delete A;
+        return -1;
+    }
+    for (int i = 0; i < n_yfree; ++i) {
+        y_[nnode_ + i] = sol[i];
     }
     delete A;
     return 0;

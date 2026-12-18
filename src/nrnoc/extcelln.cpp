@@ -742,20 +742,12 @@ ndesave[i].rhs[j] -= ndesave[i].v[k]*ndesave[i].m[j][(nlayer)+k-j];
 #endif
 #endif
 
-/*
- * Battery-style consistent IC for extracellular + membrane capacitance.
- * Hold continuous content (Vm and xc layer drops / grounded xc voltages) via
- * large conductances on the cj=0 (resistive) matrix, solve, then restore
- * those holds exactly. Algebraic layers (xc==0) keep the spring-solve
- * voltages — not a single common-mode copied from vext[0], which would
- * smash a resistive ladder (e.g. default nlayer=2, all xc=0) onto one
- * potential and leave xg[1]*vext[1] in the residual.
- *
- * Called from Daspk battery IC (dae_init_mode 3) after LinearMechanism project.
+/* Mode 3: hold CAP-list Vm and xc>0 content. Algebraic xc==0 layers keep
+ * the solved voltages. Returns 1 on a factor error without updating voltage.
  */
-void nrn_extracellular_battery_ic() {
+int nrn_extracellular_battery_ic() {
     if (!use_sparse13) {
-        return;
+        return 0;
     }
     auto const sorted_token = nrn_ensure_model_data_are_sorted();
     for (int it = 0; it < nrn_nthread; ++it) {
@@ -786,15 +778,31 @@ void nrn_extracellular_battery_ic() {
 
         setup_tree_matrix(sorted_token, *nt);
 
+        // Hold Vm only for nodes on the CAP list. Section ends (loc 0/1) are
+        // omitted from CAP, and NODEAREA is nonzero on the algebraic x=1 node.
+        std::vector<char> on_cap(nt->end, 0);
+        for (NrnThreadMembList* tml = nt->tml; tml; tml = tml->next) {
+            if (tml->index != CAP) {
+                continue;
+            }
+            Memb_list* cap = tml->ml;
+            for (int j = 0; j < cap->nodecount; ++j) {
+                const int vi = cap->nodelist[j]->v_node_index;
+                if (vi >= 0 && vi < nt->end) {
+                    on_cap[vi] = 1;
+                }
+            }
+            break;
+        }
+
         // Stiff springs on actual_d / sparse entries.  nrn_solve copies
         // actual_d → sparse13 diagonals, so node holds must update actual_d.
-        // Skip Vm hold on zero-area nodes (algebraic; electrode at loc 0/1).
         constexpr double ghold = 1e9;
         for (int i = 0; i < cnt; ++i) {
             Node* nd = ml->nodelist[i];
             Extnode* nde = nd->extnode;
             const int vi = nd->v_node_index;
-            const bool hold_vm = (NODEAREA(nd) > 0.);
+            const bool hold_vm = vi >= 0 && vi < nt->end && on_cap[vi];
             if (hold_vm) {
                 // Membrane: continuous Vm ⇒ dvi - dvx0 = 0
                 nt->actual_d(vi) += ghold;
@@ -824,7 +832,16 @@ void nrn_extracellular_battery_ic() {
             }
         }
 
+        int soft_sav = nrn_sparse13_soft_fail;
+        nrn_sparse13_soft_fail = 1;
         nrn_solve(nt);
+        int ferr = nrn_sparse13_factor_error();
+        nrn_sparse13_soft_fail = soft_sav;
+        if (ferr) {
+            nt->cj = cj_sav;
+            nt->_dt = dt_sav;
+            return 1;
+        }
         nrn_update_voltage(sorted_token, *nt);
 
         // Exact hold restore. Capacitive content is rebuilt from pre-solve
@@ -832,7 +849,8 @@ void nrn_extracellular_battery_ic() {
         for (int i = 0; i < cnt; ++i) {
             Node* nd = ml->nodelist[i];
             Extnode* nde = nd->extnode;
-            const bool hold_vm = (NODEAREA(nd) > 0.);
+            const int vi = nd->v_node_index;
+            const bool hold_vm = vi >= 0 && vi < nt->end && on_cap[vi];
             if (*nde->param[xc_index_ext(nl - 1)] > 0.0) {
                 nde->v[nl - 1] = vext_hold[i * nl + (nl - 1)];
             }
@@ -854,6 +872,7 @@ void nrn_extracellular_battery_ic() {
         nt->cj = cj_sav;
         nt->_dt = dt_sav;
     }
+    return 0;
 }
 
 #endif /*EXTRACELLULAR*/

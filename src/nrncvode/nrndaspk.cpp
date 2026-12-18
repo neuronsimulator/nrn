@@ -45,8 +45,12 @@ extern int nrn_sparse13_factor_error();
 void nrn_daspk_init_step(double, double, int);
 void nrn_cable_battery_ic();
 #if EXTRACELLULAR
-void nrn_extracellular_battery_ic();
+int nrn_extracellular_battery_ic();
 #endif
+extern void nrn_ic_state_save(std::vector<double>& buf);
+extern void nrn_ic_state_restore(const std::vector<double>& buf);
+static std::vector<double> ic_snapshot;
+static bool ic_snapshot_valid = false;
 // this is private in ida.cpp but we want to check if our initialization
 // is good. Unfortunately ewt is set on the first call to solve which
 // is too late for us.
@@ -467,8 +471,7 @@ static void seed_yp_from_Cy_eq_f(Daspk* d) {
     // Electrode current sits only in F[vi].  Solving C yp = F then requires
     //   c*(yp_vi - yp_vx0) = F[vi]
     //   and for 1-layer xc:  cx*yp_vx0 = F[vi] + F[vx0]
-    // so yp_vx0 = (F[vi]+F[vx0])/cx, not F[vx0]/cx alone (the old seed left
-    // residual ±I_electrode on the vext row after a source step).
+    // so yp_vx0 = (F[vi]+F[vx0])/cx, not F[vx0]/cx alone.
     if (z.cmlext_) {
         assert(z.cmlext_->ml.size() == 1);
         Memb_list* mlx = &z.cmlext_->ml[0];
@@ -676,8 +679,11 @@ int Daspk::init_battery() {
     // Free zero-area cable nodes (electrode at 0/1); hold CAP-list voltages.
     nrn_cable_battery_ic();
 #if EXTRACELLULAR
-    // Hold Vm on CAP nodes and xc content; free zero-area Vm.
-    nrn_extracellular_battery_ic();
+    // Hold Vm on CAP nodes and xc content; free ends omitted from CAP.
+    if (nrn_extracellular_battery_ic() != 0) {
+        Printf("nrn_extracellular_battery_ic factor failed\n");
+        return 1;
+    }
 #endif
     // Projected states → IDA N_Vector (vi,vext transform in gather).
     cv_->daspk_gather_y(cv_->y_);
@@ -890,7 +896,11 @@ cv_->t_, t-cv_->t_, cv_->t0_-cv_->t_, init_mode_);
     // Play state (ubound_index_) is already post-event when reinit runs.
     last_forcing_t_ = cv_->t_;
     nrn_collect_forcing_tplus(cv_->t_, last_forcing_tplus_);
-    nrndae_append_dforce_to_forcing_list(cv_->t_, last_forcing_tplus_);
+    // dforce / finite difference touch f_callable. Mode 0 must not call them
+    // unless an audit dump is about to print the same block.
+    if (init_mode_ == 3 || do_audit) {
+        nrndae_append_dforce_to_forcing_list(cv_->t_, last_forcing_tplus_);
+    }
     // Stdout when audit level >= 1 and this reinit is not already writing a
     // three-panel dump (that dump includes the same block).
     if (audit_level_ >= 1 && !do_audit && !last_forcing_tplus_.empty()) {
@@ -946,33 +956,33 @@ cv_->t_, t-cv_->t_, cv_->t0_-cv_->t_, init_mode_);
     } else if (init_mode_ == 3) {
         // Hold continuous content (LM / extracellular), then y' from C*y'=f(y)
         // plus free y' from forcing t+ (play / dforce / FD).
-        // On residual failure, fall back to nano-step heuristic (unless audit
-        // is armed — keep pure mode-3 state for panel C).
+        // On residual failure, restore the pre-projection state and fall back
+        // to the nano-step heuristic. The audit prints; it does not keep the
+        // failed state.
+        nrn_ic_state_save(ic_snapshot);
+        ic_snapshot_valid = true;
         err = init_battery();
         path_mode = 3;
         if (err != 0) {
-            if (do_audit) {
-                Printf(
-                    "mode 3 IC residual failed (err=%d, forcing_flags=0x%x); audit armed — not "
-                    "falling back to heuristic\n",
-                    err,
-                    last_ic_forcing_flags_);
-            } else {
-                Printf(
-                    "mode 3 IC residual failed (err=%d, forcing_flags=0x%x); falling back to "
-                    "nano-step heuristic IC\n",
-                    err,
-                    last_ic_forcing_flags_);
-                ++calcic_fallback_count_;
-                ++ic_mode3_fallback_count_;
-                fell_back = true;
-                err = init_heuristic();
-                path_mode = 0;
+            Printf(
+                "mode 3 IC residual failed (err=%d, forcing_flags=0x%x); falling back to "
+                "nano-step heuristic IC\n",
+                err,
+                last_ic_forcing_flags_);
+            ++calcic_fallback_count_;
+            ++ic_mode3_fallback_count_;
+            fell_back = true;
+            if (ic_snapshot_valid) {
+                nrn_ic_state_restore(ic_snapshot);
             }
+            err = init_heuristic();
+            path_mode = 0;
         } else {
             ++ic_mode3_ok_count_;
         }
     } else {
+        nrn_ic_state_save(ic_snapshot);
+        ic_snapshot_valid = true;
         err = init_ida_y_init();
         path_mode = init_mode_;
         if (err != 0 && init_mode_ == 1) {
@@ -982,6 +992,9 @@ cv_->t_, t-cv_->t_, cv_->t0_-cv_->t_, init_mode_);
                 err);
             ++calcic_fallback_count_;
             fell_back = true;
+            if (ic_snapshot_valid) {
+                nrn_ic_state_restore(ic_snapshot);
+            }
             err = init_heuristic();
             path_mode = 0;
         }
@@ -1016,10 +1029,8 @@ cv_->t_, t-cv_->t_, cv_->t0_-cv_->t_, init_mode_);
         if (init_mode_ == 3 && path_mode == 3 && do_audit) {
             fprintf(f,
                     "  note: mode 3 panel C: C*y'=f(y) seed + free y' from forcing t+ "
-                    "(null(C) / Z'G y'=Z'b') flags=0x%x"
-                    "%s\n",
-                    last_ic_forcing_flags_,
-                    err != 0 ? "; residual failed; fallback suppressed (audit armed)" : "");
+                    "(null(C) / Z'G y'=Z'b') flags=0x%x\n",
+                    last_ic_forcing_flags_);
             if (last_ic_forcing_flags_ & NRN_IC_FORCING_APPLIED) {
                 fprintf(f,
                         "  note: free y' sources:%s%s%s\n",

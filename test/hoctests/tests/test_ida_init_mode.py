@@ -810,6 +810,227 @@ print('ok')
     assert "ok" in _run_isolated(code)
 
 
+def test_section_divider_holds_node_voltage():
+    """A1: resistive divider at soma(0.5). Node voltage stays at v_init.
+
+    Internal node follows KCL with that held voltage, not the standalone
+    solution (both nodes at 0 when b is 0).
+    """
+    code = r"""
+from neuron import h
+h.load_file('stdrun.hoc')
+cv = h.CVode()
+soma = h.Section(name='soma')
+soma.L = soma.diam = 10
+soma.insert('pas')
+soma.g_pas = 1e-4
+soma.e_pas = -65
+R1, R2 = 2.0, 4.0
+c = h.Matrix(2, 2)
+g = h.Matrix(2, 2)
+y = h.Vector(2)
+y0 = h.Vector(2)
+b = h.Vector(2)
+g.setval(0, 0, 1.0 / R1)
+g.setval(0, 1, -1.0 / R1)
+g.setval(1, 0, -1.0 / R1)
+g.setval(1, 1, 1.0 / R1 + 1.0 / R2)
+lm = h.LinearMechanism(c, g, y, y0, b, 0.5, sec=soma)
+h.cvode_active(True)
+cv.use_daspk(1)
+cv.dae_init_mode(3)
+cv.dae_init_stats(1)
+h.finitialize(-65)
+v = soma(0.5).v
+y1 = v * R2 / (R1 + R2)
+st = h.Vector()
+cv.dae_init_stats(st)
+assert abs(v - (-65)) < 1e-9, v
+assert abs(y[0] - v) < 1e-9, (y[0], v)
+assert abs(y[1] - y1) < 1e-6, (y[1], y1)
+assert int(st[6]) == 3 and st[2] == 0, list(st)
+print('ok')
+"""
+    assert "ok" in _run_isolated(code)
+
+
+def test_floating_cap_rank_failure_matches_mode0():
+    """A2/A9: underdetermined series C. Mode 3 restores, then matches mode 0.
+
+    An armed audit prints and still falls back.
+    """
+    code = r"""
+from neuron import h
+import os, tempfile
+h.load_file('stdrun.hoc')
+cv = h.CVode()
+c = h.Matrix(2, 2)
+g = h.Matrix(2, 2)
+y = h.Vector([1.0, 3.0])
+y0 = h.Vector([1.0, 3.0])
+b = h.Vector([0.0, 0.0])
+C = 1.0
+c.setval(0, 0, C)
+c.setval(0, 1, -C)
+c.setval(1, 0, -C)
+c.setval(1, 1, C)
+lm = h.LinearMechanism(c, g, y, y0, b)
+h.cvode_active(True)
+cv.use_daspk(1)
+cv.dae_init_stats(1)
+cv.dae_init_mode(0)
+h.finitialize(0.0)
+y_mode0 = (y[0], y[1])
+path = tempfile.mktemp(prefix='ida_float_', suffix='.txt')
+cv.dae_init_audit_file(path)
+cv.dae_init_audit(2, 0.0)
+cv.dae_init_mode(3)
+h.finitialize(0.0)
+text = open(path).read()
+os.remove(path)
+st = h.Vector()
+cv.dae_init_stats(st)
+assert abs(y[0] - y_mode0[0]) < 1e-9, (y[0], y_mode0)
+assert abs(y[1] - y_mode0[1]) < 1e-9, (y[1], y_mode0)
+assert st[2] >= 1 and int(st[6]) == 0, list(st)
+assert 'fallback=1' in text, text
+print('ok')
+"""
+    assert "ok" in _run_isolated(code)
+
+
+def test_mode0_does_not_finite_difference_f():
+    """A8: mode 0 does not finite-difference f_callable. Mode 3 does it once.
+
+    Residual evaluation still calls f_callable. The extra sample is t+1e-8.
+    """
+    code = r"""
+from neuron import h
+h.load_file('stdrun.hoc')
+cv = h.CVode()
+c = h.Matrix(2, 2)
+g = h.Matrix(2, 2)
+y = h.Vector(2)
+y0 = h.Vector(2)
+b = h.Vector([0.0, 0.0])
+c.setval(0, 0, 1.0)
+c.setval(0, 1, -1.0)
+c.setval(1, 0, -1.0)
+c.setval(1, 1, 1.0)
+g.setval(1, 1, 0.5)
+seen = []
+
+def force():
+    seen.append(float(h.t))
+    b.x[0] = 0.0
+
+lm = h.LinearMechanism(force, c, g, y, y0, b)
+h.cvode_active(True)
+cv.use_daspk(1)
+cv.dae_init_mode(0)
+h.finitialize(0.0)
+n_fd = sum(1 for t in seen if abs(t - 1e-8) < 1e-12)
+assert n_fd == 0, seen
+seen.clear()
+cv.dae_init_mode(3)
+h.finitialize(0.0)
+n_fd = sum(1 for t in seen if abs(t - 1e-8) < 1e-12)
+assert n_fd == 1, seen
+print('ok')
+"""
+    assert "ok" in _run_isolated(code)
+
+
+def test_mode0_does_not_call_dforce():
+    """A8: dforce runs once on mode 3 and not on mode 0. Dropping the Vector is safe."""
+    code = r"""
+from neuron import h
+h.load_file('stdrun.hoc')
+cv = h.CVode()
+c = h.Matrix(2, 2)
+g = h.Matrix(2, 2)
+y = h.Vector(2)
+y0 = h.Vector(2)
+b = h.Vector([0.0, 0.0])
+bdot = h.Vector([1.0, 0.0])
+c.setval(0, 0, 1.0)
+c.setval(0, 1, -1.0)
+c.setval(1, 0, -1.0)
+c.setval(1, 1, 1.0)
+g.setval(1, 1, 0.5)
+ncall = [0]
+
+def force():
+    b.x[0] = 0.0
+
+def dforce():
+    ncall[0] += 1
+
+lm = h.LinearMechanism(force, c, g, y, y0, b)
+lm.dforce(dforce, bdot)
+bdot = None
+h.cvode_active(True)
+cv.use_daspk(1)
+cv.dae_init_stats(1)
+cv.dae_init_mode(0)
+h.finitialize(0.0)
+assert ncall[0] == 0, ncall[0]
+cv.dae_init_mode(3)
+h.finitialize(0.0)
+st = h.Vector()
+cv.dae_init_stats(st)
+assert ncall[0] == 1, ncall[0]
+assert int(st[6]) == 3 and st[2] == 0, list(st)
+print('ok')
+"""
+    assert "ok" in _run_isolated(code)
+
+
+def test_mode2_series_cr_does_not_use_heuristic():
+    """A9: mode 2 on series C-R returns IDACalcIC failure and leaves y off I*R."""
+    code = r"""
+from neuron import h
+h.load_file('stdrun.hoc')
+cv = h.CVode()
+I, R, C = 1.0, 2.0, 1.0
+c = h.Matrix(2, 2)
+g = h.Matrix(2, 2)
+y = h.Vector(2)
+y0 = h.Vector(2)
+b = h.Vector([I, 0.0])
+c.setval(0, 0, C)
+c.setval(0, 1, -C)
+c.setval(1, 0, -C)
+c.setval(1, 1, C)
+g.setval(1, 1, 1.0 / R)
+lm = h.LinearMechanism(c, g, y, y0, b)
+h.cvode_active(True)
+cv.use_daspk(1)
+cv.dae_init_mode(2)
+cv.dae_init_stats(1)
+h.finitialize(0.0)
+st = h.Vector()
+cv.dae_init_stats(st)
+assert int(st[6]) == 2 and st[2] == 0, list(st)
+assert abs(y[0] - I * R) > 0.5, (y[0], y[1])
+try:
+    h.continuerun(0.1)
+    print('CONTINUED')
+except RuntimeError as e:
+    assert 'Singular' not in str(e)
+    print('EXC')
+print('ok')
+"""
+    out, err = _run_isolated(code, capture_err=True)
+    assert "ok" in out
+    assert "EXC" in out
+    assert "CONTINUED" not in out
+    blob = out + err
+    assert "IDACalcIC" in blob
+    assert "falling back" not in blob
+    assert "Singular" not in blob
+
+
 if __name__ == "__main__":
     test_dae_init_mode_api()
     test_dae_init_mode_env_default()
@@ -827,4 +1048,9 @@ if __name__ == "__main__":
     test_mode3_forcing_tplus_suite_a3()
     test_mode3_dforce_sinusoid_a4()
     test_mode3_dforce_fd_fallback_a4()
+    test_section_divider_holds_node_voltage()
+    test_floating_cap_rank_failure_matches_mode0()
+    test_mode0_does_not_finite_difference_f()
+    test_mode0_does_not_call_dforce()
+    test_mode2_series_cr_does_not_use_heuristic()
     print("ok")

@@ -1,17 +1,12 @@
-"""Plan (b): source-current discontinuities — PWL MOD + Section↔LM parity.
+"""Source-current discontinuities: PWLClamp, mode-3 jumps, and section/LM parity.
 
-WP0b–WP3: PWLClamp electrode stimulus; mode-3 IClamp/PWL jump/kink;
-Section↔LM parity (E0/E1); end-ri LM twins (Z0/Z1).
-
-Run via ctest (preferred for CI — loads PWLClamp from hoctests nrnivmodl hash)::
+ctest loads PWLClamp from the hoctests nrnivmodl directory already on PATH
+(``libnrnmech.so``, ``libnrnmech.dylib``, or ``nrnmech.dll``, including the
+test working directory on Windows). A standalone run compiles
+``test/hoctests/pwlclamp.mod`` only when that library is absent, and a failed
+compile fails the process. These tests assume one thread and one MPI rank.
 
     ctest -R hoctests::test_ida_source_current --output-on-failure
-
-Or standalone (auto nrnivmodl of test/hoctests/pwlclamp.mod if needed)::
-
-    export PATH=build/bin:$PATH LD_LIBRARY_PATH=build/lib:$LD_LIBRARY_PATH
-    export PYTHONPATH=build/lib/python:$PYTHONPATH
-    python test/hoctests/tests/test_ida_source_current.py
 
 Each model case runs in a subprocess (LinearMechanism teardown hygiene).
 """
@@ -60,18 +55,41 @@ def _find_nrnivmodl() -> str:
 
 
 _PWL_MECH_DIR = None
+_MECH_LIB_NAMES = ("libnrnmech.so", "libnrnmech.dylib", "nrnmech.dll")
+
+
+def _mech_dir(directory):
+    """Return directory if it directly contains a mechanism library."""
+    if not directory or not os.path.isdir(directory):
+        return None
+    for name in _MECH_LIB_NAMES:
+        if os.path.isfile(os.path.join(directory, name)):
+            return directory
+    return None
+
+
+def _find_existing_mech_dir():
+    """ctest puts the hoctests nrnivmodl arch dir on PATH. Windows also copies
+    nrnmech.dll into the test working directory."""
+    found = _mech_dir(os.getcwd())
+    if found:
+        return found
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        found = _mech_dir(entry)
+        if found:
+            return found
+    return None
 
 
 def _build_pwlclamp_mech_dir() -> str:
-    """Once-per-process compile of pwlclamp.mod; return dir with libnrnmech.so."""
+    """Directory containing the hoctests mechanism library, or a fresh compile."""
     global _PWL_MECH_DIR
-    if _PWL_MECH_DIR and os.path.isfile(os.path.join(_PWL_MECH_DIR, "libnrnmech.so")):
+    if _PWL_MECH_DIR and _mech_dir(_PWL_MECH_DIR):
         return _PWL_MECH_DIR
-    # Reuse prior local build if present
-    cached = "/tmp/pwlclamp_build/x86_64"
-    if os.path.isfile(os.path.join(cached, "libnrnmech.so")):
-        _PWL_MECH_DIR = cached
-        return cached
+    existing = _find_existing_mech_dir()
+    if existing:
+        _PWL_MECH_DIR = existing
+        return existing
     mod = os.path.join(_repo_hoctests(), "pwlclamp.mod")
     build = tempfile.mkdtemp(prefix="pwlclamp_")
     nrnivmodl = _find_nrnivmodl()
@@ -84,15 +102,16 @@ def _build_pwlclamp_mech_dir() -> str:
     )
     if r.returncode != 0:
         raise RuntimeError(f"nrnivmodl failed ({nrnivmodl}):\n{r.stdout}\n{r.stderr}")
-    arch = None
-    for name in os.listdir(build):
-        p = os.path.join(build, name)
-        if os.path.isdir(p) and os.path.isfile(os.path.join(p, "libnrnmech.so")):
-            arch = p
-            break
+    arch = _mech_dir(build)
+    if arch is None:
+        for name in os.listdir(build):
+            arch = _mech_dir(os.path.join(build, name))
+            if arch:
+                break
     if not arch:
         raise RuntimeError(
-            f"libnrnmech.so not found under {build}: {os.listdir(build)}"
+            f"mechanism library {_MECH_LIB_NAMES} not found under {build}: "
+            f"{os.listdir(build)}"
         )
     _PWL_MECH_DIR = arch
     return arch
@@ -113,13 +132,7 @@ def _sanitizer_child_env(env=None):
 def _run_isolated(code: str, timeout: float = 120.0) -> str:
     """Run code in a subprocess with the same interpreter/env; return stdout."""
     env = _sanitizer_child_env()
-    # Point children at a ready PWLClamp mechanism directory
-    try:
-        env["NRN_PWLCLAMP_MECH"] = _build_pwlclamp_mech_dir()
-    except Exception as e:
-        # IClamp-only tests do not need the mech
-        env.pop("NRN_PWLCLAMP_MECH", None)
-        env["NRN_PWLCLAMP_BUILD_ERR"] = str(e)
+    env["NRN_PWLCLAMP_MECH"] = _build_pwlclamp_mech_dir()
     exe = os.environ.get("NRN_PYTHON_EXECUTABLE", sys.executable)
     proc = subprocess.run(
         [exe, "-c", code],
@@ -150,16 +163,17 @@ def ensure_pwlclamp():
     for d in os.environ.get('PATH', '').split(os.pathsep):
         if d and os.path.isdir(d):
             candidates.append(d)
+    names = ('libnrnmech.so', 'libnrnmech.dylib', 'nrnmech.dll')
     for d in candidates:
-        so = os.path.join(d, 'libnrnmech.so')
-        if os.path.isfile(so):
-            h.nrn_load_dll(so)
-            if hasattr(h, 'PWLClamp'):
-                return
-    err = os.environ.get('NRN_PWLCLAMP_BUILD_ERR', '')
+        for name in names:
+            so = os.path.join(d, name)
+            if os.path.isfile(so):
+                h.nrn_load_dll(so)
+                if hasattr(h, 'PWLClamp'):
+                    return
     raise RuntimeError(
-        'PWLClamp not available; set NRN_PWLCLAMP_MECH to dir with libnrnmech.so. '
-        + err
+        'PWLClamp not available; NRN_PWLCLAMP_MECH or PATH must contain '
+        'libnrnmech.so, libnrnmech.dylib, or nrnmech.dll'
     )
 
 ensure_pwlclamp()
@@ -232,7 +246,7 @@ n = cvode.dae_init_stats(v)
 assert n == 8 and v.size() == 8, list(v)
 # After continuerun past del, at least one reinit should have used mode 3
 # v[6] last path mode, v[1] mode3 ok count (see A5 layout)
-assert int(v[6]) == 3 or v[1] >= 1, list(v)
+assert int(v[6]) == 3 and v[2] == 0, list(v)
 # Vm continuous across the step (charge hold); allow tiny float drift
 v_after = s(0.5).v
 assert abs(v_after - v_before) < 1e-3, (v_before, v_after)
@@ -272,7 +286,7 @@ v_before = s(0.5).v
 h.continuerun(1.0)
 v = h.Vector()
 cvode.dae_init_stats(v)
-assert int(v[6]) == 3 or v[1] >= 1, list(v)
+assert int(v[6]) == 3 and v[2] == 0, list(v)
 assert abs(s(0.5).v - v_before) < 1e-3, (v_before, s(0.5).v)
 assert abs(stim.ival(1.0) - 0.5) < 1e-12
 h.continuerun(1.2)
@@ -310,7 +324,7 @@ v_before = s(0.5).v
 h.continuerun(1.0)
 v = h.Vector()
 cvode.dae_init_stats(v)
-assert int(v[6]) == 3 or v[1] >= 1, list(v)
+assert int(v[6]) == 3 and v[2] == 0, list(v)
 assert abs(s(0.5).v - v_before) < 1e-3, (v_before, s(0.5).v)
 assert abs(stim.ival(1.0) - 0.0) < 1e-12
 h.continuerun(1.5)
@@ -392,8 +406,8 @@ def check_case(name, tvec, ivec, t_event):
     sv0, sv1, sstats, si = run_section(tvec, ivec, t_event)
     lv0, lv1, lstats, li = run_lm(tvec, ivec, t_event)
     # mode 3 used on both
-    assert int(sstats[6]) == 3 or sstats[1] >= 1, (name, 'sec stats', sstats)
-    assert int(lstats[6]) == 3 or lstats[1] >= 1, (name, 'lm stats', lstats)
+    assert int(sstats[6]) == 3 and sstats[2] == 0, (name, 'sec stats', sstats)
+    assert int(lstats[6]) == 3 and lstats[2] == 0, (name, 'lm stats', lstats)
     # continuous content: voltage continuous across event
     assert abs(sv1 - sv0) < 1e-3, (name, 'sec dV', sv0, sv1)
     assert abs(lv1 - lv0) < 1e-3, (name, 'lm dV', lv0, lv1)
@@ -437,7 +451,7 @@ h.continuerun(1.0)
 assert abs(stim.ival(1.0) - 0.5) < 1e-12
 v = h.Vector()
 cvode.dae_init_stats(v)
-assert int(v[6]) == 3 or v[1] >= 1, list(v)
+assert int(v[6]) == 3 and v[2] == 0, list(v)
 assert abs(s(0.5).v - v_before) < 1e-3, (v_before, s(0.5).v)
 h.continuerun(1.5)
 assert math.isfinite(s(0.5).v)
@@ -1006,6 +1020,101 @@ print('ok')
     assert "ok" in _run_isolated(code)
 
 
+def test_extracellular_end_electrode_mode3():
+    """A3: extracellular electrode at 0 and 1. End Vm moves; mid Vm stays."""
+    code = r"""
+from neuron import h
+h.load_file('stdrun.hoc')
+h.nlayer_extracellular(1)
+for loc in (0.0, 1.0):
+    cv = h.CVode()
+    s = h.Section()
+    s.L = 100
+    s.diam = 10
+    s.nseg = 5
+    s.Ra = 100
+    s.insert('pas')
+    s.g_pas = 1e-5
+    s.e_pas = 0.0
+    s.insert('extracellular')
+    for seg in s:
+        seg.xg[0] = 1e-3
+        seg.xc[0] = 0.0
+    ic = h.IClamp(s(loc))
+    ic.delay = 1.0
+    ic.dur = 1e9
+    ic.amp = 0.05
+    h.cvode_active(True)
+    cv.use_daspk(1)
+    cv.dae_init_mode(3)
+    cv.dae_init_stats(1)
+    h.finitialize(0.0)
+    h.continuerun(0.999)
+    vmid0 = s(0.5).v
+    vend0 = s(loc).v
+    h.continuerun(1.0)
+    st = h.Vector()
+    cv.dae_init_stats(st)
+    assert int(st[6]) == 3 and st[2] == 0, (loc, list(st))
+    assert abs(s(0.5).v - vmid0) < 1e-8, (loc, vmid0, s(0.5).v)
+    assert abs(s(loc).v - vend0) > 1e-4, (loc, vend0, s(loc).v)
+print('ok')
+"""
+    assert "ok" in _run_isolated(code)
+
+
+def test_extracellular_xg0_fallback_not_singular():
+    """A3: xg=0 and no leak must not abort inside spFactor with Singular.
+
+    The event reinit takes the mode-3 failure path. With no extracellular
+    ground at finite dt, the heuristic does not finish, and the step raises
+    the variable-step integrator error.
+    """
+    code = r"""
+from neuron import h
+h.load_file('stdrun.hoc')
+h.nlayer_extracellular(1)
+cv = h.CVode()
+s = h.Section()
+s.L = 100
+s.diam = 10
+s.nseg = 5
+s.Ra = 100
+s.insert('extracellular')
+for seg in s:
+    seg.xg[0] = 0.0
+    seg.xc[0] = 0.0
+ic = h.IClamp(s(1.0))
+ic.delay = 1.0
+ic.dur = 1e9
+ic.amp = 0.05
+h.cvode_active(True)
+cv.use_daspk(1)
+cv.dae_init_mode(3)
+cv.dae_init_stats(1)
+h.finitialize(0.0)
+h.continuerun(0.999)
+try:
+    h.continuerun(1.0)
+    print('CONTINUED')
+except RuntimeError as e:
+    err = str(e)
+    assert 'Singular' not in err, err
+    assert 'variable step integrator error' in err, err
+    print('EXC')
+st = h.Vector()
+cv.dae_init_stats(st)
+assert st[2] >= 1, list(st)
+print('ok')
+"""
+    out = _run_isolated(code)
+    assert "ok" in out
+    assert "EXC" in out
+    assert "CONTINUED" not in out
+    assert "falling back" in out
+    assert "Singular" not in out
+
+
 if __name__ == "__main__":
     test_pwlclamp_ival_right_continuous()
     test_iclamp_step_mode3_section()
@@ -1022,4 +1131,6 @@ if __name__ == "__main__":
     test_e3_multilayer_xc_istep()
     test_e4_xg_scale_istep()
     test_e5_seclamp_two_algebraic_layers()
+    test_extracellular_end_electrode_mode3()
+    test_extracellular_xg0_fallback_not_singular()
     print("all ok")

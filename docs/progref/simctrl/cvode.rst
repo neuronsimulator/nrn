@@ -2034,6 +2034,12 @@ CVode
             for Differential-Algebraic problems) integrator but it is really the same 
             thing. 
 
+            IDA is one global integrator. :meth:`CVode.use_local_dt` stays off
+            while IDA is in use, and :meth:`CVode.dae_init_mode` is one
+            process-wide value. ``ParallelContext.nthread`` greater than 1, and
+            more than one MPI rank, are not supported with ``use_daspk``.
+            Results in those configurations are undefined.
+
          
 
     .. tab:: HOC
@@ -2057,6 +2063,12 @@ CVode
             Krylov method. The SUNDIALS package now calls this the IDA (Integrator 
             for Differential-Algebraic problems) integrator but it is really the same 
             thing. 
+
+            IDA is one global integrator. ``use_local_dt`` stays off while IDA
+            is in use, and ``dae_init_mode`` is one process-wide value.
+            ``ParallelContext.nthread`` greater than 1, and more than one MPI
+            rank, are not supported with ``use_daspk``. Results in those
+            configurations are undefined.
         
 ----
 
@@ -2132,6 +2144,8 @@ CVode
             * ``1`` — try Sundials ``IDACalcIC`` with ``IDA_Y_INIT`` (solve all
               of ``y`` given ``y'``); on failure fall back to the heuristic.
             * ``2`` — pure ``IDA_Y_INIT`` only (no heuristic fallback).
+              :meth:`CVode.dae_init_dteps` style bits 1 and 2 can still accept
+              a weighted residual above 1. That acceptance is unchanged.
             * ``3`` — **content hold + continuous** :math:`y'` recovery for
               :math:`C(t)\,y' = f(y,t)`:
 
@@ -2146,9 +2160,10 @@ CVode
                  does **not** use :meth:`CVode.dae_init_dteps`.
 
               On residual failure, prints a short equation classification
-              (algebraic vs near-singular :math:`c`) and falls back to the
-              mode-``0`` heuristic (unless an IC audit is armed, which keeps
-              pure mode-``3`` state for diagnosis).
+              (algebraic vs near-singular :math:`c`), restores the
+              pre-projection voltages and LinearMechanism states, and falls
+              back to the mode-``0`` heuristic. :meth:`CVode.dae_init_audit`
+              prints the panels and does not change that fallback.
 
             ``IDA_Y_INIT`` does not require a differential/algebraic ``id`` vector.
             It works well for invertible algebraic LinearMechanism systems.
@@ -2161,6 +2176,12 @@ CVode
             change the process default without editing scripts. An explicit
             ``dae_init_mode(mode)`` call overrides that default. The
             environment variable is read once at CVode class registration.
+
+            IDA is one global integrator. :meth:`CVode.use_local_dt` stays off.
+            ``dae_init_mode`` is one process-wide value, shared by every
+            :class:`CVode`. ``ParallelContext.nthread`` greater than 1, and
+            more than one MPI rank, are not supported. Results in those
+            configurations are undefined.
 
             Mode ``3`` assumes the post-event (or ``finitialize``) :math:`y` is
             already on the algebraic manifold for rows with :math:`C=0`. It
@@ -2377,7 +2398,7 @@ CVode
             initialization of the DAE solver, see :func:`use_daspk` , in order to 
             meet the the initial condition requirement of f(y',y,t)=0. The default 
             is 1e-9 ms. Used when :meth:`CVode.dae_init_mode` is ``0``, or as the
-            fallback when mode is ``1``.
+            fallback when mode is ``1`` or ``3``.
          
             The default heuristic for meeting the initial condition requirement based 
             on the pre-initialization value of all the states and an initialization time 
@@ -2443,7 +2464,7 @@ CVode
             The size of the "infinitesimal" fixed fully implicit step used for 
             initialization of the DAE solver, see :func:`use_daspk` , in order to
             meet the the initial condition requirement of f(y',y,t)=0. The default 
-            is 1e-9 ms. Also used as fallback when :meth:`CVode.dae_init_mode` is 1.
+            is 1e-9 ms. Also used as fallback when :meth:`CVode.dae_init_mode` is 1 or 3.
         
 
         

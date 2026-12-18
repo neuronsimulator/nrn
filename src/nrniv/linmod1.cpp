@@ -78,7 +78,8 @@ static double dforce(void* v) {
     } else {
         hoc_execerror("LinearMechanism.dforce: arg must be Vector or (callable, Vector)", 0);
     }
-    m->model_->set_dforce(callable, bdot);
+    Object* bdot_obj = bdot ? *hoc_objgetarg(callable ? 2 : 1) : nullptr;
+    m->model_->set_dforce(callable, bdot, bdot_obj);
     return 1.;
 }
 

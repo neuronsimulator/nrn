@@ -50,7 +50,7 @@ class LinearModelAddition: public NrnDAE {
      * @param bdot  vector same length as b; holds db/dt (not owned)
      * Either or both may be set. Clear with set_dforce(nullptr, nullptr).
      */
-    void set_dforce(Object* dforce_callable, Vect* bdot);
+    void set_dforce(Object* dforce_callable, Vect* bdot, Object* bdot_obj = nullptr);
 
     /** Call dforce (if any) and fill out[0..size) with bdot; FD fallback if needed. */
     bool fill_bdot_for_ic(double tt, double* out, double fd_h = 1e-8);
@@ -75,5 +75,6 @@ class LinearModelAddition: public NrnDAE {
     Vect& b_;
     Object* f_callable_;
     Object* dforce_callable_;  // A4: optional analytic db/dt provider
-    Vect* bdot_;               // A4: user vector for db/dt (not owned)
+    Object* bdot_obj_;         // Vector that owns bdot_; referenced
+    Vect* bdot_;               // db/dt samples inside bdot_obj_
 };

@@ -607,16 +607,8 @@ void setup_tree_matrix(neuron::model_sorted_token const& cache_token, NrnThread&
     nrn_nonvint_block_conductance(nt.end, nt.node_d_storage(), nt.id);
 }
 
-/*
- * Battery-style free-y IC for cable algebraics (mode 3).
- *
- * Hold voltages on nodes with positive area (capacitive membrane content);
- * leave zero-area nodes free so electrode current at loc 0/1 can set absolute
- * levels through the axial network.  Uses cj=0 resistive matrix + stiff
- * springs (delta-v ≈ 0) on held nodes, then exact restore of those voltages.
- *
- * Called from Daspk battery IC before extracellular battery projection.
- * No-op when not using sparse13 (IDA/DASPK path).
+/* Mode 3: hold CAP-list voltages with cj=0 springs. Section ends (loc 0/1)
+ * are not on the CAP list, so they stay free. NODEAREA is not that test.
  */
 void nrn_cable_battery_ic() {
     if (!use_sparse13) {

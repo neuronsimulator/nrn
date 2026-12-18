@@ -31,6 +31,7 @@ struct NrnForcingTPlus {
     double deriv{};
     int playrec_index{-1};
     int ubound_index{-1};
+    int ic_source{0};   // NRN_IC_FORCING_* bit when this row is an LM b' sample
     char label[128]{};  // Vector object name if available
 };
 
