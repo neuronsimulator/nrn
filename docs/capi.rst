@@ -492,6 +492,19 @@ Sections
     which matters to a caller for whom each call is costly, such as Python's
     ``ctypes``.
 
+    Code that runs during an ``nseg`` change must not read or write the segments
+    of the Section being changed, or the ``x = 0`` end of a Section connected to
+    it, even though both Sections are active. Checking the count and whether the
+    Sections are active does not make access safe during the change. Defer the
+    access until the change returns.
+
+    This holds with the default ``keep_nseg_parm(1)`` too: the old nodes that
+    are not reused are freed during the change, and a connected Section's end
+    can still be one of them. With ``keep_nseg_parm(0)`` all the old nodes are
+    freed one by one while the Section keeps its old ``nseg``. This is a
+    limitation of NEURON, not of the count
+    (`#3989 <https://github.com/neuronsimulator/nrn/issues/3989>`_).
+
     A caller that keeps a ``Section*`` to check again later must hold a
     reference to it (:c:func:`nrn_section_ref`) for as long as it keeps the
     pointer. Once the count moves, the Section may be deleted, and without a
