@@ -100,8 +100,9 @@ struct PostingGuard {
 
 // Pickling a Python object runs its __reduce__, which can call back into
 // ParallelContext. The message being built is global, so such a call would
-// append to it, post it half built, or (when it fails) discard it. Refuse the
-// call instead.
+// append to it, post it half built, or (when it fails) discard it. The calls
+// that execute a pending job (working, take and runworker) are just as bad:
+// packing the job's result replaces the message being built. Refuse them all.
 static bool pickling_ = false;
 
 struct PicklingScope {
@@ -241,6 +242,7 @@ static double context(void* v) {
 
 static double working(void* v) {
     OcBBS* bbs = (OcBBS*) v;
+    refuse_nested("working");
     int id;
     bool b = bbs->working(id, bbs->retval_, bbs->userid_);
     hoc_return_type_code = HocReturnType::integer;
@@ -301,6 +303,7 @@ static double subworlds(void* v) {
 
 static double worker(void* v) {
     OcBBS* bbs = (OcBBS*) v;
+    refuse_nested("runworker");
     bbs->worker();
     return 0.;
 }
@@ -487,6 +490,7 @@ static char* key_help() {
 
 static double take(void* v) {
     OcBBS* bbs = (OcBBS*) v;
+    refuse_nested("take");
     bbs->take(key_help());
     unpack_help(2, bbs);
     return 1.;

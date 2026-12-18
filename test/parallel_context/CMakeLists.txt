@@ -35,13 +35,13 @@ endforeach()
 # A pack, post or submit made from an object's __reduce__ while another is pickling it: needs
 # Python.
 if(NRN_ENABLE_PYTHON)
-  foreach(case failing succeeding posting)
+  foreach(case failing succeeding posting working taking)
     nrn_add_test(
       GROUP parallel_context
       NAME nested_pack_${case}
       COMMAND nrniv -notatty pc_nested_pack.py ${case}
       SCRIPT_PATTERNS pc_nested_pack.py)
-    set_property(TEST parallel_context::nested_pack_${case}
-                 PROPERTY PASS_REGULAR_EXPRESSION "pc_nested_pack ${case}: ok")
+    set_property(TEST parallel_context::nested_pack_${case} PROPERTY PASS_REGULAR_EXPRESSION
+                                                                     "pc_nested_pack ${case}: ok")
   endforeach()
 endif()

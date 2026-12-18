@@ -46,8 +46,33 @@ def check_outer_survives():
     assert pc.upkscalar() == 222
 
 
-inner = {"failing": bad_pack, "succeeding": good_pack, "posting": post_in_pickle}[case]
+def job():
+    return 5
+
+
+def working_in_pickle():
+    pc.working()
+
+
+def take_in_pickle():
+    pc.take("never_posted")
+
+
+inner = {
+    "failing": bad_pack,
+    "succeeding": good_pack,
+    "posting": post_in_pickle,
+    "working": working_in_pickle,
+    "taking": take_in_pickle,
+}[case]
+if case in ("working", "taking"):
+    # a pending job that the nested call would run, replacing the outer message with its result
+    pc.submit(job)
 check_outer_survives()
+if case in ("working", "taking"):
+    # the refused call left the job pending
+    assert pc.working() != 0 and pc.pyret() == 5
+
 assert len(seen) == 1, seen
 if case != "failing":
     # a nested call is refused with an error that says why
