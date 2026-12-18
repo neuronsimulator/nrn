@@ -573,11 +573,18 @@ Node::~Node() {
 #endif
 }
 
+// Nonzero while node_destruct frees nodes. Freeing a node's mechanisms can run
+// code, such as a Python finalizer, and nrn_rangevar_ptr_or_null gives it NULL
+// for every node, also for the nodes not freed yet.
+int nrn_nodes_freeing{};
+
 // this is delete[]...apart from the order?
 void node_destruct(Node** pnode, int n) {
+    ++nrn_nodes_freeing;
     for (int i = n - 1; i >= 0; --i) {
         delete std::exchange(pnode[i], nullptr);
     }
+    --nrn_nodes_freeing;
     delete[] std::exchange(pnode, nullptr);
 }
 

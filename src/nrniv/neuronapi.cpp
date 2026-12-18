@@ -58,6 +58,7 @@ extern Object* hoc_newobj1(Symbol*, int);
 extern void hoc_unref_defer();
 extern std::tuple<int, const char**> nrn_mpi_setup(int argc, const char** argv);
 extern std::size_t nrn_kschan_symbols_changed;
+extern int nrn_nodes_freeing;
 
 extern "C" {
 
@@ -283,12 +284,12 @@ const size_t* nrn_data_change_counter(void) {
 
 double* nrn_rangevar_ptr_or_null(Symbol* sym, Section* sec, double x) {
     try {
-        if (!sym || sym->type != RANGEVAR || !sec || !sec->prop || !sec->pnode || sec->nnode <= 1 ||
-            !(0.0 < x && x < 1.0)) {
+        // Null for every node while nodes are freed (an nseg change, a
+        // deletion), as freeing one can run Python.
+        if (nrn_nodes_freeing || !sym || sym->type != RANGEVAR || !sec || !sec->prop ||
+            !sec->pnode || sec->nnode <= 1 || !(0.0 < x && x < 1.0)) {
             return nullptr;
         }
-        // Null while an nseg change with keep_nseg_parm(0) frees the nodes one
-        // by one, which can run Python.
         Node* const nd = sec->pnode[node_index(sec, x)];
         if (!nd) {
             return nullptr;

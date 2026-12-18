@@ -973,7 +973,10 @@ Segments
     no such address to keep.
 
     :param sym: Symbol of the range variable (e.g. ``v``, ``m_hh``).
-    :param sec: The section.
+    :param sec: The section. A deleted section is allowed while the caller
+        still holds a reference to it (:c:func:`nrn_section_ref`). Without
+        one, deleting the Section frees its memory, which a new Section can
+        reuse.
     :param x: Normalized position, strictly between 0 and 1.
     :returns: The address, or ``NULL``.
 
@@ -982,10 +985,11 @@ Segments
     variable, a mechanism not inserted at ``x``, and for values outside the
     counted storage or with side effects on write: ``diam``, extracellular
     variables, ``i_membrane_``, ``POINTER`` variables, array variables and
-    mechanisms whose values live in an object. It is also ``NULL`` while an
-    ``nseg`` change frees a Section's nodes (code that runs then, such as a
-    Python finalizer, can call it). The caller reads those through
-    :c:func:`nrn_rangevar_get_or_nan` or :c:func:`nrn_rangevar_get_nothrow`.
+    mechanisms whose values live in an object. It is also ``NULL`` for every
+    node of every Section while an ``nseg`` change or a deletion frees nodes,
+    as freeing one can run code that calls it, such as a Python finalizer.
+    The caller reads those through :c:func:`nrn_rangevar_get_or_nan` or
+    :c:func:`nrn_rangevar_get_nothrow`.
 
     A write through the address is the same as :c:func:`nrn_rangevar_set` for
     the variables it is returned for.
