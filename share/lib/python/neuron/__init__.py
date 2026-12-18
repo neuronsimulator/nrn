@@ -1050,6 +1050,14 @@ def numpy_from_pointer(cpointer, size):
     return numpy.ndarray((size,), float, cbuffer, order="C")
 
 
+# Scripts use ``from neuron import numpy``: the legacy module imported numpy
+# here when it loaded.
+try:
+    import numpy
+except ImportError:
+    pass
+
+
 def format_exception(type, value, tb):
     """Single string return wrapper for traceback.format_exception
     used by nrnpyerr_str
