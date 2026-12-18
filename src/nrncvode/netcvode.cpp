@@ -1,3 +1,4 @@
+#include "nrnpy_hooks.h"
 #include <../../nrnconf.h>
 
 // define to 0 if do not wish use_min_delay_ to ever be 1
@@ -450,6 +451,7 @@ static Object** nc_preseg(void* v) {  // user must pop section stack after call
     if (d->src_) {
         s = d->src_->ssrc_;
     }
+    nrnpy_need_hook(nrnpy_seg_from_sec_x);
     if (s && nrnpy_seg_from_sec_x) {
         auto const& v = d->src_->thvar_;
         nrn_parent_info(s);  // make sure parentnode exists
@@ -467,7 +469,7 @@ static Object** nc_preseg(void* v) {  // user must pop section stack after call
         }
         // perhaps should search for v
         if (x >= 0) {
-            obj = (*nrnpy_seg_from_sec_x)(s, x);
+            obj = nrnpy_call(nrnpy_seg_from_sec_x, s, x);
             --obj->refcount;
         }
     }
@@ -487,9 +489,10 @@ static double nc_postloc(void* v) {  // user must pop section stack after call
 static Object** nc_postseg(void* v) {  // user must pop section stack after call
     NetCon* d = (NetCon*) v;
     Object* obj = NULL;
+    nrnpy_need_hook(nrnpy_seg_from_sec_x);
     if (d->target_ && d->target_->sec && nrnpy_seg_from_sec_x) {
         double x = nrn_arc_position(d->target_->sec, d->target_->node);
-        obj = (*nrnpy_seg_from_sec_x)(d->target_->sec, x);
+        obj = nrnpy_call(nrnpy_seg_from_sec_x, d->target_->sec, x);
         --obj->refcount;
     }
     return hoc_temp_objptr(obj);

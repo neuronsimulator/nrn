@@ -64,11 +64,6 @@ struct runtime_error: ::std::runtime_error {
     using ::std::runtime_error::runtime_error;
 };
 
-/// e.what() except for nanobind::python_error, whose what() is noexcept and aborts
-/// under Py_LIMITED_API. libnrnpython registers the python_error check.
-const char* safe_what(const std::exception& e);
-void set_safe_what(const char* (*fn)(const std::exception&) );
-
 /**
  * @brief Execute C++ code that may throw and propagate HOC information.
  *
@@ -89,7 +84,7 @@ decltype(auto) invoke_method_that_may_throw(Callable message_prefix, Args&&... a
         throw;
     } catch (std::exception const& e) {
         std::string message{message_prefix()};
-        std::string_view what{safe_what(e)};
+        std::string_view what{e.what()};
         if (!what.empty()) {
             message.append(": ");
             message.append(what);
@@ -354,6 +349,7 @@ void sym_extra_alloc(Symbol*);
 int hoc_chdir(const char* path);
 
 void hoc_final_exit();
+bool nrn_path_has_ext(const char* path, const char* ext);
 void hoc_sprint1(char**, int);
 double hoc_scan(std::FILE*);
 char* hoc_symbol_units(Symbol* sym, const char* units);

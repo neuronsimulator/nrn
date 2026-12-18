@@ -5,6 +5,7 @@
 #include "membfunc.h"
 #include "nrnoc2iv.h"
 #include "nrniv_mf.h"
+#include "nrnpy_hooks.h"
 
 #include "parse.hpp"
 extern int point_reg_helper(Symbol*);
@@ -59,7 +60,7 @@ static void seg_or_x_arg_inside_stack(int i, Section** psec, double* px) {
         Object* o = hoc_look_inside_stack<Object*>(i);
         *psec = nullptr;
         if (o && nrnpy_o2loc_p_) {
-            (*nrnpy_o2loc_p_)(o, psec, px);
+            nrnpy_call(nrnpy_o2loc_p_, o, psec, px);  // a failure is raised here, not later
         }
         if (!*psec) {
             hoc_execerror("not a Python nrn.Segment", nullptr);
