@@ -299,13 +299,18 @@ static Member_func members[] = {{"sec", s_rename}, /* will actually become a SEC
                                 {"is_cas", s_cas},
                                 {nullptr, nullptr}};
 
+// True if sym is SectionRef.parent or SectionRef.trueparent.
+bool nrn_sectionref_is_parent_sym(const Symbol* sym) {
+    return sym == nrn_parent_sym || sym == nrn_trueparent_sym;
+}
+
 Section* nrn_sectionref_steer(Section* sec, Symbol* sym, int* pnindex) {
     Section* s = 0;
     if (sym == nrn_parent_sym) {
         s = sec->parentsec;
         if (!s) {
             if (nrn_inpython_ == 1) {
-                hoc_warning("SectionRef has no parent for ", secname(sec));
+                // Python raises AttributeError, see nrnpy_hoc.cpp
                 nrn_inpython_ = 2;
                 return NULL;
             } else {
@@ -316,7 +321,7 @@ Section* nrn_sectionref_steer(Section* sec, Symbol* sym, int* pnindex) {
         s = nrn_trueparent(sec);
         if (!s) {
             if (nrn_inpython_) {
-                hoc_warning("SectionRef has no parent for ", secname(sec));
+                // Python raises AttributeError, see nrnpy_hoc.cpp
                 nrn_inpython_ = 2;
                 return NULL;
             } else {

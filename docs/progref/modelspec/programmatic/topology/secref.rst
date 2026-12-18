@@ -132,6 +132,9 @@ SectionRef
             Note that the parent is the current parent of sref.sec, not necessarily 
             the parent when the SectionRef was created. 
 
+        If ``sref.sec`` has no parent, reading ``sref.parent`` raises an ``AttributeError``,
+        so ``hasattr(sref, "parent")`` is ``False`` for a root section.
+
 
     .. tab:: HOC
 
@@ -171,6 +174,8 @@ SectionRef
 
             If there is a chance that a section does not have a trueparent then 
             :meth:`SectionRef.has_trueparent` should be called first to avoid an execution error. 
+            If there is none, reading ``sref.trueparent`` raises an ``AttributeError``
+            ("SectionRef has no parent for <section name>").
 
 
     .. tab:: HOC
@@ -434,3 +439,92 @@ SectionRef
         .. seealso::
             :func:`delete_section`, :func:`section_exists`
         
+
+----
+
+
+
+.. method:: SectionRef.unname
+
+    .. tab:: Python
+
+
+        Syntax:
+            ``sref.unname()``
+
+
+        Description:
+            Removes the name of the referenced section so that the name can be reused
+            (see :meth:`SectionRef.rename`). The section itself continues to exist and is still
+            reachable through ``sref.sec``, but it is no longer a member of its cell or of the
+            top-level name, and :func:`delete_section` refuses to delete it.
+            Returns 0 and does nothing for a section created in Python
+            (``n.Section``); this method is for sections created in HOC.
+            Calling it on a section that is already unnamed is an error.
+
+
+    .. tab:: HOC
+
+
+        Syntax:
+            ``sref.unname()``
+
+
+        Description:
+            Removes the name of the referenced section so that the name can be reused
+            (see :meth:`SectionRef.rename`). The section itself continues to exist and is still
+            reachable through ``sref.sec``, but it is no longer a member of its cell or of the
+            top-level name, and :func:`delete_section` refuses to delete it.
+            Returns 0 and does nothing for a section created in Python.
+            Calling it on a section that is already unnamed is an error.
+
+----
+
+
+
+.. method:: SectionRef.rename
+
+    .. tab:: Python
+
+
+        Syntax:
+            ``sref.rename("name")``
+
+            ``sref.rename("name", list)``
+
+
+        Description:
+            Gives an unnamed HOC section (see :meth:`SectionRef.unname`) the top-level section
+            name ``"name"``. Returns 0 and does nothing if the section has been deleted, is a
+            Python section (``n.Section``), or still has its name (it must first be unnamed).
+            If ``"name"`` is already a section name, the sections it referred to are
+            deleted. A section belonging to a template (cell) becomes a top-level section.
+
+            With a second argument, a :class:`List` of ``SectionRef`` objects (each of
+            them unnamed), ``"name"`` becomes an array containing those sections.
+
+            This is for HOC sections; both methods are used by the CellBuild tools.
+            Returns 0 (and prints a message) if ``"name"`` already exists and is not a
+            section name or a one dimensional section array.
+
+
+    .. tab:: HOC
+
+
+        Syntax:
+            ``sref.rename("name")``
+
+            ``sref.rename("name", list)``
+
+
+        Description:
+            Gives an unnamed section (see :meth:`SectionRef.unname`) the top-level section
+            name ``"name"``. Returns 0 and does nothing if the section has been deleted, is a
+            Python section, or still has its name (it must first be unnamed).
+            If ``"name"`` is already a section name, the sections it referred to are
+            deleted. A section belonging to a template (cell) becomes a top-level section.
+
+            With a second argument, a List of SectionRef objects (each of
+            them unnamed), ``"name"`` becomes an array containing those sections.
+            Returns 0 (and prints a message) if ``"name"`` already exists and is not a
+            section name or a one dimensional section array.
