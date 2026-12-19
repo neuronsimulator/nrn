@@ -1446,8 +1446,9 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
     keep the section, node or mechanism alive.
 
     :returns: A new handle, to be released with :c:func:`nrn_double_handle_free`.
-        ``NULL`` if the top of the stack is not a pointer to a double; the stack is
-        then as it was, so the caller can pop the entry by its type. Like every
+        ``NULL`` if the top of the stack is not a pointer to a double, or if there is
+        no memory for the handle; the stack is then as it was, so the caller can pop
+        the entry by its type. Like every
         ``_pop``, it must not be called on an empty stack.
 
     A handle to storage NEURON does not track, such as the extracellular

@@ -6,6 +6,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -13,13 +15,6 @@ using std::cerr;
 using std::endl;
 
 extern "C" void modl_reg() {}
-
-// make_pointprocess registers a mechanism for the rest of the process, and LeakSanitizer reports
-// that registration (common_register in hocmech.cpp) as leaked at exit. Only an ASan build reads
-// this hook.
-extern "C" const char* __lsan_default_suppressions() {
-    return "leak:make_pointprocess\n";
-}
 
 static bool check(bool cond, const char* msg) {
     if (!cond) {
@@ -63,6 +58,24 @@ static void finitialize(double v) {
 static bool stack_untouched() {
     return nrn_stack_type() == STACK_IS_NUM && nrn_double_pop() == 7.0;
 }
+
+// Called from HOC: pushes a handle until the stack is full, then takes them all off again.
+static nrn_DoubleHandle* full_handle = nullptr;
+static int fill_pushed = 0;
+static bool fill_popped_ok = true;
+static void fill_stack() {
+    double* address = nrn_double_handle_ptr(full_handle);
+    while (nrn_double_handle_push(full_handle)) {
+        ++fill_pushed;
+    }
+    for (int i = 0; i < fill_pushed; ++i) {
+        fill_popped_ok &= nrn_double_ptr_pop() == address;
+    }
+    nrn_hoc_ret();
+    nrn_double_push(0.0);
+}
+
+constexpr int FUN_BLTIN = 280;  // a C function HOC calls
 
 int main(void) {
     static std::array<const char*, 4> argv = {"double_handle", "-nogui", "-nopython", nullptr};
@@ -195,6 +208,7 @@ int main(void) {
     nrn_double_push(7.0);
     ok &= check(!nrn_double_handle_push(hd), "3: push refuses a handle after delete_section");
     ok &= check(stack_untouched(), "3: the stack is as it was after the deletion");
+    nrn_double_handle_free(hd);
 
     // 4. NaN is a value, not a dead handle.
     nrn_mechanism_insert(s, nrn_symbol("pas"));
@@ -298,6 +312,19 @@ int main(void) {
     nrn_double_push(7.0);
     ok &= check(!nrn_double_handle_push(nullptr) && stack_untouched(),
                 "8: push of NULL is refused with the stack as it was");
+
+    // 9. On a full stack push is refused without a HOC error. That error would reset the
+    // interpreter and skip the rest of the file it is reading.
+    full_handle = handle_of("v", soma, 0.5);
+    nrn_register_function(fill_stack, "handle_fill_stack", FUN_BLTIN);
+    const char* script = "double_handle_full_stack.hoc";
+    std::ofstream(script) << "handle_fill_stack()\nafter_full_stack = 1\n";
+    nrn_hoc_call("after_full_stack = 0\n{xopen(\"double_handle_full_stack.hoc\")}\n");
+    std::remove(script);
+    ok &= check(fill_pushed > 0, "9: the stack took some handles before it was full");
+    ok &= check(fill_popped_ok, "9: the refused push left the last handle on top");
+    ok &= check(hoc_read(soma, "after_full_stack") == 1.0, "9: HOC read the rest of the file");
+    nrn_double_handle_free(full_handle);
 
     return ok ? 0 : 1;
 }

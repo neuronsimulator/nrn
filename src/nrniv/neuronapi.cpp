@@ -9,6 +9,7 @@
 #include "nrnmpi.h"
 #include "nrnmpiuse.h"
 #include "ocfunc.h"
+#include "ocmisc.h"
 #include "ocjump.h"
 #include "parse.hpp"
 #include "nrn_ansi.h"
@@ -18,6 +19,7 @@
 #include <exception>
 #include <cstdio>
 #include <limits>
+#include <new>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -864,20 +866,19 @@ double* nrn_double_ptr_pop(void) {
 }
 
 nrn_DoubleHandle* nrn_double_handle_pop(void) {
-    try {
-        // Refuse anything but a pointer to a double, with the stack as it was.
-        if (hoc_stack_type_is_ndim() || hoc_stack_type() != VAR) {
-            return nullptr;
-        }
-        auto generic = hoc_pop<neuron::container::generic_data_handle>();
-        if (!generic.holds<double*>()) {
-            hoc_push(generic);
-            return nullptr;
-        }
-        return new nrn_DoubleHandle{neuron::container::data_handle<double>{generic}};
-    } catch (...) {
+    if (hoc_stack_type_is_ndim() || hoc_stack_type() != VAR) {
         return nullptr;
     }
+    auto generic = hoc_pop<neuron::container::generic_data_handle>();
+    if (generic.holds<double*>()) {
+        if (auto* h = new (std::nothrow)
+                nrn_DoubleHandle{neuron::container::data_handle<double>{generic}}) {
+            return h;
+        }
+    }
+    // Not a pointer to a double, or no memory: leave the stack as it was.
+    hoc_push(generic);
+    return nullptr;
 }
 
 double* nrn_double_handle_ptr(nrn_DoubleHandle* h) {
@@ -885,24 +886,12 @@ double* nrn_double_handle_ptr(nrn_DoubleHandle* h) {
 }
 
 bool nrn_double_handle_push(nrn_DoubleHandle* h) {
-    if (!h || !static_cast<double*>(h->handle)) {
+    // Check for a full stack here: the HOC error hoc_push raises for it resets the interpreter.
+    if (!h || !static_cast<double*>(h->handle) || hoc_stack_size() >= hoc_nstack) {
         return false;
     }
-    // A full stack raises a HOC error: no message and no MPI abort for it.
-    struct restore {
-        int messages = std::exchange(hoc_execerror_messages, 0);
-        int mpiabort = std::exchange(nrn_mpiabort_on_error_, 0);
-        ~restore() {
-            hoc_execerror_messages = messages;
-            nrn_mpiabort_on_error_ = mpiabort;
-        }
-    } const saved{};
-    try {
-        hoc_push(h->handle);
-        return true;
-    } catch (...) {
-        return false;
-    }
+    hoc_push(h->handle);
+    return true;
 }
 
 void nrn_double_handle_free(nrn_DoubleHandle* h) {
