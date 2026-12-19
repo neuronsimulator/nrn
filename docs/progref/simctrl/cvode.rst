@@ -2332,9 +2332,9 @@ CVode
             * **B post-event pre-IC** — state after the discontinuity and before
               the IC projector; residual is usually large on affected equations.
             * **C post-IC** — after heuristic / ``IDA_Y_INIT`` / mode-3
-              (content hold + :math:`C y'=f`). When mode ``3`` fails residual
-              and an audit is armed, fallback is suppressed so panel C shows
-              pure mode ``3``.
+              (content hold + :math:`C y'=f`). When mode ``3`` fails residual,
+              panel C is the restored state after the mode-``0`` heuristic.
+              Arming the audit does not suppress that fallback.
 
             Here “event” means any discontinuity reinit (``NET_RECEIVE``,
             ``Vector.play``, ``at_time``, clamps, etc.), not only network events.
