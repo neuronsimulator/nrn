@@ -2036,9 +2036,10 @@ CVode
 
             IDA is one global integrator. :meth:`CVode.use_local_dt` stays off
             while IDA is in use, and :meth:`CVode.dae_init_mode` is one
-            process-wide value. ``ParallelContext.nthread`` greater than 1, and
-            more than one MPI rank, are not supported with ``use_daspk``.
-            Results in those configurations are undefined.
+            process-wide value. ``ParallelContext.nthread`` greater than 1
+            aborts on the sparse path (``nrn_rhs use_sparse13``,
+            ``solve use_sparse13``, and ``NrnDAE only one thread allowed``).
+            More than one MPI rank is not supported with ``use_daspk``.
 
          
 
@@ -2066,9 +2067,10 @@ CVode
 
             IDA is one global integrator. ``use_local_dt`` stays off while IDA
             is in use, and ``dae_init_mode`` is one process-wide value.
-            ``ParallelContext.nthread`` greater than 1, and more than one MPI
-            rank, are not supported with ``use_daspk``. Results in those
-            configurations are undefined.
+            ``ParallelContext.nthread`` greater than 1 aborts on the sparse
+            path (``nrn_rhs use_sparse13``, ``solve use_sparse13``, and
+            ``NrnDAE only one thread allowed``). More than one MPI rank is
+            not supported with ``use_daspk``.
         
 ----
 
@@ -2179,9 +2181,10 @@ CVode
 
             IDA is one global integrator. :meth:`CVode.use_local_dt` stays off.
             ``dae_init_mode`` is one process-wide value, shared by every
-            :class:`CVode`. ``ParallelContext.nthread`` greater than 1, and
-            more than one MPI rank, are not supported. Results in those
-            configurations are undefined.
+            :class:`CVode`. ``ParallelContext.nthread`` greater than 1 aborts
+            on the sparse path (``nrn_rhs use_sparse13``,
+            ``solve use_sparse13``, and ``NrnDAE only one thread allowed``).
+            More than one MPI rank is not supported.
 
             Mode ``3`` assumes the post-event (or ``finitialize``) :math:`y` is
             already on the algebraic manifold for rows with :math:`C=0`. It
