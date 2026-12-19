@@ -1,0 +1,334 @@
+"""RangeVarPlot.plot() and PlotShape.plot() wrappers.
+
+Dispatched directly by Object.__getattr__; these wrappers do not replace
+the legacy extension's registered plotting callbacks.
+"""
+from bisect import bisect_left, bisect_right
+
+from .api import (
+    _nrn_get_plotshape_high,
+    _nrn_get_plotshape_interface,
+    _nrn_get_plotshape_low,
+    _nrn_get_plotshape_section_list,
+    _nrn_get_plotshape_varname,
+    _nrn_object_ref,
+)
+from .utils import _wrap_owned_object
+
+
+class _WrapperPlot:
+    """Base class returned by Object's .plot dispatch; subclasses are callable."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data):
+        self._data = data
+
+    def __repr__(self):
+        return f"{self._data!r}.plot()"
+
+
+class _RangeVarPlot(_WrapperPlot):
+    """Plot the current state of a RangeVarPlot.
+
+    Supports matplotlib (pyplot or Axes), plotly, plotnine ggplot, and
+    NEURON Graph objects. Bokeh is duck-typed via .line(). Additional
+    args/kwargs are passed through. Raises TypeError for unrecognised
+    graph types.
+
+    Example::
+
+        from matplotlib import pyplot
+        rvp = n.RangeVarPlot('v', dend(0), dend(1))
+        rvp.plot(pyplot.gca())
+        pyplot.show()
+    """
+
+    __slots__ = ()
+
+    def __call__(self, graph, *args, **kwargs):
+        from . import NEURON
+
+        n = NEURON()
+        yvec = n.Vector()
+        xvec = n.Vector()
+        self._data.to_vector(yvec, xvec)
+
+        # NEURON Graph object
+        if hasattr(self._data, "hname") and hasattr(graph, "hname"):
+            return yvec.line(graph, xvec, *args)
+
+        # String-based type dispatch: avoids importing optional backends that may
+        # not be installed. Mirrored from neuron/__init__.py:836.
+        str_type_graph = str(type(graph))
+        is_figure = str_type_graph == "<class 'plotly.graph_objs._figure.Figure'>"
+        is_ggplot = str_type_graph == "<class 'plotnine.ggplot.ggplot'>"
+        # Only after the type checks: str() of a ggplot draws it (upstream order).
+        str_graph = "" if is_figure or is_ggplot else str(graph)
+
+        # plotly Figure or module
+        if is_figure or str_graph.startswith("<module 'plotly' from "):
+            import plotly.graph_objects as go
+
+            fig = graph if is_figure else go.Figure()
+            kwargs.setdefault("mode", "lines")
+            return fig.add_trace(
+                go.Scatter(x=xvec.to_python(), y=yvec.to_python(), *args, **kwargs)
+            )
+
+        # plotnine ggplot or module
+        if is_ggplot or str_graph.startswith("<module 'plotnine' from "):
+            import pandas as pd
+            import plotnine as p9
+
+            layer = p9.geom_line(
+                *args,
+                data=pd.DataFrame({"x": xvec.to_python(), "y": yvec.to_python()}),
+                mapping=p9.aes(x="x", y="y"),
+                **kwargs,
+            )
+            return graph + layer if is_ggplot else layer
+
+        # matplotlib axes or pyplot (has .plot method)
+        if hasattr(graph, "plot"):
+            return graph.plot(xvec.to_python(), yvec.to_python(), *args, **kwargs)
+
+        # bokeh (has .line method)
+        if hasattr(graph, "line"):
+            return graph.line(xvec.to_python(), yvec.to_python(), *args, **kwargs)
+
+        if str_type_graph == "<class 'matplotlib.figure.Figure'>":
+            raise TypeError("plot to a matplotlib axis not a matplotlib figure")
+
+        raise TypeError(f"Unable to plot to graphs of type {type(graph)}")
+
+
+def _segment_3d_pts(sec):
+    """For each segment in sec, return (xs, ys, zs, diams, pts).
+
+    Ported from neuron.gui2.utilities so myneuron's Section (which doesn't
+    subclass neuron's Section) can use it via the same n3d/x3d/y3d/z3d/
+    diam3d/arc3d methods myneuron provides.
+    """
+    import numpy
+
+    n3d = int(sec.n3d())
+    length = sec.L
+    if n3d < 2:
+        # No valid 3D geometry; caller should have called define_shape().
+        return []
+    arc3d = [sec.arc3d(i) for i in range(n3d)]
+    x3d = numpy.array([sec.x3d(i) for i in range(n3d)])
+    y3d = numpy.array([sec.y3d(i) for i in range(n3d)])
+    z3d = numpy.array([sec.z3d(i) for i in range(n3d)])
+    diam3d = numpy.array([sec.diam3d(i) for i in range(n3d)])
+
+    dx = length / sec.nseg
+    result = []
+    for i in range(sec.nseg):
+        x_lo = i * dx
+        x_hi = (i + 1) * dx
+        between = arc3d[bisect_right(arc3d, x_lo) : bisect_left(arc3d, x_hi)]
+        pts = [x_lo, *between, x_hi]
+        lx = list(numpy.interp(pts, arc3d, x3d))
+        ly = list(numpy.interp(pts, arc3d, y3d))
+        lz = list(numpy.interp(pts, arc3d, z3d))
+        ld = list(numpy.interp(pts, arc3d, diam3d))
+        result.append((lx, ly, lz, ld, pts))
+    return result
+
+
+def _get_variable_seg(seg, variable):
+    """Fetch a variable's value at a segment. Accepts 'v', 'gnabar_hh',
+    'mech.attr' strings, or a Python object with rxd's nodes(seg).concentration."""
+    if not isinstance(variable, str):
+        try:
+            vals = variable.nodes(seg).concentration
+            return sum(vals) / len(vals)
+        except Exception:
+            return None
+    try:
+        if "." in variable:
+            mech, var = variable.split(".", 1)
+            return float(getattr(getattr(seg, mech), var))
+        return float(getattr(seg, variable))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _color_for(val, cmap, lo, hi):
+    """Map a scalar value through a matplotlib colormap (0..1).
+
+    Returns a hex string (e.g. '#a0b0c0'). Returns 'black' when val is None.
+    """
+    if val is None:
+        return "black"
+    rng = hi - lo
+    if rng == 0:
+        c = cmap(0.5)
+    else:
+        t = min(max(val, lo), hi)
+        c = cmap((t - lo) / rng)
+    # Return hex for consistency with real NEURON
+    r, g, b = (int(round(255 * v)) for v in c[:3])
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+class _PlotShapePlot(_WrapperPlot):
+    """3D shape plot with per-segment color from a range variable.
+
+    Mirrors real NEURON's PlotShape.plot for matplotlib and plotly. Extracts the
+    variable name + color range from the HOC PlotShape object, then walks
+    every section in the PlotShape's section_list (or allsec if none),
+    building 3D line segments coloured by the variable's current value.
+
+    Usage::
+
+        from matplotlib import pyplot
+        ps = n.PlotShape(False)
+        ps.variable('v')
+        ps.scale(-80, 40)
+        n.finitialize(-65)
+        ps.plot(pyplot)
+        pyplot.show()
+    """
+
+    __slots__ = ()
+
+    def _get_plot_data(self):
+        """Return (variable_name, lo, hi, sections) from the C API
+        (nrn_get_plotshape_interface/low/high/varname + allsec).
+
+        Real NEURON's get_plotshape_data expects a Python-wrapped HOC object
+        (PyObject capsule); myneuron holds raw C pointers and would be
+        misread by it.
+        """
+        from . import NEURON
+
+        n = NEURON()
+        spi = _nrn_get_plotshape_interface(self._data._obj)
+        lo = float(_nrn_get_plotshape_low(spi))
+        hi = float(_nrn_get_plotshape_high(spi))
+        varname_raw = _nrn_get_plotshape_varname(spi)
+        var_name = varname_raw.decode("utf-8") if varname_raw else None
+        # C default when ps.variable() was never called.
+        if var_name == "no variable specified":
+            var_name = None
+        # Honor a section list given at construction (PlotShape(SectionList));
+        # only the default PlotShape() falls back to all sections.
+        sl_obj = _nrn_get_plotshape_section_list(spi)
+        if sl_obj:
+            _nrn_object_ref(sl_obj)  # the PlotShape keeps its own reference
+            secs = list(_wrap_owned_object(sl_obj))
+        else:
+            secs = list(n.allsec())
+        return var_name, lo, hi, secs
+
+    def __call__(self, graph, *args, **kwargs):
+        from . import NEURON
+
+        n = NEURON()
+        n.define_shape()
+
+        var_name, lo, hi, sections = self._get_plot_data()
+        if self._data._plotshape_var is not None:
+            var_name = self._data._plotshape_var
+            # Named, not isinstance: rxd is optional and imports the neuron package.
+            if any(c.__name__ == "Species" for c in type(var_name).__mro__):
+                if len(var_name.regions) > 1:
+                    raise Exception("Please specify region for the species.")
+
+        # Same string dispatch as _RangeVarPlot.__call__.
+        is_pyplot = hasattr(graph, "__name__") and graph.__name__ == "matplotlib.pyplot"
+        is_figure = str(type(graph)) == "<class 'matplotlib.figure.Figure'>"
+        is_plotly_module = hasattr(graph, "__name__") and graph.__name__ == "plotly"
+
+        if is_plotly_module:
+            return self._plot_plotly(sections, var_name, lo, hi, *args, **kwargs)
+        if is_pyplot or is_figure:
+            return self._plot_matplotlib(
+                graph, sections, var_name, lo, hi, *args, **kwargs
+            )
+        raise NotImplementedError(
+            f"PlotShape.plot: no backend registered for {type(graph)!r}. "
+            "Pass matplotlib.pyplot, a matplotlib.figure.Figure, or the "
+            "plotly module."
+        )
+
+    def _show_mode(self):
+        try:
+            return int(self._data.show())
+        except Exception:
+            return 0
+
+    def _plot_matplotlib(
+        self, graph, sections, var_name, lo, hi, line_width=2, cmap=None, **kwargs
+    ):
+        from matplotlib import cm
+        from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 — registers 3d
+
+        cmap = cm.cool if cmap is None else cmap
+        # Resolve figure/axes: pyplot makes one; anything else is already a Figure.
+        fig = (
+            graph.figure()
+            if getattr(graph, "__name__", None) == "matplotlib.pyplot"
+            else graph
+        )
+        ax = fig.add_subplot(111, projection="3d")
+        mode = self._show_mode()
+
+        for sec in sections:
+            for seg, (xs, ys, zs, _, _) in zip(sec, _segment_3d_pts(sec)):
+                # mode 0 = "Show Diameter" in NEURON GUI; use seg.diam as line width.
+                lw = seg.diam if mode == 0 else line_width
+                (line,) = ax.plot(xs, ys, zs, "-", linewidth=lw, **kwargs)
+                if var_name is not None:
+                    val = _get_variable_seg(seg, var_name)
+                    if val is not None:
+                        line.set_color(_color_for(val, cmap, lo, hi))
+
+        # Auto-aspect so equal ranges along x/y/z
+        bounds = [ax.get_xlim(), ax.get_ylim(), ax.get_zlim()]
+        half = max((b[1] - b[0]) / 2 for b in bounds) or 1.0
+        for setter, b in zip((ax.set_xlim, ax.set_ylim, ax.set_zlim), bounds):
+            mid = sum(b) / 2
+            setter(mid - half, mid + half)
+        ax.set_xlabel("x")
+        ax.set_ylabel("y")
+        ax.set_zlabel("z")
+        if var_name is not None:
+            ax.set_title(f"PlotShape: {var_name}")
+        return ax
+
+    # TODO(gap-46): harmonise line-width kwarg name between _plot_matplotlib (line_width)
+    # and _plot_plotly (width). Currently they cannot be forwarded uniformly from __call__.
+    # TODO(gap-46): add integration tests for plotnine and bokeh paths in _RangeVarPlot.__call__.
+    # TODO(gap-46): if fig already has a 3D axes, reuse it rather than add_subplot(111) again.
+    def _plot_plotly(self, sections, var_name, lo, hi, width=2, cmap=None):
+        import plotly.graph_objects as go
+
+        if cmap is None:
+            from matplotlib import cm as _cm
+
+            cmap = _cm.cool
+        mode = self._show_mode()
+
+        traces = []
+        for sec in sections:
+            for seg, (xs, ys, zs, _, _) in zip(sec, _segment_3d_pts(sec)):
+                val = None if var_name is None else _get_variable_seg(seg, var_name)
+                col = _color_for(val, cmap, lo, hi) if var_name is not None else "black"
+                w = seg.diam if mode == 0 else width
+                hover = str(seg) + (f"<br>{val:.3f}" if val is not None else "")
+                traces.append(
+                    go.Scatter3d(
+                        x=xs,
+                        y=ys,
+                        z=zs,
+                        name="",
+                        hovertemplate=hover,
+                        mode="lines",
+                        line=go.scatter3d.Line(color=col, width=w),
+                    )
+                )
+        return go.Figure(data=traces, layout={"showlegend": False})

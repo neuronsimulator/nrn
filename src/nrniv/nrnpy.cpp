@@ -2,8 +2,7 @@
 #include <../../nrnconf.h>
 // For Linux and Max OS X,
 // Solve the problem of not knowing what version of Python the user has by
-// possibly deferring linking to libnrnpython.so to run time using the proper
-// Python interface
+// possibly deferring linking to libpython to run time (nrnpy_launch.cpp)
 #include <stdio.h>
 #include <stdlib.h>
 #include <InterViews/resource.h>
@@ -11,6 +10,8 @@
 #include "classreg.h"
 #include "nonvintblock.h"
 #include "nrnmpi.h"
+#include "nrnpy_launch.h"
+#include "nrnpy_hooks.h"
 
 #include <algorithm>
 #include <cctype>
@@ -33,7 +34,6 @@ NRN_DLLSYM int (*nrnpy_hoccommand_exec)(Object*);
 extern int nrn_nopython;
 extern std::string nrnpy_pyexe;
 extern int nrn_is_python_extension;
-using nrnpython_reg_real_t = void (*)(neuron::python::impl_ptrs*);
 #if DARWIN
 extern void nrn_possible_mismatched_arch(const char*);
 #endif
@@ -41,9 +41,6 @@ extern void nrn_possible_mismatched_arch(const char*);
 #ifdef NRNPYTHON_DYNAMICLOAD
 #include "nrnwrap_dlfcn.h"
 extern char* neuron_home;
-static nrnpython_reg_real_t load_nrnpython();
-#else
-extern "C" void nrnpython_reg_real(neuron::python::impl_ptrs*);
 #endif
 
 void nrnpython() {
@@ -54,8 +51,13 @@ void nrnpython() {
     }
 }
 
-// Stub class for when Python does not exist
+// PythonObject's payload belongs to the Python interface, which replaces the destructor and
+// sets the component hooks when it is imported. `new PythonObject()` in HOC has no payload: it
+// stands for __main__. Without Python (-nopython) it is an object with no members.
 static void* p_cons(Object*) {
+#if USE_PYTHON
+    nrnpy_launch_interface();
+#endif
     return nullptr;
 }
 static void p_destruct(void*) {}
@@ -228,9 +230,7 @@ static void ensure_gil_build(std::string const& pyexe) {
  * @brief Figure out which Python to load.
  *
  * When dynamic Python support is enabled, NEURON needs to figure out which
- * libpythonX.Y to load, and then load it followed by libnrnpython.abi3 (limited
- * API) or libnrnpythonX.Y. This can
- * be steered both using commandline options and by
+ * libpythonX.Y to load. This can be steered both using commandline options and by
  * using environment variables. The logic is as follows:
  *
  * * the -pyexe argument to nrniv (special) takes precedence over NRN_PYTHONEXE
@@ -382,154 +382,121 @@ static void set_nrnpylib() {
 }
 #endif
 
-/**
- * @brief Load + register an nrnpython library for a specific Python version.
- *
- * This finds the library (if needed because dynamic Python is enabled), opens it and gets + calls
- * its nrnpython_reg_real method. This ensures that NEURON's global state knows about a Python
- * implementation.
- */
-void nrnpython_reg() {
-    nrnpython_reg_real_t reg_fn{};
-#if USE_PYTHON
-    if (!nrn_nopython) {
-#ifdef NRNPYTHON_DYNAMICLOAD
-        void* handle{};
-        if (!nrn_is_python_extension) {
-            // find the details of the libpythonX.Y.so we are going to load.
-            try {
-                set_nrnpylib();
-            } catch (std::exception const& e) {
-                Fprintf(stderr,
-                        fmt::format("Could not determine Python library details: {}\n", e.what())
-                            .c_str());
-                exit(1);
-            }
-            handle = dlopen(nrnpy_pylib.c_str(), RTLD_NOW | RTLD_GLOBAL);
-            if (!handle) {
-                Fprintf(stderr,
-                        fmt::format("Could not dlopen NRN_PYLIB: {}\n", nrnpy_pylib).c_str());
-#if DARWIN
-                nrn_possible_mismatched_arch(nrnpy_pylib.c_str());
-#endif
-                exit(1);
-            }
-        }
-        if (handle || nrn_is_python_extension) {
-            // Load libnrnpython.abi3.so or libnrnpythonX.Y.so
-            reg_fn = load_nrnpython();
-        }
-#else
-        // Python enabled, but not dynamic
-        reg_fn = nrnpython_reg_real;
-#endif
-    }
-    if (reg_fn) {
-        // Register Python-specific things in the NEURON global state
-        reg_fn(&neuron::python::methods);
-        // Compatibility hack for legacy MOD file in nrntest
-        nrnpy_hoccommand_exec = neuron::python::methods.hoccommand_exec;
-        return;
-    }
-#endif
-    // Stub implementation of PythonObject if Python support was not enabled, or a nrnpython library
-    // could not be loaded.
-    class2oc("PythonObject", p_cons, p_destruct, nullptr, nullptr, nullptr);
-}
+#if USE_PYTHON && defined(NRNPYTHON_DYNAMICLOAD)
+static bool nrnpylib_known;
+static std::string nrnpylib_error;  // why set_nrnpylib failed, told when Python is first used
 
-#ifdef NRNPYTHON_DYNAMICLOAD  // to end of file
-static bool cpython3_at_least_312(std::string_view pyversion) {
-    auto const dot = pyversion.find('.');
-    if (dot == std::string_view::npos) {
-        return false;
-    }
+// Once only: set_nrnpylib can broadcast, so it must not run again on the one rank that uses Python.
+static void find_nrnpylib() {
     try {
-        auto const major = std::stoi(std::string{pyversion.substr(0, dot)});
-        auto const minor = std::stoi(std::string{pyversion.substr(dot + 1)});
-        // The limited API here is the CPython 3 stable ABI. A future major is
-        // not covered by that guarantee.
-        return major == 3 && minor >= 12;
-    } catch (...) {
-        return false;
+        set_nrnpylib();
+    } catch (std::exception const& e) {
+        nrnpylib_error = fmt::format("Could not determine Python library details: {}\n", e.what());
     }
+    nrnpylib_known = true;
 }
 
-static nrnpython_reg_real_t load_nrnpython() {
-    std::string pyversion{};
-    if (auto const pv10 = nrn_is_python_extension; pv10 > 0) {
-        // pv10 is a packed integer like 312 (3.12) or 313 (3.13)
-        auto const factor = (pv10 >= 100) ? 100 : 10;
-        pyversion = std::to_string(pv10 / factor) + "." + std::to_string(pv10 % factor);
-    } else {
-        if (nrnpy_pylib.empty() || nrnpy_pyversion.empty()) {
-            Fprintf(
-                stderr,
-                fmt::format("Do not know what Python to load [nrnpy_pylib={} nrnpy_pyversion={}]\n",
-                            nrnpy_pylib,
-                            nrnpy_pyversion)
-                    .c_str());
-            return nullptr;
-        }
-        pyversion = nrnpy_pyversion;
+// Find and open libpython. With MPI support nrnpython_reg has found it already, on every rank.
+void* nrnpy_open_libpython() {
+    if (!nrnpylib_known) {
+        find_nrnpylib();
     }
-    std::string name;
-    name.append(neuron::config::shared_library_prefix);
-    if (neuron::config::python_limited_api) {
-        // Limited API floor is CPython 3.12. A free-threaded build (Py_GIL_DISABLED)
-        // is already rejected before libpython is loaded.
-        if (!cpython3_at_least_312(pyversion)) {
-            Fprintf(stderr,
-                    fmt::format(
-                        "Python {} is not supported by this NEURON installation (requires "
-                        "CPython 3.12 or a newer 3.x minor, with the GIL). If you set NRN_PYLIB, "
-                        "NRN_PYTHONEXE or NRN_PYTHONVERSION, try unsetting them.\n",
-                        pyversion)
-                        .c_str());
-            return nullptr;
-        }
-        name.append("nrnpython.abi3");
-    } else {
-        auto const& supported_versions = neuron::config::supported_python_versions;
-        auto const iter =
-            std::find(supported_versions.begin(), supported_versions.end(), pyversion);
-        if (iter == supported_versions.end()) {
-            Fprintf(
-                stderr,
-                fmt::format("Python {} is not supported by this NEURON installation (supported:",
-                            pyversion)
-                    .c_str());
-            for (auto const& good_ver: supported_versions) {
-                Fprintf(stderr, fmt::format(" {}", good_ver).c_str());
-            }
-            Fprintf(stderr,
-                    "). If you are seeing this message, your environment probably contains "
-                    "NRN_PYLIB, NRN_PYTHONEXE and NRN_PYTHONVERSION settings that are "
-                    "incompatible with this NEURON. Try unsetting them.\n");
-            return nullptr;
-        }
-        name.append("nrnpython");
-        name.append(pyversion);
-    }
-    name.append(neuron::config::shared_library_suffix);
-#ifndef _WIN32
-    // Build a path from neuron_home on macOS and Linux
-    name = neuron_home + ("/../../lib/" + name);
-#endif
-    // Windows: LoadLibrary searches the exe directory and add_dll_directory
-    // paths by basename. MinGW already did this; MSVC prefix is empty so the
-    // file is nrnpython.abi3.dll or nrnpythonX.Y.dll in bin/.
-    auto* const handle = dlopen(name.c_str(), RTLD_NOW);
-    if (!handle) {
-        Fprintf(stderr, fmt::format("Could not load {}\n", name).c_str());
-        Fprintf(stderr,
-                fmt::format("nrn_is_python_extension={}\n", nrn_is_python_extension).c_str());
+    if (!nrnpylib_error.empty()) {
+        Fprintf(stderr, nrnpylib_error.c_str());
         return nullptr;
     }
-    auto* const reg = reinterpret_cast<nrnpython_reg_real_t>(dlsym(handle, "nrnpython_reg_real"));
-    if (!reg) {
-        Fprintf(stderr,
-                fmt::format("Could not load registration function from {}\n", name).c_str());
+    auto const& pyversion = nrnpy_pyversion;
+    int major{}, minor{};
+    std::sscanf(pyversion.c_str(), "%d.%d", &major, &minor);
+    if (major != 3 || minor < 11) {
+        Fprintf(
+            stderr,
+            fmt::format("Python {} is not supported by this NEURON installation (requires "
+                        "CPython 3.11 or a newer 3.x minor, with the GIL). If you set NRN_PYLIB, "
+                        "NRN_PYTHONEXE or NRN_PYTHONVERSION, try unsetting them.\n",
+                        pyversion)
+                .c_str());
+        return nullptr;
     }
-    return reg;
+    auto* const handle = dlopen(nrnpy_pylib.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if (!handle) {
+        Fprintf(stderr, fmt::format("Could not dlopen NRN_PYLIB: {}\n", nrnpy_pylib).c_str());
+#if DARWIN
+        nrn_possible_mismatched_arch(nrnpy_pylib.c_str());
+#endif
+    }
+    return handle;
 }
 #endif
+
+bool nrnpy_callback_failed{};
+static std::string callback_error{};
+
+extern "C" void nrn_callback_failed(const char* message) {
+    callback_error = message;
+    nrnpy_callback_failed = true;
+}
+
+void nrnpy_raise_callback_error() {
+    nrnpy_callback_failed = false;
+    std::string const message{std::move(callback_error)};
+    hoc_execerror(message.c_str(), nullptr);
+}
+
+// The pickle hooks pass std::vector<char> by value, which a ctypes callback cannot. The interface
+// gives these instead: dumps and call append their bytes through nrn_pickle_append.
+static bool (*pickle_dumps)(Object*, void* sink);
+static Object* (*pickle_loads)(const char*, size_t);
+static bool (*pickle_call)(const char*, size_t, int narg, void* sink);
+
+extern "C" void nrn_pickle_append(void* sink, const char* bytes, size_t size) {
+    auto& buf = *static_cast<std::vector<char>*>(sink);
+    buf.insert(buf.end(), bytes, bytes + size);
+}
+
+extern "C" void nrn_pickle_hooks_set(bool (*dumps)(Object*, void*),
+                                     Object* (*loads)(const char*, size_t),
+                                     bool (*call)(const char*, size_t, int, void*)) {
+    pickle_dumps = dumps;
+    pickle_loads = loads;
+    pickle_call = call;
+    neuron::python::methods.po2pickle = [](Object* o) {
+        std::vector<char> buf{};
+        nrnpy_call(pickle_dumps, o, static_cast<void*>(&buf));
+        return buf;
+    };
+    neuron::python::methods.pickle2po = [](const std::vector<char>& s) {
+        return nrnpy_call(pickle_loads, s.data(), s.size());
+    };
+    neuron::python::methods.call_picklef = [](const std::vector<char>& s, int narg) {
+        std::vector<char> buf{};
+        nrnpy_call(pickle_call, s.data(), s.size(), narg, static_cast<void*>(&buf));
+        return buf;
+    };
+}
+
+void nrnpy_forget_pythonobject_provider() {
+    if (auto* const sym = hoc_lookup("PythonObject")) {
+        sym->u.ctemplate->destructor = p_destruct;
+    }
+}
+
+void nrnpython_reg() {
+    class2oc("PythonObject", p_cons, p_destruct, nullptr, nullptr, nullptr);
+#if USE_PYTHON
+    if (nrn_nopython || nrn_is_python_extension) {
+        return;
+    }
+#if NRNMPI && defined(NRNPYTHON_DYNAMICLOAD)
+    // Now, on every rank, as before libnrnpython was deleted: with MPI up, rank 0 broadcasts the
+    // answer, and the first nrnpython() may come on one rank only. Python itself starts then.
+    // MPI can also start later (HOC's nrnmpi_init()); each rank has found its own answer by then.
+    find_nrnpylib();
+    if (nrnmpi_numprocs_world > 1 && !nrnpylib_error.empty()) {
+        Fprintf(stderr, nrnpylib_error.c_str());
+        exit(1);
+    }
+#endif
+    nrnpython_launcher_reg();
+#endif
+}

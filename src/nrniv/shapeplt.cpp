@@ -4,6 +4,9 @@
 #include "gui-redirect.h"
 #include "ocnotify.h"
 
+#include <cstdio>
+#include <string>
+
 #if HAVE_IV
 
 #include <InterViews/handler.h>
@@ -861,6 +864,13 @@ MakeTimePlot::MakeTimePlot(ShapePlotImpl* spi) {
 }
 MakeTimePlot::~MakeTimePlot() {}
 
+// "%g" of a number, for building commands that contain section paths.
+static std::string gstr(double x) {
+    char num[64];
+    snprintf(num, sizeof(num), "%g", x);
+    return num;
+}
+
 bool MakeTimePlot::event(Event&) {
     Oc oc;
     ShapeSection* ss = shape_section();
@@ -879,15 +889,10 @@ bool MakeTimePlot::event(Event&) {
     x = nrn_arc_position(sec, node_exact(sec, x));
     x = (nrn_section_orientation(sec) == 0.) ? x : 1. - x;
     if (spi_->graphid_ == hoc_ac_) {
-        char buf[200];
-        Sprintf(buf, "{graphItem.color(%d)}\n", spi_->colorid_);
-        oc.run(buf);
-        Sprintf(buf,
-                "{graphItem.addvar(\"%s.%s(%g)\")}\n",
-                hoc_section_pathname(sec),
-                spi_->sp_->varname(),
-                x);
-        oc.run(buf);
+        oc.run("{graphItem.color(" + std::to_string(spi_->colorid_) + ")}\n");
+        // the section path has no length limit
+        oc.run(std::string("{graphItem.addvar(\"") + hoc_section_pathname(sec) + "." +
+               spi_->sp_->varname() + "(" + gstr(x) + ")\")}\n");
         ss->setColor(colors->color(spi_->colorid_), ShapeScene::current_pick_scene());
         ++spi_->colorid_;
     } else {
@@ -908,7 +913,6 @@ void MakeSpacePlot::execute(Rubberband* rb) {
     float a1, a2;
     rl->get_line(x1, y1, x2, y2);
     // printf("MakeSpacePlot %g %g %g %g\n", x1, y1, x2, y2);
-    char buf[256];
     Oc oc;
     oc.run("objectvar rvp_\n");
     Section *sec1, *sec2;
@@ -936,17 +940,14 @@ void MakeSpacePlot::execute(Rubberband* rb) {
     }
     ++spi_->colorid_;
     ColorValue* cv = sp->color_value();
-    Sprintf(buf, "rvp_ = new RangeVarPlot(\"%s\")\n", sp->varname());
-    oc.run(buf);
-    Sprintf(buf, "%s rvp_.begin(%g)\n", hoc_section_pathname(sec1), a1);
-    oc.run(buf);
-    Sprintf(buf, "%s rvp_.end(%g)\n", hoc_section_pathname(sec2), a2);
-    oc.run(buf);
+    oc.run(std::string("rvp_ = new RangeVarPlot(\"") + sp->varname() + "\")\n");
+    oc.run(std::string(hoc_section_pathname(sec1)) + " rvp_.begin(" + gstr(a1) + ")\n");
+    oc.run(std::string(hoc_section_pathname(sec2)) + " rvp_.end(" + gstr(a2) + ")\n");
     oc.run("{rvp_.origin(rvp_.d2root)}\n");
-    Sprintf(buf, "{graphItem.size(rvp_.left(), rvp_.right(), %g, %g)}\n", cv->low(), cv->high());
-    oc.run(buf);
-    Sprintf(buf, "{graphItem.addobject(rvp_, %d, 1) graphItem.yaxis()}\n", spi_->colorid_);
-    oc.run(buf);
+    oc.run("{graphItem.size(rvp_.left(), rvp_.right(), " + gstr(cv->low()) + ", " +
+           gstr(cv->high()) + ")}\n");
+    oc.run("{graphItem.addobject(rvp_, " + std::to_string(spi_->colorid_) +
+           ", 1) graphItem.yaxis()}\n");
     sp->color(sec1, sec2, colors->color(spi_->colorid_));
 }
 

@@ -239,9 +239,16 @@ extern "C" int iv_bind_enqueue(void (*cb)(void*), void* w) {
     return 1;
 }
 
+// Called with 1 before a thread waits for the gui thread, and with 0 after. The Python interface
+// holds a lock during each HOC call, and the gui thread needs it to call doNotify.
+NRN_DLLSYM void (*nrnpy_gui_wait)(int);
+
 void nrn_gui_exec(void (*cb)(void*), void* v) {
     assert(GetCurrentThreadId() != bind_tid_);
     // wait for the gui thread to handle the operation
+    if (nrnpy_gui_wait) {
+        nrnpy_gui_wait(1);
+    }
     auto* const gs = neuron::python::methods.save_thread();
     {
         std::unique_lock<std::mutex> lock{mut_};
@@ -250,6 +257,9 @@ void nrn_gui_exec(void (*cb)(void*), void* v) {
         cond_->wait(lock, [] { return !w_; });
     }
     neuron::python::methods.restore_thread(gs);
+    if (nrnpy_gui_wait) {
+        nrnpy_gui_wait(0);
+    }
 }
 
 void nrniv_bind_call() {
