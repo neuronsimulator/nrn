@@ -299,7 +299,6 @@ static Member_func members[] = {{"sec", s_rename}, /* will actually become a SEC
                                 {"is_cas", s_cas},
                                 {nullptr, nullptr}};
 
-// True if sym is SectionRef.parent or SectionRef.trueparent.
 bool nrn_sectionref_is_parent_sym(const Symbol* sym) {
     return sym == nrn_parent_sym || sym == nrn_trueparent_sym;
 }

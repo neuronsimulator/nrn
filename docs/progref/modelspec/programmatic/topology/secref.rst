@@ -495,8 +495,9 @@ SectionRef
 
         Description:
             Gives an unnamed HOC section (see :meth:`SectionRef.unname`) the top-level section
-            name ``"name"``. Returns 0 and does nothing if the section has been deleted, is a
-            Python section (``n.Section``), or still has its name (it must first be unnamed).
+            name ``"name"`` and returns 1. Returns 0 and prints a message if the section has
+            been deleted or still has its name (it must first be unnamed). Returns 0 with no
+            message for a Python section (``n.Section``).
             If ``"name"`` is already a section name, the sections it referred to are
             deleted. A section belonging to a template (cell) becomes a top-level section.
 
@@ -519,8 +520,9 @@ SectionRef
 
         Description:
             Gives an unnamed section (see :meth:`SectionRef.unname`) the top-level section
-            name ``"name"``. Returns 0 and does nothing if the section has been deleted, is a
-            Python section, or still has its name (it must first be unnamed).
+            name ``"name"`` and returns 1. Returns 0 and prints a message if the section has
+            been deleted or still has its name (it must first be unnamed). Returns 0 with no
+            message for a Python section.
             If ``"name"`` is already a section name, the sections it referred to are
             deleted. A section belonging to a template (cell) becomes a top-level section.
 
