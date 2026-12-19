@@ -66,3 +66,48 @@ def test_seg_from_sec_x_ref_hocpy():
     h('soma_is_valid=section_exists("soma")')
     assert h.n_sections == 1
     assert h.soma_is_valid
+
+
+def test_section_cell_weakref():
+    """Exercise pysec2cell, pysec_cell, and pysec_cell_equals for live and dead weakrefs."""
+
+    class Cell:
+        pass
+
+    # Live weakrefs: pysec2cell, pysec_cell, pysec_cell_equals
+    c1 = Cell()
+    c2 = Cell()
+    s1 = h.Section(name="s1", cell=c1)
+    s2 = h.Section(name="s2", cell=c2)
+    syn1 = h.ExpSyn(s2(0.5))
+    nc1 = h.NetCon(s1(0.5)._ref_v, syn1, sec=s1)
+
+    assert s1.cell() is c1
+    assert s2.cell() is c2
+    assert nc1.precell() is c1
+    assert nc1.postcell() is c2
+    assert list(nc1.precelllist()) == [nc1]
+    assert list(nc1.postcelllist()) == [nc1]
+
+    # Dead weakrefs: drop strong references so the cell weakrefs expire
+    c3 = Cell()
+    c4 = Cell()
+    s3 = h.Section(name="s3", cell=c3)
+    s4 = h.Section(name="s4", cell=c4)
+    syn2 = h.ExpSyn(s4(0.5))
+    nc2 = h.NetCon(s3(0.5)._ref_v, syn2, sec=s3)
+
+    assert s3.cell() is c3
+    assert nc2.precell() is c3
+    assert nc2.postcell() is c4
+
+    del c3, c4
+    gc.collect()
+
+    assert s3.cell() is None
+    assert s4.cell() is None
+    assert nc2.precell() is None
+    assert nc2.postcell() is None
+    # Exercises pysec_cell_equals with dead weakrefs (must not crash on null Py_DECREF)
+    assert nc2.precelllist() is not None
+    assert nc2.postcelllist() is not None
