@@ -366,6 +366,7 @@ class Mechanism:
 
     # __nrn_rv is write-guarded: {attr_name: (seen, c_double)} or None.
     __slots__ = (
+        "_from",
         "_seg",
         "_x",
         "_name",
@@ -381,12 +382,20 @@ class Mechanism:
     def __reduce_ex__(self, protocol):
         raise TypeError("cannot pickle 'nrn.Mechanism' object")
 
-    def __init__(self, seg, name):
+    def __init__(self, seg, name, node=None):
         # Slots set with object.__setattr__, past __setattr__'s name checks.
         # The segment it was taken from, which segment() returns; NEURON's
         # mechanism keeps it through nseg changes.
+        _set_slot(self, "_from", seg)
+        # The segment of the node it is in: *node* at a child's 0 end, where
+        # it is the parent's (Segment._node_owner). Its variables are read and
+        # written there, at _x, where that node is now.
+        if node is not None:
+            # A non-owning copy: the user's parent Section is not kept alive.
+            sections = _PACKAGE.sections
+            node = sections.Segment(sections.Section._from_ptr(node._sec._sec), node._x)
+        seg = seg if node is None else node
         _set_slot(self, "_seg", seg)
-        # Where its node is now: the variables are read and written there.
         _set_slot(self, "_x", seg._x)
         _set_slot(self, "_name", name)
         _set_slot(self, "_is_ion", name.endswith("_ion"))
@@ -404,7 +413,14 @@ class Mechanism:
         _SET_MECH_RV(self, None)
 
     def _check_valid(self):
-        """Raise ReferenceError if this mechanism's storage is gone, as NEURON.
+        """Raise ReferenceError if this mechanism's storage is gone, or the
+        section of the segment it was taken from, as NEURON."""
+        if self._from is not self._seg:
+            self._from._sec._check_alive()
+        self._check_node()
+
+    def _check_node(self):
+        """Raise ReferenceError if this mechanism's storage is gone.
 
         The section deleted, the mechanism uninserted, or its node freed by an
         nseg change. Checked in full only after a model mutation (the epoch
@@ -447,16 +463,16 @@ class Mechanism:
         try:
             self._check_valid()
         except ReferenceError:
-            if not _nrn_section_is_active(self._seg._sec._sec):
+            if not _nrn_section_is_active(self._from._sec._sec):
                 raise ReferenceError(f"nrn.Mechanism {_DELETED_SECTION}") from None
             raise
 
     def _invalid_repr(self):
-        if not _nrn_section_is_active(self._seg._sec._sec):
-            return "<mechanism of deleted section>"
         try:
-            self._check_valid()
+            self._check_node()
         except ReferenceError:
+            if not _nrn_section_is_active(self._from._sec._sec):
+                return "<mechanism of deleted section>"
             return "<segment invalid or or mechanism uninserted>"
         return None
 
@@ -467,7 +483,15 @@ class Mechanism:
     def segment(self):
         """The segment this mechanism belongs to (a method, as in NEURON)."""
         self._check_valid()
-        return self._seg
+        return self._from
+
+    def _array_site(self):
+        """(Section, x) where an array variable or a RangeVar of this mechanism
+        is read: NEURON's go through the segment the mechanism was taken from
+        (nrnpy_rangepointer), not through the node at a child's 0 end."""
+        if self._from is self._seg:
+            return self._seg._sec, self._x
+        return self._from._sec, self._from._x
 
     def is_ion(self):
         self._check_valid()
@@ -611,7 +635,7 @@ class Mechanism:
                     f"'nrn.Mechanism' object has no attribute '{name}'"
                 )
             if info[2]:
-                return NrnRangeArrayRef(self._seg._sec, self._x, full)
+                return NrnRangeArrayRef(*self._array_site(), full)
             if _PACKAGE.sections._is_pointer_rangevar(full, info[0]):
                 # raises if unset; an opaque POINTER is its own reference
                 value = _PACKAGE.sections._pointer_rangevar_get(
@@ -655,7 +679,7 @@ class Mechanism:
                     # for an array variable, so never cache it as a scalar.
 
                     return _PACKAGE.sections._ArrayRangeVar(
-                        self._seg._sec, self._x, full_name, size
+                        *self._array_site(), full_name, size
                     )
 
                 if _PACKAGE.sections._is_pointer_rangevar(full_name, sym):
@@ -883,7 +907,8 @@ class Mechanism:
         sym_type = int(_NRN_SYMBOL_TYPE(sym)) if sym else None
         if sym and sym_type == TYPES.RANGEVAR and _declares(self._name, full_name):
             if _array_length(full_name):
-                # Like NEURON, seg.mech.c = x on an array variable sets c[0].
+                # Like NEURON, seg.mech.c = x on an array variable sets c[0],
+                # of the node's mechanism (mech_setattro), not the child's.
 
                 _PACKAGE.sections._ArrayRangeVar(self._seg._sec, self._x, full_name, 1)[
                     0
@@ -922,7 +947,7 @@ class Mechanism:
         """Iterate over RangeVar objects for this mechanism."""
         self._check_valid()
         for full_name in self._varnames():
-            yield RangeVar(self._seg, full_name, mech=self)
+            yield RangeVar(self._from, full_name, mech=self)
 
     @property
     def __dict__(self):

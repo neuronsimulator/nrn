@@ -6,6 +6,7 @@
 # (a cycle forbids importing them here).
 import ctypes
 import gc
+import heapq
 import math
 import numbers
 import operator
@@ -833,15 +834,42 @@ def _has_mechanism(sec, name):
     return _ismembrane(sec._sec, name)
 
 
-def _end_node_mechanisms(seg):
-    """For a segment at x = 0 or 1: the density mechanisms NEURON finds at
-    that node when it is a zero-area node, or None where the section's own
-    mechanisms are used (see Segment._zero_area_owner)."""
-    _ensure_topology(seg._sec._sec, seg._x)  # the node is found with node_exact
-    owner = seg._zero_area_owner()
-    if owner is None:
-        return None
-    return seg._zero_area_mechanisms(owner)
+def _end_node(seg):
+    """For a segment at x = 0 or 1: Segment._node_owner, after the tree setup
+    that NEURON's node_exact runs there."""
+    _ensure_topology(seg._sec._sec, seg._x)
+    return seg._node_owner()
+
+
+def _node_sections(node):
+    """[(Section, node key)] with point processes in *node*'s node (a
+    Segment._node_owner): its section, each child connected into that node,
+    and each section connected at such a child's 0 end, and so on
+    (nrn_parent_info)."""
+    sec = node._sec
+    found = [(sec, Segment._node_key(node._x, sec.nseg))]
+    seen = {sec._sec}  # a section loop is not set up yet (gap-82)
+    for sec, key in found:  # grows while it is walked
+        nseg = sec.nseg
+        child = _nrn_section_child(sec._sec)
+        while child:
+            x = _section_query(b"parent_connection", child)
+            if Segment._node_key(x, nseg) == key and child not in seen:
+                seen.add(child)
+                end = float(_section_query(b"section_orientation", child))
+                child_sec = _section_for(child)
+                found.append((child_sec, Segment._node_key(end, child_sec.nseg)))
+            child = _nrn_section_sibling(child)
+    return found
+
+
+def _newest_first(lists):
+    """One type's point processes in one node, found section by section (each
+    list in the node's order), as one list. NEURON puts each at the head of
+    the node's list, so they interleave by HOC index, the newest first.
+    TODO(gap-75): one moved with loc is placed by its index."""
+    index = _PACKAGE._n.object_id
+    return list(heapq.merge(*lists, key=lambda pp: int(index(pp, 1)), reverse=True))
 
 
 _SECTION_QUERY_SYMBOLS = {}
@@ -968,9 +996,11 @@ def _connect_forms_loop(child_ptr, parent_ptr, parent_x):
 _PP_TYPES = [None, -1]
 
 
-def _scan_point_processes(sec_ptr, nseg, mt, located, types):
+def _scan_point_processes(sec_ptr, nseg, mt, located, types, parent_key=None):
     """{node key: {type: [point process, ...]}}: the section's point processes
-    of *types*, found with MechanismType *mt* (``located``: type -> index)."""
+    of *types*, found with MechanismType *mt* (``located``: type -> index).
+    With *parent_key* (a child's end node) only that node's: pp_begin walks the
+    parent node first (nrnmenu.cpp), so the walk stops at the first one past it."""
     by_node = {}
     # Locked from the push to the last pop: another thread's HOC call
     # between them would read or pop this section (gap-72). No gc pass runs
@@ -993,7 +1023,10 @@ def _scan_point_processes(sec_ptr, nseg, mt, located, types):
                     while pp is not None:
                         loc = pp.get_loc()
                         _pop_pushed_section([sec_ptr])  # get_loc pushes it
-                        node = by_node.setdefault(Segment._node_key(loc, nseg), {})
+                        key = Segment._node_key(loc, nseg)
+                        if parent_key is not None and key != parent_key:
+                            break
+                        node = by_node.setdefault(key, {})
                         node.setdefault(name, []).append(pp)
                         pp = mt.pp_next()
             finally:
@@ -1029,9 +1062,11 @@ def _in_node_order(found, node_order, types):
 
 
 def _section_point_processes(sec, nseg):
-    """psection()'s point processes: Segment._point_processes of each of
-    sec.allseg(), from one pass over the point-process types. Not a Section
-    method: test_deleted_section_methods expects each to raise on a dead one."""
+    """psection()'s point processes: those located in each of sec.allseg()'s
+    own nodes, from one pass over the point-process types. At a child's 0 end
+    that is only sec's own, not the node's (seg.point_processes() lists the
+    parent's and every other child's there too). Not a Section method:
+    test_deleted_section_methods expects each to raise on a dead one."""
     mt, located = _point_process_types()
     by_node = _scan_point_processes(sec._sec, nseg, mt, located, located)
     pp_dict = {}
@@ -1235,6 +1270,8 @@ class Segment:
     def __eq__(self, other):
         if not isinstance(other, Segment):
             return NotImplemented
+        # TODO(gap-79): NEURON compares the nodes, so c(0) == p(0.5) when c
+        # is connected there.
         if self._sec._sec != other._sec._sec:
             return False
         nseg = self._sec.nseg
@@ -1326,32 +1363,37 @@ class Segment:
         """Return the point processes in this segment's node, in NEURON's order.
 
         NEURON lists them from the node's property list: newest first, and one
-        moved with ``loc`` goes back to the head. MechanismType.pp_begin/pp_next
-        walk this section's nodes in that order, one type at a time, so only
-        this section's point processes are visited. nrn_segment_mechanisms,
-        when the core has it, gives the order across types and limits the walk
-        to the types in the node; without it the types follow MechanismType
-        order. TODO(gap-75): at a node shared by two sections (the 1 end of a
-        parent and the 0 end of a child) NEURON also lists the other section's
-        point processes; only this section's are returned.
+        moved with ``loc`` goes back to the head. The node can hold other
+        sections' point processes: a parent's at a child's 0 end, and a
+        child's 0 end ones at the parent's node (_node_sections).
+        MechanismType.pp_begin/pp_next walk one section's nodes in the node's
+        order, one type at a time; those of one type from more sections are
+        merged by _newest_first. nrn_segment_mechanisms, when the core has it,
+        gives the order across types and limits the walk to the types in the
+        node; without it the types follow MechanismType order (gap-75).
         """
+        node = self
         if not 0.0 < self._x < 1.0:  # NEURON finds the node with node_exact
-            _ensure_topology(self._sec._sec, self._x)
-        return self._point_processes()
-
-    def _point_processes(self):
-        # psection() lists them without setting the tree up, as NEURON does.
+            node = _end_node(self) or self
         mt, located = _point_process_types()
-        node_order = self._node_symbol_names()
+        node_order = node._node_symbol_names()
         if node_order is None:
             types = list(located)
         else:
             types = [name for name in dict.fromkeys(node_order) if name in located]
         if not types:
             return []
-        nseg = self._sec.nseg
-        by_node = _scan_point_processes(self._sec._sec, nseg, mt, located, types)
-        found = by_node.get(Segment._node_key(self._x, nseg), {})
+        found = {}
+        for i, (sec, key) in enumerate(_node_sections(node)):
+            by_node = _scan_point_processes(
+                sec._sec, sec.nseg, mt, located, types, key if i else None
+            )
+            for name, pps in by_node.get(key, {}).items():
+                found.setdefault(name, []).append(pps)
+        found = {
+            name: lists[0] if len(lists) == 1 else _newest_first(lists)
+            for name, lists in found.items()
+        }
         return _in_node_order(found, node_order, types)
 
     def _node_symbol_names(self):
@@ -1375,20 +1417,17 @@ class Segment:
             return None
         return [_nrn_symbol_name(buf[i]).decode("utf-8") for i in range(count)]
 
-    def _zero_area_owner(self):
-        """The section whose zero-area node NEURON uses for this x, or None.
+    def _node_owner(self):
+        """The segment whose section owns the node NEURON uses for this one
+        (node_exact), or None on a section loop.
 
-        NEURON's seg.<mechanism> and `for mech in seg` look in
-        node_exact(sec, x): at the 1 end the zero-area end node, at the 0 end
-        of a root section the root node, at a child's 0 end the parent's node
-        at the connection; connect(parent(x), 1) swaps the ends. Of the
-        density mechanisms only extracellular is in a zero-area node.
-
-        None for an interior x, and for a 0 end inside a parent's interior
-        node: there the section's own mechanisms are used.
-        TODO(gap-79): NEURON uses the parent's. A Mechanism on this segment
-        can't read them: nrn_rangepointer looks in the section's own node and
-        raises through ctypes when the mechanism is not there.
+        An interior x is its own node. At the 1 end it is the section's
+        zero-area end node, at the 0 end of a root section the root node, at
+        a child's 0 end the parent's node at the connection: an interior node
+        of the parent, its zero-area end node, or, at the parent's own 0 end,
+        the node found the same way from there. connect(parent(x), 1) swaps
+        the ends. Of the density mechanisms only extracellular is in a
+        zero-area node.
 
         Walked with orientation() and parentseg(), not nrn_segment_mechanisms:
         at x = 0 that runs setup_topology, which throws through ctypes on a
@@ -1399,19 +1438,19 @@ class Segment:
         while True:
             x = seg._x
             if 0.0 < x < 1.0:
-                return None
+                return seg
             sec = seg._sec
             sec._check_alive()
             if _section_query(b"section_orientation", sec._sec):
                 x = 1.0 - x
             if x >= 1.0:
-                return sec
+                return seg
             if sec._sec in seen:  # a loop; NEURON raises when it sets it up
                 return None
             seen.add(sec._sec)
             parent_ptr = _nrn_section_parent(sec._sec)
             if not parent_ptr:  # the root node
-                return sec
+                return seg
             x = _section_query(b"parent_connection", sec._sec)
             seg = Segment(_section_for(parent_ptr), x)
 
@@ -1420,6 +1459,8 @@ class Segment:
 
         Extracellular only, and only when this section has it too: a
         Mechanism on this segment reads through this section.
+        TODO(gap-79): its variables other than vext read the nearest interior
+        node.
         """
         name = "extracellular"
         if not _has_mechanism(self._sec, name):
@@ -1467,23 +1508,26 @@ class Segment:
         )
         # Add _ref_ variants for standard range vars
         attrs.update(["_ref_v", "_ref_diam", "_ref_cm"])
+        sec = self._sec
         if not 0.0 < self._x < 1.0:
-            # At an end NEURON lists the node there (_zero_area_owner).
-            end_mechanisms = _end_node_mechanisms(self)
-            if end_mechanisms is not None:
-                attrs.update(end_mechanisms)
+            # At an end NEURON lists the node there (_node_owner).
+            node = _end_node(self)
+            if node is not None and not 0.0 < node._x < 1.0:
+                attrs.update(self._zero_area_mechanisms(node._sec))
                 return sorted(attrs)
-        # Add mechanism names inserted in this section
+            if node is not None:
+                sec = node._sec
+        # Add the mechanism names inserted in the node's section
 
         try:
             n_inst = _PACKAGE._n
             for mech_name in _PACKAGE.mechanism._all_density_mechanism_names():
-                if n_inst.ismembrane(mech_name, sec=self._sec):
+                if n_inst.ismembrane(mech_name, sec=sec):
                     attrs.add(mech_name)
             # Also add ion mechanisms
             for ion_name in ("na_ion", "k_ion", "ca_ion"):
                 sym = _nrn_symbol(ion_name.encode("utf-8"))
-                if sym and n_inst.ismembrane(ion_name, sec=self._sec):
+                if sym and n_inst.ismembrane(ion_name, sec=sec):
                     attrs.add(ion_name)
         except Exception:
             pass
@@ -1664,20 +1708,28 @@ class Segment:
             # ismembrane call, which also covers ions (not in that list). The
             # list is not rebuilt here: that is an ismembrane call per mechanism.
             self._sec._check_alive()
-            if not 0.0 < self._x < 1.0:
-                # At an end NEURON uses the node there (_zero_area_owner).
-                end_mechanisms = _end_node_mechanisms(self)
-                if end_mechanisms is not None and name not in end_mechanisms:
+            # At an end NEURON uses the node there (_node_owner): a zero-area
+            # node, or one of a parent's nodes with the parent's mechanisms.
+            node = None if 0.0 < self._x < 1.0 else _end_node(self)
+            if node is not None and not 0.0 < node._x < 1.0:
+                if name not in self._zero_area_mechanisms(node._sec):
                     raise AttributeError(
                         f"{name}, the mechanism does not exist at {self!r}"
                     )
-            inserted = _current_inserted_mechs(self._sec)
+                node = None
+            sec = self._sec if node is None else node._sec
+            inserted = _current_inserted_mechs(sec)
             if (inserted is None or name not in inserted) and not _ismembrane(
-                self._sec._sec, name
+                sec._sec, name
             ):
+                if node is not None:
+                    raise AttributeError(
+                        f"{name}, the mechanism does not exist at {self!r}"
+                    )
                 raise AttributeError(f"'{name}' is not inserted in {self._sec!r}.")
-            mech = _PACKAGE.mechanism.Mechanism(self._uncached_copy(), name)
-            _seg_set_mech(self, name, mech)
+            mech = _PACKAGE.mechanism.Mechanism(self._uncached_copy(), name, node)
+            if 0.0 < self._x < 1.0:  # an end's node changes with the tree
+                _seg_set_mech(self, name, mech)
             return mech
         if TYPES.RANGEOBJ is None or sym_type == TYPES.RANGEOBJ:
             self._sec._check_alive()
@@ -1698,13 +1750,18 @@ class Segment:
         """Iterate over Mechanism objects for each inserted mechanism."""
 
         self._sec._check_alive()  # now, as NEURON does, not on the first next()
-        # At an end NEURON uses the node there (_zero_area_owner).
-        end_mechanisms = None if 0.0 < self._x < 1.0 else _end_node_mechanisms(self)
+        # At an end NEURON uses the node there (_node_owner).
+        node = None if 0.0 < self._x < 1.0 else _end_node(self)
 
         def mechanisms():
-            if end_mechanisms is not None:
-                for mech_name in end_mechanisms:
-                    yield _PACKAGE.mechanism.Mechanism(self._uncached_copy(), mech_name)
+            Mechanism = _PACKAGE.mechanism.Mechanism
+            if node is not None and not 0.0 < node._x < 1.0:
+                for mech_name in self._zero_area_mechanisms(node._sec):
+                    yield Mechanism(self._uncached_copy(), mech_name)
+                return
+            if node is not None:  # a parent's node: its mechanisms
+                for mech_name in node._mechanism_order():
+                    yield Mechanism(self._uncached_copy(), mech_name, node)
                 return
             seg_cache = self.__nrn_cache
             mech_cache = seg_cache[3] if seg_cache is not None else None
@@ -1714,7 +1771,7 @@ class Segment:
                 if cached is not None and cached._nseg == generation:
                     yield cached
                     continue
-                mech = _PACKAGE.mechanism.Mechanism(self._uncached_copy(), mech_name)
+                mech = Mechanism(self._uncached_copy(), mech_name)
                 mech_cache = _seg_set_mech(self, mech_name, mech)
                 yield mech
 

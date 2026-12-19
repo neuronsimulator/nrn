@@ -1773,7 +1773,7 @@ class NEURON(metaclass=_TopLevelMeta):
 
         # Two passes: the cached _top_level, then a fresh list_functions() scan
         # for HOC symbols defined after import.
-        for _ in [0, 1]:
+        for _ in (0, 1):
             if name.startswith("_ref_"):
                 base_name = name[5:]
                 if base_name in self._top_level:
@@ -1883,9 +1883,15 @@ class NEURON(metaclass=_TopLevelMeta):
                             return _TemplateSectionArray(None, name)
                         return _resolve_template_section(None, name, idx=None)
 
-            # update the function list before giving up
-            # TODO(gap-86): look the name up in the symbol table instead; this
-            # walk makes hasattr(n, name) cost about half a millisecond.
+            # A miss in both top-level tables needs no full enumeration.
+            # Keep discovery of new symbols and table precedence unchanged.
+            # Only ordinary strings can use this shortcut (C truncates at NUL).
+            if _:
+                break
+            if type(name) is str and name.isascii() and "\0" not in name:
+                key = name[5:] if name.startswith("_ref_") else name
+                if key not in self._top_level and not _top_level_symbol(key.encode()):
+                    break
             self._top_level = list_functions()
 
         # h is NEURON's HocObject; the second object n keeps its own type name.
