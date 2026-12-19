@@ -295,8 +295,9 @@ static void set_nrnpylib() {
             std::string bnrnhome{neuron_home}, fnrnhome{neuron_home};
             std::replace(bnrnhome.begin(), bnrnhome.end(), '/', '\\');
             std::replace(fnrnhome.begin(), fnrnhome.end(), '\\', '/');
-            return bnrnhome + R"(\mingw\usr\bin\bash )" + fnrnhome + "/bin/nrnpyenv.sh " +
-                   nrnpy_pyexe + " --NEURON_HOME=" + fnrnhome;
+            std::string const pyexe_arg = nrnpy_pyexe.empty() ? "" : " \"" + nrnpy_pyexe + "\"";
+            return bnrnhome + R"(\mingw\usr\bin\bash )" + fnrnhome + "/bin/nrnpyenv.sh" +
+                   pyexe_arg + " --NEURON_HOME=" + fnrnhome;
 #elif defined(_WIN32)
             // pythonXY.dll is a Windows ABI fact; do not require bash/cygcheck.
             auto quote = [](std::wstring const& s) { return L"\"" + s + L"\""; };
@@ -321,7 +322,8 @@ static void set_nrnpylib() {
             command_w = quote(quote(py) + L" " + quote(script));
             return wide_to_utf8(command_w);
 #else
-            return "bash " + std::string{neuron_home} + "/../../bin/nrnpyenv.sh " + nrnpy_pyexe;
+            std::string const pyexe_arg = nrnpy_pyexe.empty() ? "" : " \"" + nrnpy_pyexe + "\"";
+            return "bash \"" + std::string{neuron_home} + "/../../bin/nrnpyenv.sh\"" + pyexe_arg;
 #endif
         }();
         // Execute the command, capture its stdout and wrap that in a C++ stream. This will throw if
