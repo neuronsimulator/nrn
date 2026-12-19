@@ -193,6 +193,9 @@ class OcFullMatrix final: public OcMatrix {  // type 1
     void pow(int, Matrix* out) const override;
     void inverse(Matrix* out) const override;
     void solv(Vect* vin, Vect* vout, bool use_lu) override;
+    /** Solve and write `out` only when A is square, full rank, and
+     *  ||A x - rhs||_inf <= tol * max(1, ||rhs||_inf). Returns 0 on success. */
+    int solv_if_full_rank(Vect* vin, Vect* vout, double tol);
     void copy(Matrix* out) const override;
     void bcopy(Matrix* mout, int i0, int j0, int n0, int m0, int i1, int j1) const override;
     void transpose(Matrix* out) override;
