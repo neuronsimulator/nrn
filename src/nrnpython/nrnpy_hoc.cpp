@@ -71,6 +71,7 @@ extern PyObject* nrnpy_newsecobj_safe(PyObject*, PyObject*, PyObject*);
 extern NRN_DLLSYM int section_object_seen;
 extern NRN_DLLSYM Symbol* nrn_child_sym;
 extern int nrn_secref_nchild(Section*);
+extern bool nrn_sectionref_is_parent_sym(const Symbol*);
 static void pyobject_in_objptr(Object**, PyObject*);
 static double nrnpy_call_func_(Object*, double);
 static int nrnpy_call_obj_method_(Object*, const char*, Object*);
@@ -1327,6 +1328,13 @@ static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
                 component(po);
                 if (nrn_inpython_ == 2) {  // error in component
                     nrn_inpython_ = 0;
+                    if (t == SECTIONREF && nrn_sectionref_is_parent_sym(sym)) {
+                        // AttributeError so hasattr and rlcompleter work
+                        PyErr_Format(PyExc_AttributeError,
+                                     "SectionRef has no parent for %s",
+                                     secname((Section*) po->ho_->u.this_pointer));
+                        return nullptr;
+                    }
                     PyErr_SetString(PyExc_TypeError, "No value");
                     return nullptr;
                 }
