@@ -51,6 +51,17 @@ TEST_CASE("Test return code of execerror", "[NEURON][execerror]") {
     REQUIRE(hoc_oc("execerror(\"test error\")") > 0);
 }
 
+TEST_CASE("SaveState after delete_section without finitialize", "[NEURON][SaveState]") {
+    REQUIRE(hoc_oc("create a, b\n"
+                   "finitialize(-65)\n"
+                   "b delete_section()\n"
+                   "objref ss\n"
+                   "ss = new SaveState()\n"
+                   "ss.save()\n"
+                   "ss.restore()\n"
+                   "a delete_section()\n") == 0);
+}
+
 #if HAVE_IV
 TEST_CASE("Test Oc::run(cmd)", "[NEURON]") {
     Oc oc;

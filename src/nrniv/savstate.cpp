@@ -272,6 +272,9 @@ void SaveState::ssi_def() {
 bool SaveState::check(bool warn) {
     hoc_Item* qsec;
     int isec;
+    if (tree_changed) {
+        setup_topology();
+    }
     if (nsec_ != section_count) {
         if (warn) {
             fprintf(stderr,
@@ -437,6 +440,9 @@ bool SaveState::checkacell(ACellState& ac, int type, bool warn) {
 
 void SaveState::alloc() {
     ssfree();
+    if (tree_changed) {
+        setup_topology();
+    }
     int inode, isec;
     hoc_Item* qsec;
     nsec_ = section_count;
