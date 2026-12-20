@@ -1374,6 +1374,7 @@ int IvocVect::buffer_size() {
 
 void IvocVect::buffer_size(int n) {
     vec_.reserve(n);
+    changed();
 }
 
 static Object** v_resize(void* v) {
@@ -1410,7 +1411,7 @@ static Object** v_append(void* v) {
             Vect* y = vector_arg(i);
             same_err("append", x, y);
             x->buffer_size(x->size() + y->size());
-            x->vec().insert(x->end(), y->begin(), y->end());
+            x->append(y->begin(), y->end());
         }
         i++;
     }
@@ -1439,7 +1440,7 @@ static Object** v_insert(void* v) {
             same_err("insrt", x, y);
             n = x->size();
             x->buffer_size(n + y->size());
-            x->vec().insert(x->end(), y->begin(), y->end());
+            x->append(y->begin(), y->end());
         }
         i++;
     }
@@ -3437,7 +3438,7 @@ static Object** v_resample(void* v) {
 
     for (int i = 0; i < n; i++)
         temp->elem(i) = v1->elem(int(i / f));
-    ans->vec().swap(temp->vec());
+    ans->swap(*temp);
 
     delete temp;
 
@@ -3474,7 +3475,7 @@ static Object** v_psth(void* v) {
         temp->elem(i) = integral / trials * 1000. / ((fj + bj + 1) * dt);
     }
 
-    ans->vec().swap(temp->vec());
+    ans->swap(*temp);
 
     delete temp;
 
