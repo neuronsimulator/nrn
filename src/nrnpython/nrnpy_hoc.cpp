@@ -2424,6 +2424,10 @@ static PyObject* setpointer(PyObject* self, PyObject* args) {
         } else {
             gh = nrnpy_setpointer_helper(name, pp);
             if (!gh) {
+                // Keep the error for a stale Mechanism. A bad name gets the usage message.
+                if (PyErr_Occurred() && PyErr_ExceptionMatches(PyExc_ReferenceError)) {
+                    return nullptr;
+                }
                 goto done;
             }
         }

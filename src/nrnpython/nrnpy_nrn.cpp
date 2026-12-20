@@ -2588,6 +2588,10 @@ static int mech_setattro(NPyMechObj* self, PyObject* pyname, PyObject* value) {
         PyErr_SetString(PyExc_ReferenceError, "nrn.Mechanism can't access a deleted section");
         return -1;
     }
+    if (!self->prop_id_) {
+        nrnpy_prop_referr();
+        return -1;
+    }
 
     int err = 0;
     auto _pyname_tracker = nb::borrow(pyname);  // keep refcount+1 during use
@@ -2641,6 +2645,10 @@ neuron::container::generic_data_handle* nrnpy_setpointer_helper(PyObject* pyname
         return nullptr;
     }
     NPyMechObj* m = (NPyMechObj*) mech;
+    if (!m->prop_id_) {
+        nrnpy_prop_referr();
+        return nullptr;
+    }
     Symbol* msym = memb_func[m->type_].sym;
     char buf[200];
     auto name = Py2NRNString::as_ascii(pyname);
