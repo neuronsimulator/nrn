@@ -70,6 +70,12 @@ Sections
     in HOC (i.e., they do not occupy the HOC namespace). The returned Section pointer is used
     in subsequent operations to reference the Section.
 
+    Deleting the Section with HOC's ``delete_section`` releases the memory this function
+    allocated for it (its Symbol, name and item). It is not released for a Section created
+    while a template method is running, one unnamed with ``SectionRef.unname()`` (HOC then
+    refuses to delete it, and after ``SectionRef.rename()`` deletes it without releasing
+    this memory), or one removed any other way.
+
     :param name: Name of the new Section (must be unique within the model).
     :returns: Pointer to the newly created Section object.
 
