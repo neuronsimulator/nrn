@@ -1,3 +1,60 @@
+import numpy
+import pytest
+
+
+def test_nodelist_diff(neuron_nosave_instance):
+    h, rxd, _ = neuron_nosave_instance
+    sec = h.Section()
+    sec.nseg = 3
+    cyt = rxd.Region([sec])
+    species = rxd.Species(cyt, d=1)
+    h.finitialize()
+    nodes = species.nodes
+
+    assert nodes.diff == [1, 1, 1]
+    nodes.diff = 2
+    assert [node.d for node in nodes] == [2, 2, 2]
+    nodes.diff = [1, 2, 3]
+    assert nodes.diff == [1, 2, 3]
+
+    with pytest.raises(rxd.RxDException):
+        nodes.diff = [4, 5]
+    assert nodes.diff == [1, 2, 3]
+
+
+def test_nodelist_diff_3d(neuron_nosave_instance):
+    h, rxd, _ = neuron_nosave_instance
+    sec = h.Section()
+    sec.L = 5
+    sec.diam = 2
+    rxd.set_solve_type(dimension=3)
+    cyt = rxd.Region([sec], dx=0.75)
+    species = rxd.Species(cyt, d=1)
+    h.finitialize()
+    nodes = species.nodes
+
+    nodes[-1:].diff = [(2, 3, 4)]
+    values = nodes.diff
+    assert list(values[0]) == [1, 1, 1]
+    assert list(values[-1]) == [2, 3, 4]
+    values[-1][0] = 5
+    assert list(nodes[-1].d) == [2, 3, 4]
+
+
+def test_nodelist_diff_extracellular(neuron_nosave_instance):
+    h, rxd, _ = neuron_nosave_instance
+    ecs = rxd.Extracellular(-10, -10, -10, 10, 10, 10, dx=10)
+    species = rxd.Species(ecs, d=1)
+    nodes = species.nodes
+
+    with pytest.warns(UserWarning, match="whole extracellular grid"):
+        nodes[:1].diff = 2
+    assert nodes.diff == [2] * len(nodes)
+    with pytest.warns(UserWarning, match="whole extracellular grid"):
+        nodes[:1].diff = [numpy.array([2, 3, 4])]
+    assert list(nodes[-1].d) == [2, 3, 4]
+
+
 def test_only_nodes(neuron_instance):
     """Test to make sure node lists only contain nodes"""
 

@@ -1593,7 +1593,7 @@ class _ExtracellularSpecies(_SpeciesMathable):
     @d.setter
     def d(self, value):
         self._isalive()
-        if self._d != value:
+        if not numpy.array_equal(self._d, value):
             self._d = value
             if hasattr(value, "__len__"):
                 set_diffusion(0, self._grid_id, numpy.array(value, dtype=float), 1)
