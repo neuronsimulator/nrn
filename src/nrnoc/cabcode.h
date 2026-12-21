@@ -22,14 +22,14 @@ void oc_restore_cabcode(int* a1, int* a2);
 void nrn_initcode();
 void nrn_pushsec(Section*);
 Object* nrn_sec2cell(Section* sec);
+void nrn_sec2cell_release(Object* cell);
 int nrn_sec2cell_equals(Section* sec, Object* obj);
 void new_sections(Object* ob, Symbol* sym, hoc_Item** pitm, int size);
 Section* section_new(Symbol* sym);
 
-#if USE_PYTHON
 struct NPySecObj;
+Section* section_new_owned(void* owner);
 Section* nrnpy_newsection(NPySecObj*);
-#endif
 
 int arc0at0(Section*);
 double nrn_ra(Section*);

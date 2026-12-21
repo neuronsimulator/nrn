@@ -23,7 +23,6 @@ static Name2CellorSec n2cs;
 #define hoc_acterror(a, b) printf("%s %s\n", a, b)
 
 static void activate() {
-#if USE_PYTHON
     if (!activated) {
         // printf("first activation\n");
         activated = true;
@@ -36,7 +35,6 @@ static void activate() {
             }
         }
     }
-#endif
 }
 
 Section* nrnpy_pysecname2sec(const char* name) {  // could be Cell part or Sec
@@ -69,6 +67,7 @@ Section* nrnpy_pysecname2sec(const char* name) {  // could be Cell part or Sec
                 hoc_acterror(
                     name,
                     " is an overloaded second part name for multiple sections created in python");
+                return NULL;
             }
             nrn_parsing_pysec_ = NULL; /* done */
             assert(search->second.first == SECTYPE);
@@ -154,15 +153,18 @@ void n2cs_add(Name2CellorSec& n2cs, std::string cname, std::string sname, Sectio
     }
 }
 
+// Names the _pysec lookup holds: not an unnamed section's __nrnsec_0x...,
+// not a name with '<' (a Python repr), and not empty (a deleted section).
+static bool in_pysec_lookup(const std::string& name) {
+    return !name.empty() && name.find("__nrnsec_0x", 0) != 0 && name.find('<') == name.npos;
+}
+
 void nrnpy_pysecname2sec_add(Section* sec) {
     if (!activated) {
         return;
     }
     std::string n(secname(sec));
-    if (n.find("__nrnsec_0x", 0) == 0) {
-        return;
-    }
-    if (n.find("<", 0) != n.npos) {
+    if (!in_pysec_lookup(n)) {
         return;
     }
     // printf("nrnpy_pysecname2sec_add %s\n", secname(sec));
@@ -176,8 +178,29 @@ void nrnpy_pysecname2sec_add(Section* sec) {
     }
 }
 
-static bool decrement(CellorSec& cs) {
+// A section named name other than gone, which is going: an overloaded name
+// keeps a count of its sections, not the sections.
+static Section* other_with_name(const std::string& name, Section* gone) {
+    hoc_Item* qsec;
+    ITERATE(qsec, section_list) {
+        Section* sec = hocSEC(qsec);
+        if (sec != gone && sec->prop && sec->prop->dparam[PROP_PY_INDEX].get<void*>() &&
+            name == secname(sec)) {
+            return sec;
+        }
+    }
+    return nullptr;
+}
+
+// gone, one of the sections of an overloaded name, is going. When one is left
+// the name is that section's again. Returns true if none is left.
+static bool decrement(CellorSec& cs, const std::string& name, Section* gone) {
     cs.second = (void*) ((size_t) cs.second - 1);
+    if ((size_t) cs.second == 1) {
+        if (Section* sec = other_with_name(name, gone)) {
+            cs = CellorSec(SECTYPE, sec);
+        }
+    }
     return cs.second ? false : true;
 }
 
@@ -187,7 +210,9 @@ void nrnpy_pysecname2sec_remove(Section* sec) {
     }
     std::string name(secname(sec));
     // printf("remove %s\n", name.c_str());
-    if (name[0] == '<') {
+    // A section already deleted has no name: delete_section removed it while
+    // it still had one.
+    if (!in_pysec_lookup(name)) {
         return;
     }
 
@@ -213,7 +238,7 @@ void nrnpy_pysecname2sec_remove(Section* sec) {
                 }
             } else {
                 assert(css.first == OVERLOADCOUNT);
-                if (decrement(css)) {
+                if (decrement(css, name, sec)) {
                     n2s->erase(its);
                     if (n2s->empty()) {
                         delete n2s;
@@ -232,7 +257,7 @@ void nrnpy_pysecname2sec_remove(Section* sec) {
         if (cs.first == SECTYPE) {
             n2cs.erase(it);
         } else if (cs.first == OVERLOADCOUNT) {
-            if (decrement(cs)) {
+            if (decrement(cs, name, sec)) {
                 n2cs.erase(it);
             }
         } else {
