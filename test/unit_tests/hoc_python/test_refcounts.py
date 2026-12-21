@@ -1,6 +1,7 @@
 from neuron import h, nrn
 import gc
 import sys
+import weakref
 
 version_info = sys.version_info
 major_minor = version_info.major * 100 + version_info.minor
@@ -66,3 +67,62 @@ def test_seg_from_sec_x_ref_hocpy():
     h('soma_is_valid=section_exists("soma")')
     assert h.n_sections == 1
     assert h.soma_is_valid
+
+
+def test_netcon_celllist_no_refcount_leak():
+    """Verify precelllist, postcelllist, and CVode.netconlist do not leak Python cells (#1760)."""
+    cv = h.CVode()
+
+    class Cell:
+        def __init__(self):
+            self.soma = h.Section(name="soma", cell=self)
+
+    c1 = Cell()
+    c2 = Cell()
+    w1 = weakref.ref(c1)
+    w2 = weakref.ref(c2)
+
+    syn = h.ExpSyn(c2.soma(0.5))
+    nc = h.NetCon(c1.soma(0.5)._ref_v, syn, sec=c1.soma)
+
+    r1_before = sys.getrefcount(c1)
+    r2_before = sys.getrefcount(c2)
+
+    for _ in range(10):
+        assert list(nc.precelllist()) == [nc]
+        assert list(nc.postcelllist()) == [nc]
+        assert nc in list(cv.netconlist("", "", ""))
+
+    assert sys.getrefcount(c1) == r1_before
+    assert sys.getrefcount(c2) == r2_before
+
+    del nc, syn, c1, c2
+    gc.collect()
+    assert w1() is None
+    assert w2() is None
+
+
+def test_netcon_celllist_hoc_cell():
+    """Verify precelllist, postcelllist, and CVode.netconlist preserve live HOC cells."""
+    cv = h.CVode()
+    h(
+        """
+    begintemplate RefTestHCell
+    public soma
+    create soma
+    proc init() { create soma }
+    endtemplate RefTestHCell
+    """
+    )
+
+    hc1 = h.RefTestHCell()
+    hc2 = h.RefTestHCell()
+    syn = h.ExpSyn(hc2.soma(0.5))
+    nc = h.NetCon(hc1.soma(0.5)._ref_v, syn, sec=hc1.soma)
+
+    for _ in range(5):
+        assert list(nc.precelllist()) == [nc]
+        assert list(nc.postcelllist()) == [nc]
+        assert nc in list(cv.netconlist(hc1, "", ""))
+        assert nc in list(cv.netconlist("", hc2, ""))
+        assert nc in list(cv.netconlist("", "", ""))
