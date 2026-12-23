@@ -336,7 +336,7 @@ cdef tuple _process_regular_source(object source, double dx, dict soma_secs, dic
     for sec in source:
         # TODO: make this more general (support for 3D contour outline)
         if sec.hoc_internal_name() in neuron._sec_db:
-            is_stack, x, y, z, x0, y0, z0, pts3d = neuron._sec_db[sec.hoc_internal_name()]
+            is_stack, x, y, z, x0, y0, z0, pts3d, _ = neuron._sec_db[sec.hoc_internal_name()]
             if not is_stack:
                 shift = []
                 for i, (orig_x, orig_y, orig_z) in zip([0, sec.n3d()-1], pts3d):
