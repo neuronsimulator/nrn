@@ -157,6 +157,27 @@ def test6():
     locals()
 
 
+def test7():
+    print("test7")
+    s = h.Section()
+    s.insert("sdata")
+    seg = s(0.5)
+    m = seg.sdata
+    m.a = 1.0
+    s.uninsert("sdata")
+    s.insert("sdata")
+    new = seg.sdata
+    new.a = 2.0
+    # m refers to the mechanism instance that was uninserted, so neither
+    # reading nor writing through it may reach the new instance.
+    expect_err("m.a")
+    expect_err("m.a = 99.0")
+    expect_err("m._ref_a")
+    assert new.a == 2.0
+    del s, seg, m, new
+    locals()
+
+
 if __name__ == "__main__":
     test1()
     test2()
@@ -164,4 +185,5 @@ if __name__ == "__main__":
     test4()
     test5()
     test6()
+    test7()
     h.topology()

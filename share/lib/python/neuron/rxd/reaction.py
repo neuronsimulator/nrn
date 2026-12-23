@@ -278,6 +278,9 @@ class Reaction(GeneralizedReaction):
         # nothing to do since NEVER a membrane flux
         pass
 
+    def _evaluate(self, location, instruction):
+        return self._rate_arithmeticed._evaluate(location, instruction)
+
     def ast(self, regions=None):
         """Provide an AST representation of the reactions.
 

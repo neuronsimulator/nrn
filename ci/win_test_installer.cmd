@@ -16,26 +16,30 @@ echo %NEURONHOME%
 :: If so, try again to generate it. No wait required like previous strategies, we rely on testing entropy from this point on.
 if not exist association.hoc.out (start /wait /REALTIME %cd%\ci\association.hoc)
 
-:: test all pythons (versioned interfaces, CPython 3.11-3.14)
+:: test all pythons (versioned interfaces, CPython 3.11-3.15)
 C:\Python311\python -c "import neuron; neuron.test()" || set "errorfound=y"
 C:\Python312\python -c "import neuron; neuron.test()" || set "errorfound=y"
 C:\Python313\python -c "import neuron; neuron.test()" || set "errorfound=y"
 C:\Python314\python -c "import neuron; neuron.test()" || set "errorfound=y"
+C:\Python315\python -c "import neuron; neuron.test()" || set "errorfound=y"
 
 :: install oldest supported numpy
 C:\Python311\python.exe -m pip install -r packaging/python/oldest_numpy_requirements.txt || goto :error
 C:\Python312\python.exe -m pip install -r packaging/python/oldest_numpy_requirements.txt || goto :error
 C:\Python313\python.exe -m pip install -r packaging/python/oldest_numpy_requirements.txt || goto :error
 C:\Python314\python.exe -m pip install -r packaging/python/oldest_numpy_requirements.txt || goto :error
+C:\Python315\python.exe -m pip install -r packaging/python/oldest_numpy_requirements.txt || goto :error
 
 :: test all pythons again
 C:\Python311\python -c "import neuron; neuron.test()" || set "errorfound=y"
 C:\Python312\python -c "import neuron; neuron.test()" || set "errorfound=y"
 C:\Python313\python -c "import neuron; neuron.test()" || set "errorfound=y"
 C:\Python314\python -c "import neuron; neuron.test()" || set "errorfound=y"
+C:\Python315\python -c "import neuron; neuron.test()" || set "errorfound=y"
 
 :: run also using whatever is system python
-python -m pip install "numpy<=2.2.3"
+:: The last PrependPath installer wins. Markers keep numpy<=2.2.3 off 3.14 and 3.15.
+python -m pip install "numpy<=2.2.3;python_version<'3.14'" "numpy>=2.3.2,<=2.3.3;python_version=='3.14'" "numpy>=2.5.2,<=2.5.4;python_version>='3.15'"
 python --version
 python -c "import neuron; neuron.test()" || set "errorfound=y"
 
