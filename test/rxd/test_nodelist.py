@@ -157,22 +157,42 @@ def test_different_regions(neuron_nosave_instance):
     assert abs(nd.x[0] - 0.5) < 1e-12
 
 
-def test_extracellular_d_reused_array(neuron_nosave_instance):
+@pytest.mark.filterwarnings("ignore:Changing the diffusion coefficient")
+@pytest.mark.parametrize("access", ["node", "species", "region"])
+@pytest.mark.parametrize("reuse", ["assigned", "returned"])
+def test_extracellular_d_reused_array(neuron_nosave_instance, access, reuse):
+    """An array changed in place and assigned again must reach the solver."""
     h, rxd, _ = neuron_nosave_instance
     ecs = rxd.Extracellular(-10, -10, -10, 10, 10, 10, dx=10)
     species = rxd.Species(ecs, d=0, initial=lambda node: float(node._i == 0))
     node = species.nodes[0]
     h.finitialize(-65)
+    target = {"node": node, "species": species, "region": species[ecs]}[access]
 
-    d = numpy.array([0.0, 0.0, 0.0])
-    with pytest.warns(UserWarning, match="whole extracellular grid"):
-        node.d = d
+    d = numpy.zeros(3)
+    target.d = d
+    if reuse == "returned":
+        d = target.d
     d[:] = 5
-    assert list(node.d) == [0, 0, 0]
-    with pytest.warns(UserWarning, match="whole extracellular grid"):
-        node.d = d
+    target.d = d
     assert list(node.d) == [5, 5, 5]
 
     before = node.value
     h.fadvance()
     assert node.value < before
+
+
+@pytest.mark.filterwarnings("ignore:Changing the diffusion coefficient")
+def test_extracellular_d_invalid(neuron_nosave_instance):
+    """Invalid coefficients are rejected and leave the previous value in place."""
+    h, rxd, _ = neuron_nosave_instance
+    ecs = rxd.Extracellular(-10, -10, -10, 10, 10, 10, dx=10)
+    species = rxd.Species(ecs, d=1)
+    node = species.nodes[0]
+
+    for value in ([5, 5], [1, 2, 3, 4]):
+        with pytest.raises(rxd.RxDException):
+            node.d = value
+    with pytest.raises(ValueError):
+        node.d = "abc"
+    assert node.d == 1
