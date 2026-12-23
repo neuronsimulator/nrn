@@ -671,6 +671,7 @@ class _Product:
             else:
                 rhs = Name(String(self._b))
             return ParenBinaryExpression(lhs, BinaryOp.BOP_MULTIPLICATION, rhs)
+
     def _evaluate(self, location, instruction):
         return self._a._evaluate(location, instruction) * self._b._evaluate(
             location, instruction
@@ -753,6 +754,7 @@ class _Quotient:
             else:
                 rhs = Name(String(self._b))
             return ParenBinaryExpression(lhs, BinaryOp.BOP_DIVISION, rhs)
+
     def _evaluate(self, location, instruction):
         return self._a._evaluate(location, instruction) / self._b._evaluate(
             location, instruction
@@ -1149,6 +1151,7 @@ class Vm(_Arithmeticed, object):
         def ast(self, region=None, use_react_var=False):
             if _ast_config["nmodl_support"]:
                 return VarName(Name(String("v")), None, None)
+
         def _evaluate(_, location, instruction):
             _, sec, x = location
             return sec(x).v
