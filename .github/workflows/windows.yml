@@ -47,7 +47,7 @@ jobs:
         fetch-tags: true  # Ensures tags are available for git describe
 
     - name: Update submodules
-      run: git submodule update --init --recursive
+      run: git submodule update --init --recursive --depth 1
       shell: powershell
       working-directory: ${{runner.workspace}}\nrn
 

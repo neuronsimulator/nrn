@@ -55,7 +55,7 @@ jobs:
           fetch-tags: true  # Ensures tags are available for git describe
 
       - name: Update submodules
-        run: git submodule update --init --recursive
+        run: git submodule update --init --recursive ${{ inputs.clone_depth != '0' && format('--depth {0}', inputs.clone_depth) || '' }}
 
       - name: Setup host Python for cibuildwheel (Windows)
         if: runner.os == 'Windows'
