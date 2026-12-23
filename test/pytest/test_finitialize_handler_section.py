@@ -47,3 +47,29 @@ def test_raising_finitialize_handler_can_collect_a_section(handler_type):
     assert alive(0.5).v == -65
     h.fadvance()
     h.delete_section(sec=alive)
+
+
+@pytest.mark.parametrize("handler_type", [3, 0, 1, 2], ids=lambda t: f"type{t}")
+def test_finitialize_handler_can_delete_a_section_and_return(handler_type):
+    """A handler that deletes a section and returns must leave a usable model.
+
+    Types 0 and 1 are followed by a sort that walks NrnThread._v_node. Those
+    pointers are stale until the thread lists are rebuilt.
+    """
+    victim_name = f"victim_ret{handler_type}"
+    victim = h.Section(name=victim_name)
+    alive = h.Section(name=f"alive_ret{handler_type}")
+
+    def callback():
+        h.delete_section(sec=victim)
+
+    fih = h.FInitializeHandler(handler_type, callback)
+    try:
+        h.finitialize(-65)
+        assert victim_name not in _section_names()
+        assert alive(0.5).v == -65
+        h.fadvance()
+    finally:
+        del fih
+        if any(sec == alive for sec in h.allsec()):
+            h.delete_section(sec=alive)

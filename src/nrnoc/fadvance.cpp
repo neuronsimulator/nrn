@@ -813,8 +813,10 @@ void nrn_finitialize(int setv, double v) {
     verify_structure();
     // Drop the sorted token around handler types 0, 1, and 2. Formatting a
     // Python exception there can collect a section, and owning_identifier::destroy
-    // aborts if it erases a node while this token is still held. Sort again
-    // before the code that follows type 0 and type 1.
+    // aborts if it erases a node while this token is still held. A handler that
+    // instead deletes a section and returns leaves NrnThread._v_node stale.
+    // Rebuild before the sort that follows type 0 and type 1, which walks those
+    // pointers. Sort again before the code that follows.
     {
         auto const sorted_token = nrn_ensure_model_data_are_sorted();
 #if ELIMINATE_T_ROUNDOFF
@@ -860,6 +862,9 @@ void nrn_finitialize(int setv, double v) {
 #endif
     }
     nrn_fihexec(0); /* after v is set but before INITIAL blocks are called*/
+    if (tree_changed || v_structure_change || diam_changed) {
+        verify_structure();
+    }
     {
         auto const sorted_token = nrn_ensure_model_data_are_sorted();
         for (i = 0; i < nrn_nthread; ++i) {
@@ -910,6 +915,9 @@ void nrn_finitialize(int setv, double v) {
         }
     }
     nrn_fihexec(1); /* after INITIAL blocks, before fcurrent*/
+    if (tree_changed || v_structure_change || diam_changed) {
+        verify_structure();
+    }
     {
         auto const sorted_token = nrn_ensure_model_data_are_sorted();
         for (i = 0; i < nrn_nthread; ++i) {
