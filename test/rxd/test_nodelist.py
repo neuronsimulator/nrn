@@ -155,3 +155,24 @@ def test_different_regions(neuron_nosave_instance):
     k = rxd.Species([ecs, cyt], name="k", charge=1)
     nd = k.nodes(sec)
     assert abs(nd.x[0] - 0.5) < 1e-12
+
+
+def test_extracellular_d_reused_array(neuron_nosave_instance):
+    h, rxd, _ = neuron_nosave_instance
+    ecs = rxd.Extracellular(-10, -10, -10, 10, 10, 10, dx=10)
+    species = rxd.Species(ecs, d=0, initial=lambda node: float(node._i == 0))
+    node = species.nodes[0]
+    h.finitialize(-65)
+
+    d = numpy.array([0.0, 0.0, 0.0])
+    with pytest.warns(UserWarning, match="whole extracellular grid"):
+        node.d = d
+    d[:] = 5
+    assert list(node.d) == [0, 0, 0]
+    with pytest.warns(UserWarning, match="whole extracellular grid"):
+        node.d = d
+    assert list(node.d) == [5, 5, 5]
+
+    before = node.value
+    h.fadvance()
+    assert node.value < before

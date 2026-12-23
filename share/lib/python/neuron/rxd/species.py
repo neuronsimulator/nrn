@@ -1,5 +1,6 @@
 from .rxdmath import _Arithmeticed
 import weakref
+from copy import copy
 from .section1d import Section1D
 from neuron import h, nrn_dll_sym
 from . import node, nodelist, rxdmath, region
@@ -1588,13 +1589,15 @@ class _ExtracellularSpecies(_SpeciesMathable):
     @property
     def d(self):
         self._isalive()
-        return self._d
+        return copy(self._d)
 
     @d.setter
     def d(self, value):
         self._isalive()
         if not numpy.array_equal(self._d, value):
-            self._d = value
+            # Copy so that in-place changes to the caller's array are not mistaken
+            # for coefficients that have already been passed to the solver.
+            self._d = copy(value)
             if hasattr(value, "__len__"):
                 set_diffusion(0, self._grid_id, numpy.array(value, dtype=float), 1)
             else:
