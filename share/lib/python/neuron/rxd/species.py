@@ -1,5 +1,6 @@
 from .rxdmath import _Arithmeticed
 import weakref
+from copy import copy
 from .section1d import Section1D
 from neuron import h, nrn_dll_sym
 from . import node, nodelist, rxdmath, region
@@ -512,7 +513,7 @@ class SpeciesOnExtracellular(_SpeciesMathable):
 
     @property
     def d(self):
-        return self._extracellular()._d
+        return self._extracellular().d
 
     @d.setter
     def d(self, value: float) -> None:
@@ -1588,17 +1589,20 @@ class _ExtracellularSpecies(_SpeciesMathable):
     @property
     def d(self):
         self._isalive()
-        return self._d
+        return copy(self._d)
 
     @d.setter
     def d(self, value):
         self._isalive()
-        if self._d != value:
-            self._d = value
-            if hasattr(value, "__len__"):
-                set_diffusion(0, self._grid_id, numpy.array(value, dtype=float), 1)
-            else:
-                set_diffusion(0, self._grid_id, numpy.repeat(float(value), 3), 1)
+        dc = numpy.array(value, dtype=float)
+        if dc.shape not in ((), (3,)):
+            raise RxDException(
+                f"Diffusion coefficient {value} is invalid. A single value D or a tuple of 3 values (Dx,Dy,Dz) is required for the diffusion coefficient."
+            )
+        # Always update the solver: comparing with the previous value would miss
+        # in-place changes to an array that was already assigned.
+        set_diffusion(0, self._grid_id, dc * numpy.ones(3), 1)
+        self._d = copy(value)
 
 
 # TODO: make sure that we can make this work where things diffuse across the
