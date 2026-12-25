@@ -183,19 +183,21 @@ macro(nrn_install_dir_symlink source_dir symlink_dir)
   # ~~~
   set(code
       [[
+    # `cmake --install --prefix` accepts a path relative to the working directory
+    get_filename_component(abs_install_prefix "${CMAKE_INSTALL_PREFIX}" ABSOLUTE)
     execute_process(
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_INSTALL_PREFIX}/@parent_symlink_dir@"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${abs_install_prefix}/@parent_symlink_dir@"
       COMMAND_ECHO STDOUT
     )
     if(IS_ABSOLUTE "@src_dir@")
       set(abs_source_dir "@src_dir@")
     else()
-      file(TO_CMAKE_PATH "${CMAKE_INSTALL_PREFIX}/@src_dir@" abs_source_dir)
+      file(TO_CMAKE_PATH "${abs_install_prefix}/@src_dir@" abs_source_dir)
     endif()
     if(IS_ABSOLUTE "@link_dir@")
       set(abs_symlink_dir "@link_dir@")
     else()
-      file(TO_CMAKE_PATH "${CMAKE_INSTALL_PREFIX}/@link_dir@" abs_symlink_dir)
+      file(TO_CMAKE_PATH "${abs_install_prefix}/@link_dir@" abs_symlink_dir)
     endif()
     # Compute relative path from symlink's parent to source
     get_filename_component(abs_parent_symlink_dir "${abs_symlink_dir}" DIRECTORY)
