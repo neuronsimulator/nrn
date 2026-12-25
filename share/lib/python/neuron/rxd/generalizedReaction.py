@@ -379,16 +379,20 @@ class GeneralizedReaction(object):
                 ] + [areas / volumes[di] / molecules_per_mM_um3 for di in dests_indices]
             # TODO: check for multicompartment reaction within the ECS
             elif sources_ecs and not dests_ecs:
+                # only using the first dests_indices for scaling ECS sources
+                # each dest must be in same location so give the same alpha
                 self._mult = [
                     -areas
                     / (
                         numpy.prod(s()._extracellular()._dx)
-                        * s().alpha_by_location(xyz_by_index(di))
+                        * s().alpha_by_location(xyz_by_index(dests_indices[0]))
                     )
                     / molecules_per_mM_um3
-                    for s, di in zip(sources_ecs, dests_indices)
+                    for s in sources_ecs
                 ] + [areas / volumes[di] / molecules_per_mM_um3 for di in dests_indices]
             elif not sources_ecs and dests_ecs:
+                # only using the first sources_indices for scaling ECS dests
+                # each source must be in same location so give the same alpha
                 self._mult = [
                     -areas / volumes[si] / molecules_per_mM_um3
                     for si in sources_indices
@@ -396,10 +400,10 @@ class GeneralizedReaction(object):
                     areas
                     / (
                         numpy.prod(s()._extracellular()._dx)
-                        * s().alpha_by_location(xyz_by_index(si))
+                        * s().alpha_by_location(xyz_by_index(sources_indices[0]))
                     )
                     / molecules_per_mM_um3
-                    for s, si in zip(dests_ecs, sources_indices)
+                    for s in dests_ecs
                 ]
             elif self._trans_membrane:
                 # An ecs <-> ecs reaction that use the membrane area and intracellular concentration in the rates
@@ -462,24 +466,6 @@ class GeneralizedReaction(object):
             )
         self._mult = _numpy_array(self._mult)
         self._update_jac_cache()
-
-    def _evaluate(self, states):
-        """returns: (list of lists (lol) of increase indices, lol of decr indices, list of changes)"""
-        args = self._get_args(states)
-        if args is None:
-            return ([], [], [])
-        return self._evaluate_args(args)
-
-    def _evaluate_args(self, args):
-        return (self._indices, self._mult, self._rate(*args))
-
-    def _get_memb_flux(self, states):
-        if self._membrane_flux:
-            # TODO: refactor the inside of _evaluate so can construct args in a separate function and just get self._rate() result
-            rates = self._evaluate(states)[2]
-            return self._memb_scales * rates
-        else:
-            return []
 
     def _update_jac_cache(self):
         self._mult_extended = self._mult

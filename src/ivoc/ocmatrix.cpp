@@ -110,7 +110,7 @@ void OcFullMatrix::bcopy(Matrix* out, int i0, int j0, int n0, int m0, int i1, in
 }
 
 void OcFullMatrix::transpose(Matrix* out) {
-    if (out->full()->m_ == m_) {
+    if (out == this) {
         m_.transposeInPlace();
     } else {
         out->full()->m_ = m_.transpose();
@@ -279,8 +279,9 @@ void OcSparseMatrix::mulv(Vect* vin, Vect* vout) const {
 
 void OcSparseMatrix::solv(Vect* in, Vect* out, bool use_lu) {
     if (!lu_ || !use_lu || lu_->rows() != m_.rows()) {
-        m_.makeCompressed();
-        lu_ = std::make_unique<Eigen::SparseLU<decltype(m_)>>(m_);
+        Eigen::SparseMatrix<double> matrix = m_;
+        matrix.makeCompressed();
+        lu_ = std::make_unique<Eigen::SparseLU<Eigen::SparseMatrix<double>>>(matrix);
     }
     auto v1 = Vect2VEC(in);
     auto v2 = Vect2VEC(out);

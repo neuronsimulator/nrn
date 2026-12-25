@@ -18,6 +18,7 @@ Sphinx / website entry point: [docs/install/ci_deps.md](../../docs/install/ci_de
 | `check-upstream.sh` | Report when upstream no longer matches the pin |
 | `publish.sh` | Upload local scratch files to **nrn-ci-deps** Releases |
 | `install_mpich_noble.sh` | Ubuntu 24.04 wheel-test helper (first consumer) |
+| `install_macos15_intel_bottles.sh` | macOS 15 Intel (x86_64) Homebrew bottles. Not used on arm64 |
 
 ## `managed: true|false`
 
@@ -77,16 +78,16 @@ There is no automatic upgrade. `check-upstream.sh` is awareness only.
 Hosted on **nrn-ci-deps** release **`ci-deps-v1`**:
 
 - `mpich_4.2.0-5.1_{amd64,arm64}.deb` + `libmpich12_4.2.0-5.1_{amd64,arm64}.deb` — Ubuntu 24.04 wheel tests (LP#2072338); `install_mpich_noble.sh` selects by `dpkg --print-architecture`
-- `ncurses-6.4.tar.gz`, `readline-8.3.tar.gz` — Mac static readline (`build_static_readline_osx.bash`)
-- `readline-7.0.tar.gz`, `ncurses-6.4.tar.gz` — manylinux wheel image (`packaging/python/Dockerfile`)
+- `ncurses-6.4.tar.gz` — Mac static termcap (`build_static_ncurses_osx.bash`) and the manylinux wheel image (`packaging/python/Dockerfile`). Wheels fetch BSD libedit.
 - `automake-1.16.5.tar.xz` — Ubuntu MUSIC path in `neuron-ci.yml`
+- macOS 15 Intel Homebrew bottles (`gcc--16.2.0.sequoia.bottle.tar.gz`, MPICH, Open MPI, automake 1.18.1, and the rest of that closure) plus the sibling `.bottle.json` tabs. `install_macos15_intel_bottles.sh` pours them on x86_64 only (GitHub `macos-15-intel` and Azure `MacOSWheels`). arm64 stays on `brew install`. Current automake has no Intel bottle. The static ncurses 6.4 source pin is a different asset (`ncurses-6.4-src`).
 
 ## Related but not yet managed (`managed: false`)
 
-- Azure secure files: `readline7.0-ncurses6.4.tar.gz`, `mpt_headears.2.21.tar.gz`
+- Azure secure file `mpt_headears.2.21.tar.gz` (Linux wheel MPI headers). `readline7.0-ncurses6.4.tar.gz` is no longer downloaded; macOS wheels build ncurses with `build_static_ncurses_osx.bash`.
 - python.org installers (large)
 - Windows NSIS / MS-MPI installers
-- apt / brew / pip (package managers — different strategy)
+- apt / brew / pip on hosts that still publish bottles. macos-15-intel is the exception: Homebrew no longer publishes x86_64 Sequoia bottles, so that runner pours the pins above instead of `brew install` (which would compile GCC)
 
 ## MPI coverage note
 

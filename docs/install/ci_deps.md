@@ -46,6 +46,10 @@ NRN_CI_DEPS_SOURCE=release ci/deps/fetch.sh mpich-noble-4.2.0-5.1 /tmp/out
 # (selects amd64 or arm64 debs via dpkg --print-architecture)
 ci/deps/install_mpich_noble.sh
 
+# macOS 15 Intel runner only (Darwin x86_64). Refuses other platforms.
+# --with-ccache is the neuron-ci extra (ccache and coreutils).
+ci/deps/install_macos15_intel_bottles.sh
+
 # Compare pins to upstream (awareness only; does not auto-upgrade)
 ci/deps/check-upstream.sh mpich-noble-4.2.0-5.1
 # ci/deps/check-upstream.sh mpich-noble-4.2.0-5.1-arm64
@@ -66,8 +70,9 @@ On **nrn-ci-deps** release **`ci-deps-v1`**:
 
 - Ubuntu 24.04 MPICH packages for wheel tests (LP#2072338), **amd64 and arm64**
 
-- GNU **ncurses** / **readline** sources for Mac static readline and the manylinux Dockerfile
+- GNU **ncurses** sources for the Mac static termcap and the manylinux Dockerfile. Wheels fetch BSD libedit; GNU readline tarballs are not used.
 - **automake** 1.16.5 for the Ubuntu MUSIC job in `neuron-ci`
+- macOS 15 Intel Homebrew bottles (GCC, MPICH, Open MPI, automake 1.18.1, and the formulae that install would otherwise compile) and their bottle-tab JSON files. `wheels-template.yml`, `neuron-ci.yml`, and the x86_64 `MacOSWheels` job in `azure-pipelines.yml` pour them. arm64 macOS still uses `brew install`. This is separate from the static ncurses 6.4 source pin.
 
 Other MANIFEST rows stay `managed: false` until promoted the same way.
 
