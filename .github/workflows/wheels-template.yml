@@ -47,9 +47,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.commit }}
-          submodules: recursive
+          # Recursive fetch runs inside checkout, while the workflow token is
+          # still set. A fork pull request can 403 on a public submodule URL.
+          submodules: false
+          persist-credentials: false
           fetch-depth: ${{ inputs.clone_depth }}
           fetch-tags: true  # Ensures tags are available for git describe
+
+      - name: Update submodules
+        run: git submodule update --init --recursive ${{ inputs.clone_depth != '0' && format('--depth {0}', inputs.clone_depth) || '' }}
 
       - name: Setup host Python for cibuildwheel (Windows)
         if: runner.os == 'Windows'
@@ -103,19 +109,109 @@ jobs:
             echo "command failed after 3 tries: $*"
             return 1
           }
-          brew_retry brew install --cask xquartz
-          brew uninstall cmake || echo "CMake was not pre-installed"
-          brew_retry brew install flex bison cmake mpich ninja
-          brew unlink mpich || echo "mpich was not linked"
-          brew_retry brew install openmpi
-          # Install newer version of Bash on MacOS
-          brew_retry brew install bash
+          # Pour a bottle. A dependency with no Intel bottle (cmake, fmt) must
+          # not be compiled: install this formula with --ignore-dependencies.
+          # Refuse when this formula itself has no bottle.
+          brew_pour_only() {
+            local formula dry log verdict
+            for formula in "$@"; do
+              if brew list --versions "$formula" >/dev/null 2>&1; then
+                echo "${formula} already installed; not upgrading"
+                continue
+              fi
+              if ! dry="$(brew install --dry-run "$formula" 2>&1)"; then
+                echo "dry-run failed for ${formula}" >&2
+                printf '%s\n' "$dry" >&2
+                return 1
+              fi
+              verdict="$(printf '%s\n' "$dry" | FORMULA="$formula" python3 -c 'import os,re,sys,textwrap; exec(textwrap.dedent("""
+                import os, re, sys
+                formula = os.environ["FORMULA"]
+                text = re.sub(chr(27) + chr(92) + "[(?:[0-9];?)*m", "", sys.stdin.read())
+                names = []
+                src = False
+                for line in text.splitlines():
+                    if "would build from source" in line.lower():
+                        src = True
+                        continue
+                    if not src:
+                        continue
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("==>") or stripped.startswith("This is a Tier"):
+                        break
+                    names.append(stripped.split()[0])
+                print("source" if formula in names else "bottle")
+                """))')"
+              if [[ "$verdict" == "source" ]]; then
+                echo "refusing to build ${formula} from source" >&2
+                printf '%s\n' "$dry" >&2
+                return 1
+              fi
+              if [[ "$verdict" != "bottle" ]]; then
+                echo "could not read the dry-run for ${formula}" >&2
+                return 1
+              fi
+              log="$(mktemp)"
+              if grep -E -i -q 'from source' <<<"$dry"; then
+                echo "${formula} has a bottle; skipping dependencies that would build from source"
+                if ! brew install --ignore-dependencies "$formula" >"$log" 2>&1; then
+                  cat "$log" >&2
+                  rm -f "$log"
+                  return 1
+                fi
+              else
+                if ! brew install "$formula" >"$log" 2>&1; then
+                  cat "$log" >&2
+                  rm -f "$log"
+                  return 1
+                fi
+              fi
+              if grep -E -q 'from source|==> make |==> \./configure|==> cmake ' "$log"; then
+                cat "$log" >&2
+                echo "refusing to continue: ${formula} built from source" >&2
+                rm -f "$log"
+                return 1
+              fi
+              if ! grep -q 'Pouring ' "$log"; then
+                cat "$log" >&2
+                echo "${formula} install did not pour a bottle" >&2
+                rm -f "$log"
+                return 1
+              fi
+              cat "$log"
+              rm -f "$log"
+            done
+          }
+          if [[ "${{ inputs.platform }}" == "macos-15-intel" ]]; then
+            # Sequoia Intel no longer has Homebrew bottles. Do not brew install
+            # gcc, mpich, openmpi, flex, bash, or libomp: those compile GCC.
+            # Leave the runner CMake and Ninja in place.
+            export HOMEBREW_NO_AUTO_UPDATE=1
+            export HOMEBREW_NO_INSTALL_UPGRADE=1
+            export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+            brew_retry brew install --cask xquartz
+            brew_pour_only bison ninja
+            bash ci/deps/install_macos15_intel_bottles.sh
+          else
+            brew_retry brew install --cask xquartz
+            brew uninstall cmake || echo "CMake was not pre-installed"
+            brew_retry brew install flex bison cmake mpich ninja
+            brew unlink mpich || echo "mpich was not linked"
+            brew_retry brew install openmpi
+            # Install newer version of Bash on MacOS
+            brew_retry brew install bash
+          fi
           # For debugging
           bash --version
           cmake --version
 
-          # Handle libomp: ensure it's installed (no longer pre-installed on recent macos-15 runners)
+          # Handle libomp: ensure it's installed (no longer pre-installed on recent macos-15 runners).
+          # Intel already poured the pinned bottle above; do not brew install libomp there.
           if ! brew list --versions libomp >/dev/null 2>&1; then
+            if [[ "${{ inputs.platform }}" == "macos-15-intel" ]]; then
+              echo "libomp missing after pinned bottle install" >&2
+              exit 1
+            fi
             echo "libomp not found --> installing"
             brew_retry brew install libomp
           else
