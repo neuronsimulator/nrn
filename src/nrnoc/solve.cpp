@@ -573,8 +573,24 @@ Node::~Node() {
 #endif
 }
 
+// Nonzero while a section's nodes are freed or allocated. Both can run code (a
+// Python finalizer, a mechanism's init), and nrn_double_handle_new gives it NULL
+// for every node: pnode has gaps, and a child's 0 end can be a freed node.
+int nrn_nodes_changing{};
+namespace {
+struct NodesChanging {
+    NodesChanging() {
+        ++nrn_nodes_changing;
+    }
+    ~NodesChanging() {
+        --nrn_nodes_changing;
+    }
+};
+}  // namespace
+
 // this is delete[]...apart from the order?
 void node_destruct(Node** pnode, int n) {
+    NodesChanging const changing;
     for (int i = n - 1; i >= 0; --i) {
         delete std::exchange(pnode[i], nullptr);
     }
@@ -711,6 +727,7 @@ printf("i.e. x1=%g in the range %g to %g\n", x1, x2-1./n2, x2);
 
 /* allocate node vectors for a section list */
 void node_alloc(Section* sec, short nseg) {
+    NodesChanging const changing;
     int i;
 #if KEEP_NSEG_PARM
     if (keep_nseg_parm_ && (nseg > 0) && sec->pnode) {
