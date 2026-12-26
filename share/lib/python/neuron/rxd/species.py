@@ -21,6 +21,9 @@ import re
 
 # Update the structure_change_cnt & diam_change_cnt if the shape has changed
 _nrn_shape_update = nrn_dll_sym("nrn_shape_update_always")
+_structure_change_cnt = nrn_dll_sym("structure_change_cnt", ctypes.c_int)
+_diam_change_cnt = nrn_dll_sym("diam_change_cnt", ctypes.c_int)
+_v_structure_change = nrn_dll_sym("v_structure_change", ctypes.c_int)
 
 fptr_prototype = ctypes.CFUNCTYPE(None)
 
@@ -1254,6 +1257,8 @@ class _ExtracellularSpecies(_SpeciesMathable):
         self._region = region
         self._species = name
         self._charge = charge
+        self._pointers = None  # see _segment_pointers
+        self._pointers_key = None
         self._xlo, self._ylo, self._zlo = region._xlo, region._ylo, region._zlo
         self._dx = region._dx
         self._d = d
@@ -1506,45 +1511,62 @@ class _ExtracellularSpecies(_SpeciesMathable):
             result[sec] = [self.index_from_xyz(*_xyz(seg)) for seg in sec]
         return result
 
+    def _segment_pointers(self):
+        """The lists _update_pointers gives to C: grid indices, pointers to the
+        concentrations, pointers to the currents, current scale factors
+
+        One h.finitialize() asks for these several times. Finding them reads the
+        3D points of every section, so they are kept until the model changes."""
+        key = (_structure_change_cnt.value, _diam_change_cnt.value)
+        # a change that NEURON has not processed yet is not in the counts
+        pending = _v_structure_change.value or h.diam_changed
+        if self._pointers_key == key and not pending:
+            return self._pointers
+        from .geometry import _surface_areas1d
+
+        self._seg_indices = self._locate_segments()
+        grid_indices = []
+        concentrations = []
+        currents = []
+        scale_factors = []
+        has_currents = self._charge != 0 and not isinstance(
+            _defined_species[self._species][self._region](), Parameter
+        )
+        if has_currents:
+            tenthousand_over_charge_faraday = 10000.0 / (self._charge * h.FARADAY)
+            scale_factor = tenthousand_over_charge_faraday / (numpy.prod(self._dx))
+        stateo = "_ref_" + self._species + "o"
+        ispecies = "_ref_i" + self._species
+        for sec, indices in self._seg_indices.items():
+            areas = _surface_areas1d(sec) if has_currents else indices
+            for seg, area, i in zip(sec, areas, indices):
+                if i is not None:
+                    grid_indices.append(i)
+                    concentrations.append(getattr(seg, stateo))
+                    if has_currents:
+                        currents.append(getattr(seg, ispecies))
+                        scale_factors.append(float(scale_factor * area))
+        self._pointers = (grid_indices, concentrations, currents, scale_factors)
+        self._pointers_key = None if pending else key
+        return self._pointers
+
     def _update_pointers(self):
         # TODO: call this anytime the _grid_id changes and anytime the structure_change_count change
         self._isalive()
         if self._species is None:
             return
-        self._seg_indices = self._locate_segments()
-        from .geometry import _surface_areas1d
-
         grid_list = 0
-        grid_indices = []
-        neuron_pointers = []
-        stateo = "_ref_" + self._species + "o"
-        for sec, indices in self._seg_indices.items():
-            for seg, i in zip(sec, indices):
-                if i is not None:
-                    grid_indices.append(i)
-                    neuron_pointers.append(getattr(seg, stateo))
-        _set_grid_concentrations(
-            grid_list, self._grid_id, grid_indices, neuron_pointers
+        grid_indices, concentrations, currents, scale_factors = self._segment_pointers()
+        _set_grid_concentrations(grid_list, self._grid_id, grid_indices, concentrations)
+        # TODO: MultiCompartment reactions ?
+        # with MPI every rank must make this call, even if its own model is unchanged
+        _set_grid_currents(
+            grid_list,
+            self._grid_id,
+            grid_indices if currents else [],
+            currents,
+            scale_factors,
         )
-        if self._charge == 0 or isinstance(
-            _defined_species[self._species][self._region](), Parameter
-        ):
-            _set_grid_currents(grid_list, self._grid_id, [], [], [])
-        else:
-            tenthousand_over_charge_faraday = 10000.0 / (self._charge * h.FARADAY)
-            scale_factor = tenthousand_over_charge_faraday / (numpy.prod(self._dx))
-            ispecies = "_ref_i" + self._species
-            neuron_pointers = []
-            scale_factors = []
-            for sec, indices in self._seg_indices.items():
-                for seg, surface_area, i in zip(sec, _surface_areas1d(sec), indices):
-                    if i is not None:
-                        neuron_pointers.append(getattr(seg, ispecies))
-                        scale_factors.append(float(scale_factor * surface_area))
-            # TODO: MultiCompartment reactions ?
-            _set_grid_currents(
-                grid_list, self._grid_id, grid_indices, neuron_pointers, scale_factors
-            )
 
     def _import_concentration(self):
         """set node values to those of the corresponding NEURON segments"""
