@@ -164,7 +164,7 @@ NRN_DLLSYM void nrn_double_push(double val);
 NRN_DLLSYM double nrn_double_pop(void);
 NRN_DLLSYM void nrn_double_ptr_push(double* addr);
 NRN_DLLSYM double* nrn_double_ptr_pop(void);
-NRN_DLLSYM nrn_DoubleHandle* nrn_double_handle_pop(void);
+NRN_DLLSYM nrn_DoubleHandle* nrn_double_handle_new(Symbol* sym, Section* sec, double x, int index);
 NRN_DLLSYM double* nrn_double_handle_ptr(nrn_DoubleHandle* h);
 NRN_DLLSYM bool nrn_double_handle_push(nrn_DoubleHandle* h);
 NRN_DLLSYM void nrn_double_handle_free(nrn_DoubleHandle* h);

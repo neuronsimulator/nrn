@@ -1,6 +1,6 @@
 // NOTE: this assumes neuronapi.h is on your CPLUS_INCLUDE_PATH
-// nrn_double_handle_pop keeps the pointer a push left on the stack as a handle the caller owns,
-// as NEURON's Python seg._ref_v does: nrn_double_handle_ptr is NULL once the value's storage is
+// nrn_double_handle_new gives the caller a handle to a range variable's value to keep, as
+// NEURON's Python seg._ref_v does: nrn_double_handle_ptr is NULL once the value's storage is
 // gone, and nrn_double_handle_push hands the handle itself to a HOC call.
 #include "neuronapi.h"
 #include <array>
@@ -15,6 +15,13 @@ using std::cerr;
 using std::endl;
 
 extern "C" void modl_reg() {}
+
+// make_mechanism registers a mechanism for the rest of the process, and LeakSanitizer reports
+// that registration (common_register in hocmech.cpp) as leaked at exit. Only an ASan build reads
+// this hook.
+extern "C" const char* __lsan_default_suppressions() {
+    return "leak:make_mechanism\n";
+}
 
 static bool check(bool cond, const char* msg) {
     if (!cond) {
@@ -34,10 +41,8 @@ static double hoc_read(Section* sec, const char* expr) {
     return *nrn_symbol_dataptr(nrn_symbol("hoc_ac_"));
 }
 
-// A handle to a range variable's value, taken as a caller would: push, then pop.
-static nrn_DoubleHandle* handle_of(const char* name, Section* sec, double x) {
-    nrn_rangevar_push(nrn_symbol(name), sec, x);
-    return nrn_double_handle_pop();
+static nrn_DoubleHandle* handle_of(const char* name, Section* sec, double x, int index = 0) {
+    return nrn_double_handle_new(nrn_symbol(name), sec, x, index);
 }
 
 static double rangevar(const char* name, Section* sec, double x) {
@@ -75,6 +80,54 @@ static void fill_stack() {
     nrn_double_push(0.0);
 }
 
+// handle_probe(i), called as an nseg change frees node i of freed_sec.
+static Section* freed_sec = nullptr;
+static Section* freed_child = nullptr;  // its 0 end is a node of freed_sec
+static Section* other_sec = nullptr;    // a section whose nodes stay
+static int probe_calls = 0;
+static bool probe_null = true;
+static bool probe_kept = true;
+static std::array<nrn_DoubleHandle*, 5> kept{};  // taken before the change
+static void probe() {
+    if (freed_sec) {
+        ++probe_calls;
+        // From the last node to the first. The one being freed still has its voltage, which
+        // goes after its mechanisms.
+        int const freeing = static_cast<int>(*nrn_getarg(1));
+        probe_kept &= freeing == 5 - probe_calls;
+        for (int i = 0; i < 5; ++i) {
+            probe_null &= !handle_of("v", freed_sec, (i + 0.5) / 5);
+            double* const pv = nrn_double_handle_ptr(kept[i]);
+            probe_kept &= i > freeing ? pv == nullptr : pv && *pv == -60.0 - i;
+        }
+        for (Section* sec: {freed_sec, freed_child, other_sec}) {
+            for (double x: {0.0, 0.5, 1.0}) {
+                probe_null &= !handle_of("v", sec, x) && !handle_of("vext", sec, x);
+            }
+        }
+    }
+    nrn_hoc_ret();
+    nrn_double_push(0.0);
+}
+
+// init_probe(), called as an nseg change clones a node of init_sec.
+static Section* init_sec = nullptr;
+static Section* init_other = nullptr;
+static int init_calls = 0;
+static bool init_null = true;
+static void init_probe() {
+    if (init_sec) {
+        ++init_calls;
+        for (Section* sec: {init_sec, init_other}) {
+            for (double x: {0.0, 0.1, 0.5, 0.9, 1.0}) {
+                init_null &= !handle_of("v", sec, x) && !handle_of("vext", sec, x);
+            }
+        }
+    }
+    nrn_hoc_ret();
+    nrn_double_push(0.0);
+}
+
 constexpr int FUN_BLTIN = 280;  // a C function HOC calls
 
 int main(void) {
@@ -89,7 +142,7 @@ int main(void) {
     nrn_mechanism_insert(soma, nrn_symbol("pas"));
     finitialize(-65);
     nrn_DoubleHandle* hv = handle_of("v", soma, 0.5);
-    ok &= check(hv != nullptr, "1: pop gives a handle");
+    ok &= check(hv != nullptr, "1: new gives a handle");
     double* p = nrn_double_handle_ptr(hv);
     ok &= check(p != nullptr, "1: a live handle has an address");
     *p = -70.0;
@@ -128,7 +181,7 @@ int main(void) {
     set_rangevar("v", a, 0.5, -11.0);
     set_rangevar("v", b, 0.5, -22.0);
     ok &= check(*nrn_double_handle_ptr(hc) == -11.0, "2: after a reconnect, the handle is a(.5)");
-    ok &= check(rangevar("v", c, 0.0) == -22.0, "2: a new push at c(0) is b(.5)");
+    ok &= check(rangevar("v", c, 0.0) == -22.0, "2: c(0) is now b(.5)");
     // Vector.play with the handle itself drives a(.5), not b(.5).
     nrn_double_push(2);
     Object* vec = nrn_object_new(nrn_symbol("Vector"), 1);
@@ -224,37 +277,57 @@ int main(void) {
     ok &= check(nrn_double_handle_ptr(hn) == nullptr, "4: NULL after the mechanism is gone");
     nrn_double_handle_free(hn);
 
-    // 5. A point process variable: the handle follows the IClamp when it moves, and dies with it.
-    nrn_hoc_call(
-        "objref ic\n"
-        "create pp\n"
-        "pp ic = new IClamp(0.5)\n");
-    Object* ic = nrn_symbol_object_get(nrn_symbol("ic"));
-    nrn_property_push(ic, "amp");
-    nrn_DoubleHandle* hamp = nrn_double_handle_pop();
-    ok &= check(hamp != nullptr && nrn_double_handle_ptr(hamp) != nullptr, "5: handle to ic.amp");
-    nrn_hoc_call("pp ic.loc(0.1)\n");
-    *nrn_double_handle_ptr(hamp) = 3.0;
-    ok &= check(nrn_property_get(ic, "amp") == 3.0, "5: the write after loc is ic.amp");
-    nrn_hoc_call("objref nilobj\nic = nilobj\n");
-    ok &= check(nrn_double_handle_ptr(hamp) == nullptr, "5: NULL once the IClamp is freed");
+    // 5. NULL, with no HOC error and the stack as it was, when there is no such value.
+    Symbol* sv = nrn_symbol("v");
     nrn_double_push(7.0);
-    ok &= check(!nrn_double_handle_push(hamp), "5: push refuses the freed IClamp's handle");
+    ok &= check(!nrn_double_handle_new(nullptr, s, 0.5, 0), "5: a NULL symbol");
+    ok &= check(!handle_of("hoc_ac_", s, 0.5), "5: not a range variable");
+    ok &= check(!nrn_double_handle_new(sv, nullptr, 0.5, 0), "5: a NULL section");
+    for (const char* name: {"v", "diam"}) {
+        for (double bad: {-0.1, 1.1, std::nan("")}) {
+            ok &= check(!handle_of(name, s, bad), "5: x out of range");
+        }
+        ok &= check(!handle_of(name, s, 0.5, 1) && !handle_of(name, s, 0.5, -1),
+                    "5: index out of range");
+    }
+    ok &= check(!handle_of("g_pas", s, 0.5), "5: a mechanism that is not inserted");
+    ok &= check(!handle_of("i_membrane_", s, 0.5), "5: i_membrane_ without use_fast_imem");
+    Section* del = nrn_section_new("del");
+    nrn_section_ref(del);
+    hoc_in(del, "delete_section()\n");
+    ok &= check(!handle_of("v", del, 0.5) && !handle_of("diam", del, 0.5), "5: a deleted section");
+    nrn_section_unref(del);
     ok &= check(stack_untouched(), "5: the stack is as it was");
-    nrn_double_handle_free(hamp);
 
-    // 6. pop takes only a pointer to a double, and leaves anything else where it was.
-    nrn_double_push(1.0);
-    ok &= check(nrn_double_handle_pop() == nullptr, "6: a number is not a pointer");
-    ok &= check(nrn_stack_type() == STACK_IS_NUM && nrn_double_pop() == 1.0,
-                "6: the number is still on the stack");
-    nrn_double_push(1);
-    Object* tmp = nrn_object_new(nrn_symbol("Vector"), 1);
-    nrn_object_push(tmp);
-    ok &= check(nrn_double_handle_pop() == nullptr, "6: an object is not a pointer");
-    ok &= check(nrn_object_pop() == tmp, "6: the object is still on the stack");
-    nrn_object_unref(tmp);
-    nrn_object_unref(tmp);
+    // 6. A diam handle leaves diameters that wait for the 3-d points alone, as _ref_diam does,
+    // and reads them once they are derived. It works for a diam <= 0 too, where deriving would be
+    // a HOC error.
+    Section* m = nrn_section_new("m");
+    nrn_nseg_set(m, 3);
+    hoc_in(m, "{pt3dadd(0, 0, 0, 4) pt3dadd(50, 0, 0, 6) pt3dadd(100, 0, 0, 8)}\n");
+    nrn_DoubleHandle* hdiam = handle_of("diam", m, 0.5);
+    ok &= check(hdiam && *nrn_double_handle_ptr(hdiam) == 500.0, "6: diam is not derived yet");
+    double const derived = rangevar("diam", m, 0.5);
+    ok &= check(derived > 5.9 && derived < 6.1 && *nrn_double_handle_ptr(hdiam) == derived,
+                "6: the handle reads the derived diam");
+    nrn_double_handle_free(hdiam);
+    set_rangevar("diam", m, 0.5, 0.0);
+    hdiam = handle_of("diam", m, 0.5);
+    ok &= check(hdiam && *nrn_double_handle_ptr(hdiam) == 0.0, "6: a diam of 0 has a handle");
+    nrn_double_handle_free(hdiam);
+    set_rangevar("diam", m, 0.5, 6.0);
+
+    // A mechanism variable at the 0 end is the first segment's. Looking it up does not need the
+    // tree, so a loop of sections does not matter.
+    nrn_mechanism_insert(m, nrn_symbol("pas"));
+    set_rangevar("g_pas", m, 0.1, 0.004);
+    Section* loop = nrn_section_new("loop");
+    nrn_section_connect(m, 0, loop, 0.5);
+    nrn_section_connect(loop, 0, m, 0.5);
+    nrn_DoubleHandle* hend = handle_of("g_pas", m, 0.0);
+    ok &= check(hend && *nrn_double_handle_ptr(hend) == 0.004, "6: g_pas(0) is g_pas(0.1)");
+    nrn_double_handle_free(hend);
+    hoc_in(loop, "disconnect()\n");
 
     // 7. A pointer into storage NEURON does not track keeps its address, as _ref_ does in Python.
     // Extracellular vext lives with its node and cannot be uninserted.
@@ -262,9 +335,7 @@ int main(void) {
     nrn_nseg_set(x, 3);
     nrn_mechanism_insert(x, nrn_symbol("extracellular"));
     char err[256];
-    ok &= check(nrn_rangevar_push_nothrow(nrn_symbol("vext"), x, 0.5, 0, err, sizeof(err)) == 0,
-                "7: push of vext[0]");
-    nrn_DoubleHandle* hx = nrn_double_handle_pop();
+    nrn_DoubleHandle* hx = handle_of("vext", x, 0.5);
     double* px = nrn_double_handle_ptr(hx);
     ok &= check(hx != nullptr && px != nullptr, "7: a vext handle has an address");
     *px = 0.25;
@@ -285,16 +356,11 @@ int main(void) {
     ok &= check(nrn_double_handle_push(hx), "7: an untracked handle can be pushed");
     ok &= check(nrn_double_ptr_pop() == px, "7: the pushed pointer is the address");
     nrn_double_handle_free(hx);
-    // A HOC variable is untracked too.
-    nrn_hoc_call("handle_target = 5\n");
-    double* target = nrn_symbol_dataptr(nrn_symbol("handle_target"));
-    nrn_double_ptr_push(target);
-    nrn_DoubleHandle* ht = nrn_double_handle_pop();
-    ok &= check(ht != nullptr && nrn_double_handle_ptr(ht) == target,
-                "7: a HOC variable's handle is its address");
-    *nrn_double_handle_ptr(ht) = 6.0;
-    ok &= check(hoc_read(soma, "handle_target") == 6.0, "7: HOC reads the write");
-    nrn_double_handle_free(ht);
+    // index picks the element.
+    nrn_DoubleHandle* hx1 = handle_of("vext", x, 0.5, 1);
+    ok &= check(nrn_double_handle_ptr(hx1) == px + 1, "7: vext[1] is the element after vext[0]");
+    ok &= check(!handle_of("vext", x, 0.5, 2), "7: vext has two layers");
+    nrn_double_handle_free(hx1);
 
     // 8. free never touches the model: after the storage is gone, and for NULL.
     nrn_DoubleHandle* gone_v = handle_of("v", s, 0.5);
@@ -325,6 +391,66 @@ int main(void) {
     ok &= check(fill_popped_ok, "9: the refused push left the last handle on top");
     ok &= check(hoc_read(soma, "after_full_stack") == 1.0, "9: HOC read the rest of the file");
     nrn_double_handle_free(full_handle);
+
+    // 10. An nseg change frees the nodes one by one, and freeing a mechanism can run code (here a
+    // template's unref procedure, in Python a finalizer). That code gets NULL for every node, and
+    // the handles taken before die one by one with their nodes.
+    nrn_register_function(probe, "handle_probe", FUN_BLTIN);
+    nrn_register_function(init_probe, "init_probe", FUN_BLTIN);
+    nrn_hoc_call(
+        "proc free_probe() { handle_probe($1) }\n"  // a template can't see C functions
+        "proc new_probe() { init_probe() }\n"
+        "begintemplate FreeProbe\n"
+        "public node\n"
+        "external free_probe, new_probe\n"
+        "node = 0\n"
+        "proc init() { new_probe() }\n"
+        "proc unref() { if ($1 == 0) { free_probe(node) } }\n"
+        "endtemplate FreeProbe\n"
+        "{make_mechanism(\"freeprobe\", \"FreeProbe\", \"node\")}\n");
+    Section* cut = nrn_section_new("cut");
+    nrn_nseg_set(cut, 5);
+    nrn_mechanism_insert(cut, nrn_symbol("freeprobe"));
+    Section* child = nrn_section_new("child");
+    nrn_section_connect(child, 0, cut, 0.9);
+    nrn_mechanism_insert(child, nrn_symbol("extracellular"));
+    finitialize(-65);  // sets up the tree: child(0) is the node of cut(0.9)
+    for (int i = 0; i < 5; ++i) {
+        set_rangevar("node_freeprobe", cut, (i + 0.5) / 5, i);
+        set_rangevar("v", cut, (i + 0.5) / 5, -60.0 - i);
+        kept[i] = handle_of("v", cut, (i + 0.5) / 5);
+        ok &= check(nrn_double_handle_ptr(kept[i]) != nullptr, "10: alive before the change");
+    }
+    nrn_hoc_call("{keep_nseg_parm(0)}\n");
+    freed_sec = cut;
+    freed_child = child;
+    other_sec = soma;
+    nrn_nseg_set(cut, 1);
+    freed_sec = nullptr;
+    nrn_hoc_call("{keep_nseg_parm(1)}\n");
+    ok &= check(probe_calls == 5, "10: code ran as each node was freed");
+    ok &= check(probe_null, "10: NULL for every node while nodes are freed");
+    ok &= check(probe_kept, "10: a handle taken before dies with its node, not earlier");
+    for (nrn_DoubleHandle* h: kept) {
+        ok &= check(nrn_double_handle_ptr(h) == nullptr, "10: all are dead after the change");
+        nrn_double_handle_free(h);
+    }
+    // Growing a section clones nodes, which runs the template's init.
+    nrn_mechanism_insert(cut, nrn_symbol("freeprobe"));  // keep_nseg_parm(0) dropped it
+    init_sec = cut;
+    init_other = nrn_section_new("fresh");  // its tree is not set up yet
+    nrn_mechanism_insert(init_other, nrn_symbol("extracellular"));
+    nrn_nseg_set(cut, 3);
+    init_sec = nullptr;
+    ok &= check(init_calls == 2, "10: init ran for both cloned nodes");
+    ok &= check(init_null, "10: NULL for every node while nodes are allocated");
+    nrn_nseg_set(cut, 1);
+
+    // Once the change is done, child(0) is the new node of cut.
+    nrn_DoubleHandle* hchild = handle_of("v", child, 0.0);
+    set_rangevar("v", cut, 0.5, -33.0);
+    ok &= check(hchild && *nrn_double_handle_ptr(hchild) == -33.0, "10: after it, a handle again");
+    nrn_double_handle_free(hchild);
 
     return ok ? 0 : 1;
 }
