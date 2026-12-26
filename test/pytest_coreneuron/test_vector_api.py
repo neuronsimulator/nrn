@@ -246,6 +246,12 @@ def test_vector_api():
     assert h.Vector().indvwhere(v, ">=", 16).to_python() == [2.0, 3.0]
 
     assert v.histogram(1.0, 20.0, 10).to_python() == [0.0, 1.0, 2.0]
+    vh = h.Vector([-0.2, 0.0, 0.3, 1.7, 2.0, 2.4, 2.6, 3.4])
+    assert vh.histogram(0.0, 2.5, 0.5).to_python() == [0, 2, 0, 0, 1, 2, 0]
+    # width does not divide the span; high itself is not binned
+    vw = h.Vector([-0.1, 0.0, 0.7, 2.45, 2.5, 3.0])
+    assert vw.histogram(0.0, 2.5, 0.6).to_python() == [0, 1, 1, 0, 0, 1]
+    assert h.Vector([-0.5, 5.0, 5.5]).histogram(0, 5, 1).to_python() == [0] * 7
     assert h.Vector().hist(v, 1.0, 2.0, 10).to_python() == [1.0, 2.0]
     assert v.ind(h.Vector((1, 3))).to_python() == [11.0, 21.0]
     assert h.Vector().spikebin(v.c(), 12.0).to_python() == [0.0, 0.0, 1.0, 0.0]
@@ -603,3 +609,31 @@ def test_vector_api():
     assert np.allclose([error], [0.0010239221022848835])
     error = dvec.fit(fvec, "line", ivec, npyref(aftau, 0), npyref(aftau, 1))
     assert np.allclose([error], [6.593786238758728e-06])
+
+
+def test_vector_medfltr_windows():
+    values = [9, -1, 7, 2, 8, 0, 6, 3, 5, 4, 10, -2, 11, 1, 12, 8, 13, 0]
+
+    def expected(points):
+        result = []
+        for i in range(len(values)):
+            window = sorted(
+                values[max(0, i - points) : min(len(values), i + points + 1)]
+            )
+            result.append(window[(len(window) - 1) // 2])
+        return result
+
+    for points in (1, 2, 3):
+        source = h.Vector(values)
+        destination = h.Vector()
+        destination.medfltr(source, points)
+        assert destination.to_python() == expected(points)
+        assert source.to_python() == values
+
+        inplace = h.Vector(values)
+        inplace.medfltr(points)
+        assert inplace.to_python() == expected(points)
+
+    default = h.Vector(values)
+    default.medfltr()
+    assert default.to_python() == expected(3)

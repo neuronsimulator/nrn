@@ -110,17 +110,25 @@ stages:
         displayName: 'Install Python from python.org'
 
       - script: |
+          set -eu
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_UPGRADE=1
+          export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           brew install --cask xquartz
-          brew install flex bison mpich
-          brew unlink mpich && brew install openmpi
+          # Backticks, not dollar-paren: Azure expands dollar-paren before bash runs.
+          if [ `uname -m` = x86_64 ]; then
+            # macOS 15 Intel no longer has bottles for flex, mpich, openmpi,
+            # or bash. brew install of those compiles GCC and the 60-minute
+            # job is cancelled before a wheel exists.
+            brew install bison
+            bash ci/deps/install_macos15_intel_bottles.sh
+          else
+            brew install flex bison mpich
+            brew unlink mpich && brew install openmpi
+            # Apple bash is too old for associative arrays.
+            brew install bash
+          fi
           cmake --version
-          # the version of bash used by Azure (which is the default one
-          # provided by Apple) is too old and does not support associative
-          # arrays. This is because newer versions of bash have switched their
-          # license from GNU GPL v2 to GNU GPL v3, and Apple refuses to add any
-          # GNU GPL v3-licenced software in their stack, so we need to install
-          # the homebrew one
-          brew install bash
           bash --version
           # see https://github.com/BlueBrain/CoreNeuron/issues/817, uninstall libomp until we fix this
           # as we are building wheels, we shouldn't enable OpenMP here anyway
