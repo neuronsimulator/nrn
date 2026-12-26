@@ -1,7 +1,9 @@
 foreach(
   api_test_file
+  data_change_counter.cpp
   deferred_unref.cpp
   diam3d_pending.cpp
+  double_handle.cpp
   global_scalar.cpp
   hh_sim.cpp
   kschan_symbol_changes.cpp
@@ -19,6 +21,7 @@ foreach(
   rangevar_get_or_nan.cpp
   raw_hoc_errors.cpp
   runtime_pythonobject_marshaling.cpp
+  section_change_counter.cpp
   section_tree.cpp
   sectionlist_iterator_deleted.cpp
   sectionlist_to_array.cpp

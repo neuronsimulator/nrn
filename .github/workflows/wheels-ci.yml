@@ -54,6 +54,9 @@ jobs:
         with:
           fetch-depth: 0
           submodules: false
+          # Drop the workflow token before the rxd testdata init. A fork
+          # pull request can 403 on a public submodule URL while it is set.
+          persist-credentials: false
 
       - name: Init rxd testdata submodule
         run: git submodule update --init -- test/rxd/testdata

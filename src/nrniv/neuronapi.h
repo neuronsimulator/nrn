@@ -20,6 +20,7 @@ typedef struct Section Section;
 typedef struct SectionListIterator SectionListIterator;
 typedef struct nrn_Item nrn_Item;
 typedef struct SymbolTableIterator SymbolTableIterator;
+typedef struct nrn_DoubleHandle nrn_DoubleHandle;
 typedef struct Symlist Symlist;
 typedef struct ShapePlotInterface ShapePlotInterface;
 
@@ -82,6 +83,7 @@ NRN_DLLSYM Section* nrn_section_child(Section* sec);
 NRN_DLLSYM Section* nrn_section_sibling(Section* sec);
 NRN_DLLSYM int nrn_sectionlist_to_array(nrn_Item* sl, Section** buf, int maxlen);
 NRN_DLLSYM bool nrn_section_is_active(const Section* sec);
+NRN_DLLSYM const size_t* nrn_section_change_counter(void);
 NRN_DLLSYM void nrn_section_ref(Section* sec);
 NRN_DLLSYM void nrn_section_unref(Section* sec);
 NRN_DLLSYM Section* nrn_cas(void);
@@ -97,6 +99,7 @@ NRN_DLLSYM int nrn_segment_node_index(Section* sec, double x);
 NRN_DLLSYM int nrn_segment_mechanisms(Section* sec, double x, Symbol** mechanisms, int max);
 NRN_DLLSYM void nrn_rangevar_push(Symbol* sym, Section* sec, double x);
 NRN_DLLSYM double nrn_rangevar_get(Symbol* sym, Section* sec, double x);
+NRN_DLLSYM const size_t* nrn_data_change_counter(void);
 NRN_DLLSYM void nrn_rangevar_set(Symbol* sym, Section* sec, double x, double value);
 NRN_DLLSYM int nrn_rangevar_get_nothrow(Symbol* sym,
                                         Section* sec,
@@ -161,6 +164,10 @@ NRN_DLLSYM void nrn_double_push(double val);
 NRN_DLLSYM double nrn_double_pop(void);
 NRN_DLLSYM void nrn_double_ptr_push(double* addr);
 NRN_DLLSYM double* nrn_double_ptr_pop(void);
+NRN_DLLSYM nrn_DoubleHandle* nrn_double_handle_new(Symbol* sym, Section* sec, double x, int index);
+NRN_DLLSYM double* nrn_double_handle_ptr(nrn_DoubleHandle* h);
+NRN_DLLSYM bool nrn_double_handle_push(nrn_DoubleHandle* h);
+NRN_DLLSYM void nrn_double_handle_free(nrn_DoubleHandle* h);
 NRN_DLLSYM void nrn_str_push(char** str);
 NRN_DLLSYM char** nrn_str_pop(void);
 NRN_DLLSYM void nrn_int_push(int i);

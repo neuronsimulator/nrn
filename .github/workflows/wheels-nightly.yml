@@ -67,6 +67,9 @@ jobs:
       clone_depth: '0'
       commit: ${{ needs.fetch-latest-commit.outputs.commit }}
     strategy:
+      # One failed cell must not cancel the platforms that already built.
+      # wheels-nightly-retry.yml reruns the failed cells after this run ends.
+      fail-fast: false
       matrix: ${{ fromJson(needs.generate-matrix.outputs.matrix) }}
 
   merge:

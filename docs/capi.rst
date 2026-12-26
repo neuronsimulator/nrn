@@ -339,8 +339,8 @@ Sections
         nrn_Item* all_sections = nrn_allsec();
         // Use iterator to process all sections
         SectionListIterator* iter = nrn_sectionlist_iterator_new(all_sections);
-        while (!nrn_sectionlist_iterator_done(iter)) {
-            Section* sec = nrn_sectionlist_iterator_next(iter);
+        Section* sec;
+        while ((sec = nrn_sectionlist_iterator_next(iter)) != NULL) {
             // Process Section
         }
         nrn_sectionlist_iterator_free(iter);
@@ -473,6 +473,43 @@ Sections
     but is referenced in a SectionList. Each iteration over a SectionList
     checks for inactive Sections and removes them (they are not returned).
     Only after there are no references to a deleted Section will its memory be freed.
+
+.. c:function:: const size_t* nrn_section_change_counter(void)
+
+    The address of a count that goes up each time a Section is deleted and each
+    time an existing Section's ``nseg`` changes. Making or connecting a Section,
+    3-D point edits and :c:func:`nrn_finitialize` leave it as it is. Code that
+    runs during the change (a Python object freed with the Section's nodes, for
+    example) already sees a new count, and an ``nseg`` change moves it again
+    once the new nodes are set up. The address is the same for the life of the
+    process. The count is a plain ``size_t``, not atomic: read it on the
+    thread that changes the model.
+
+    A caller that read the count, then found a Section active with
+    :c:func:`nrn_section_is_active`, knows the Section is still active, with the
+    same ``nseg``, while the count still reads the same. Read the count before
+    the check, not after. Reading it through the pointer takes no function call,
+    which matters to a caller for whom each call is costly, such as Python's
+    ``ctypes``.
+
+    A caller that keeps a ``Section*`` to check again later must hold a
+    reference to it (:c:func:`nrn_section_ref`) for as long as it keeps the
+    pointer. Once the count moves, the Section may be deleted, and without a
+    reference its memory can be freed or reused by a new Section.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_section_change_counter();
+        nrn_section_ref(sec);  // held while sec is kept and checked again
+        size_t seen = *changes;
+        if (nrn_section_is_active(sec)) {
+            int nseg = nrn_nseg_get(sec);
+            // ... while *changes == seen, sec is active and has nseg segments
+        }
+        // ... when sec is no longer kept:
+        nrn_section_unref(sec);
 
 .. c:function:: void nrn_section_ref(Section* sec)
 
@@ -889,6 +926,45 @@ Segments
                 fprintf(stderr, "%s\n", err);
             }
         }
+
+.. c:function:: const size_t* nrn_data_change_counter(void)
+
+    The address of a count that goes up each time the storage of range
+    variables can move or be freed: a mechanism instance or a node made or
+    removed (``insert``, ``uninsert``, point processes, ``nseg`` changes,
+    deleting a Section), the storage sorted into a new order (as
+    :c:func:`nrn_finitialize` does after such a change), and an optional field
+    switched on or off (``cvode.use_fast_imem``). It also goes up when a
+    section is connected or disconnected, which can make the node at a
+    section's end (``x`` of 0 or 1) another node. A deletion or an ``nseg``
+    change counts before anything is freed, so code that runs during it (a
+    NetCon's recorded callable) sees a new count. Writing values,
+    :c:func:`nrn_finitialize` and ``fadvance`` on an unchanged model leave it as
+    it is. The address is the same for the life of the process. The count is a
+    plain ``size_t``, not atomic: read it on the thread that changes the model.
+
+    It covers the values of ``v`` and of mechanisms' range variables. It does
+    not cover ``diam``, whose writes have side effects, extracellular variables,
+    ``i_membrane_``, mechanisms whose values live in an object, or ``POINTER``
+    variables, which ``setpointer`` can point at another value without moving
+    any storage.
+
+    A caller that took a pointer to one of those values (for example with
+    :c:func:`nrn_rangevar_push` and :c:func:`nrn_double_ptr_pop`) can read and
+    write through it while the count reads what it read before taking the
+    pointer, and takes it again when the count has moved. Reading the count
+    through the pointer takes no function call, which matters to a caller for
+    whom each call is costly, such as Python's ``ctypes``.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_data_change_counter();
+        size_t seen = *changes;
+        nrn_rangevar_push(nrn_symbol("v"), soma, 0.5);
+        double* v = nrn_double_ptr_pop();
+        // ... while *changes == seen, *v is soma(0.5).v
 
 .. c:function:: size_t nrn_kschan_symbol_changes(void)
 
@@ -1356,6 +1432,127 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
 
         Using pointers risks dereferencing invalid memory if the pointer is not valid.
         Prefer other strategies for memory safety.
+
+.. c:function:: nrn_DoubleHandle* nrn_double_handle_new(Symbol* sym, Section* sec, double x, int index)
+
+    A handle to a range variable's value that the caller keeps. A handle is what
+    NEURON's Python interface holds for ``seg._ref_v``: it follows the value when
+    NEURON moves its storage (``finitialize`` sorts it, an ``insert`` grows it), and
+    it reports that the value is gone once its storage is freed, where a ``double*``
+    would point at memory that is now another variable's or nobody's. It does not
+    keep the section, node or mechanism alive.
+
+    :param sym: Symbol of the range variable (e.g. ``v``, ``gnabar_hh``).
+    :param sec: The section. A deleted section is allowed while the caller
+        still holds a reference to it (:c:func:`nrn_section_ref`).
+    :param x: Normalized position along the section, from 0 to 1.
+    :param index: Element of an array variable, 0 for a scalar.
+    :returns: A new handle, to be released with :c:func:`nrn_double_handle_free`.
+        ``NULL`` if there is no such value: ``sym`` is not a range variable, the
+        section was deleted, ``x`` or ``index`` is out of range, the mechanism is not
+        inserted at ``x``, a ``POINTER`` is not set, or ``i_membrane_`` without
+        ``cvode.use_fast_imem(1)``. Also ``NULL`` if there is no memory for the
+        handle, and for every node of every section while NEURON frees or allocates
+        the nodes of one, as that can run code that calls this: a Python
+        finalizer, or a mechanism's ``init``.
+
+    None of these is a HOC error. The one thing that is reported as one, before
+    ``NULL`` is returned, is a loop of connected sections, which NEURON finds when it
+    sets up the tree to look up ``v``, ``i_membrane_`` or an ``extracellular``
+    variable at an end of a section.
+
+    ``v`` at ``x`` = 0 of a connected section is the voltage of the parent's node it
+    is connected to, so that handle lives as long as the parent's node.
+
+    For a ``POINTER`` variable the handle is to the value it points to now. A handle
+    to ``diam`` does not derive the diameters from 3-D points that were just added;
+    :c:func:`nrn_rangevar_get` does, and the handle then reads the result.
+
+    A handle to storage NEURON does not track, such as the extracellular
+    ``vext``, keeps the address it was given and has no lifetime:
+    :c:func:`nrn_double_handle_ptr` returns it for as long as the handle exists, as
+    a ``_ref_`` does in Python. The caller ties such a handle to the lifetime of
+    what owns the storage. In a section without ``extracellular`` that has a child
+    with it, ``vext`` is a placeholder that reads 0 and does not keep a write.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        nrn_DoubleHandle* h = nrn_double_handle_new(nrn_symbol("v"), soma, 0.5, 0);
+
+    **Python Equivalent:**
+
+    .. code-block:: python
+
+        ref = soma(0.5)._ref_v
+
+.. c:function:: double* nrn_double_handle_ptr(nrn_DoubleHandle* h)
+
+    The current address of the value ``h`` refers to, for reading and writing.
+
+    :param h: A handle from :c:func:`nrn_double_handle_new`.
+    :returns: The address, or ``NULL`` once the value's storage is gone (the
+        mechanism was uninserted, the node was freed by an ``nseg`` change, the
+        section was deleted), and also for a ``NULL`` ``h``. A
+        value that is ``NaN`` is not gone: its address is not ``NULL``.
+
+    The address can change when NEURON moves its storage. It stays valid while the
+    count at :c:func:`nrn_data_change_counter` is unchanged; when the count has
+    moved, call this again. A caller can therefore keep the address and the count
+    it saw, and read through the address without a function call until the count
+    changes.
+
+    A write through the address only stores the number. For a variable whose
+    assignment does more, such as ``diam``, use :c:func:`nrn_rangevar_set`.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_data_change_counter();
+        size_t seen = *changes;
+        double* p = nrn_double_handle_ptr(h);
+        // ... while p is not NULL and *changes == seen, *p is soma(0.5).v
+        if (*changes != seen) {
+            p = nrn_double_handle_ptr(h);
+            seen = *changes;
+        }
+
+.. c:function:: bool nrn_double_handle_push(nrn_DoubleHandle* h)
+
+    Push the handle itself onto the stack, for a function that takes a pointer
+    argument and keeps it (``Vector.record``, ``Vector.play``, ``NetCon``). What
+    that function keeps is a handle too, so it keeps following the value when
+    NEURON moves its storage.
+
+    :param h: A handle from :c:func:`nrn_double_handle_new`.
+    :returns: ``true`` on success. ``false``, with nothing pushed, once the value's
+        storage is gone (as NEURON refuses a dead pointer before a call), for a
+        ``NULL`` ``h`` or if the stack is full. A push is undone with
+        :c:func:`nrn_double_ptr_pop`.
+
+    Pushing copies the handle. What the called function keeps is its own copy, so
+    freeing ``h`` afterwards does not affect it, and it does not keep ``h`` alive.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        Object* vec = nrn_object_new(nrn_symbol("Vector"), 0);
+        if (nrn_double_handle_push(h)) {
+            nrn_method_call(vec, nrn_method_symbol(vec, "record"), 1);
+            nrn_object_unref(nrn_object_pop());  // record returns the vector
+        }
+
+.. c:function:: void nrn_double_handle_free(nrn_DoubleHandle* h)
+
+    Release a handle. This never reads or writes the model, so it is safe in a
+    finalizer, in a function that NEURON called back into, while a section's
+    storage is being freed and after the model is gone at exit. ``NULL`` is
+    accepted.
+
+    :param h: A handle from :c:func:`nrn_double_handle_new`, or ``NULL``.
 
 .. c:function:: void nrn_str_push(char** str)
 
@@ -2082,14 +2279,22 @@ Miscellaneous
     Get the next Section from a Section list iterator.
 
     :param sl: Pointer to the SectionListIterator.
-    :returns: Pointer to the next Section.
+    :returns: Pointer to the next Section, or NULL if no active sections are left.
 
     **Usage Pattern:**
 
-    Used in loops to process each Section in a list sequentially.
+    Used in loops to process each Section in a list sequentially. It returns
+    NULL at the end of the list, so the loop needs no other check.
 
-    Before calling, check with :c:func:`nrn_sectionlist_iterator_done` to ensure
-    there are more sections to process.
+    A deleted section in a SectionList is skipped and dropped from the list,
+    along with the list's reference to it. If that was the last reference the
+    Section is freed, so call :c:func:`nrn_section_ref` to keep a ``Section*``
+    across iterations.
+
+    The loop may delete the Section just returned, or remove it from the list,
+    but not a Section it hasn't reached yet: deleting a section frees its item
+    in :c:func:`nrn_allsec`'s list, removing one frees its item in a
+    SectionList, and the iterator may already point at that item.
 
     See :c:func:`nrn_allsec` for an example of iterating over all sections.
 
@@ -2097,23 +2302,18 @@ Miscellaneous
 
     Check if the Section list iterator has finished iterating.
 
+    .. note::
+
+        A loop does not need this. :c:func:`nrn_sectionlist_iterator_next`
+        returns NULL at the end of the list, so checking its result is enough:
+        see :c:func:`nrn_allsec` for the loop. This function is kept for
+        existing code.
+
     :param sl: Pointer to the SectionListIterator.
-    :returns: Non-zero if iteration is complete, 0 otherwise.
+    :returns: Non-zero at the end of the list, 0 otherwise.
 
-    **Usage Pattern:**
-
-    Used as a loop termination condition.
-
-    **Example iteration pattern:**
-    
-    .. code-block:: c
-    
-        SectionListIterator* iter = nrn_sectionlist_iterator_new(section_list);
-        while (!nrn_sectionlist_iterator_done(iter)) {
-            Section* sec = nrn_sectionlist_iterator_next(iter);
-            // Process Section
-        }
-        nrn_sectionlist_iterator_free(iter);
+    It does not look past deleted sections, so when only deleted sections are
+    left it returns 0 and :c:func:`nrn_sectionlist_iterator_next` returns NULL.
 
 .. c:function:: SymbolTableIterator* nrn_symbol_table_iterator_new(Symlist* my_symbol_table)
 
