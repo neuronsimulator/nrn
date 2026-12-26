@@ -9,6 +9,7 @@
 #include "nrnmpi.h"
 #include "nrnmpiuse.h"
 #include "ocfunc.h"
+#include "ocmisc.h"
 #include "ocjump.h"
 #include "parse.hpp"
 #include "nrn_ansi.h"
@@ -18,6 +19,7 @@
 #include <exception>
 #include <cstdio>
 #include <limits>
+#include <new>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -44,6 +46,11 @@ struct SymbolTableIterator {
     Symbol* current;
 };
 
+/// A data_handle<double> the caller keeps (see nrn_double_handle_new)
+struct nrn_DoubleHandle {
+    neuron::container::data_handle<double> handle;
+};
+
 /****************************************
  * Connections to the rest of NEURON
  ****************************************/
@@ -58,6 +65,7 @@ extern Object* hoc_newobj1(Symbol*, int);
 extern void hoc_unref_defer();
 extern std::tuple<int, const char**> nrn_mpi_setup(int argc, const char** argv);
 extern std::size_t nrn_kschan_symbols_changed;
+extern int nrn_nodes_changing;
 
 extern "C" {
 
@@ -332,13 +340,15 @@ namespace {
 // does (nrnpy_rangepointer takes the array index directly, where
 // nrn_rangepointer reads it from the interpreter stack). Returns nullptr and
 // writes a message instead of raising a HOC error. The handle is invalid on
-// failure.
+// failure. Without derive_diam, a diam still waiting to be derived from the 3-d
+// points is left as it is, as a Python _ref_diam leaves it.
 neuron::container::data_handle<double> rangevar_handle(Symbol* sym,
                                                        Section* sec,
                                                        double x,
                                                        int index,
                                                        char* error_msg,
-                                                       size_t error_msg_size) {
+                                                       size_t error_msg_size,
+                                                       bool derive_diam = true) {
     auto fail = [&](const std::string& message) -> neuron::container::data_handle<double> {
         if (error_msg && error_msg_size) {
             std::strncpy(error_msg, message.c_str(), error_msg_size - 1);
@@ -379,7 +389,7 @@ neuron::container::data_handle<double> rangevar_handle(Symbol* sym,
     if (!handle.holds<double*>()) {
         return fail(std::string(sym->name) + ": opaque pointer has no numeric value");
     }
-    if (sym->u.rng.type == MORPHOLOGY && sec->recalc_area_) {
+    if (derive_diam && sym->u.rng.type == MORPHOLOGY && sec->recalc_area_) {
         nrn_area_ri(sec);
     }
     return neuron::container::data_handle<double>(handle);
@@ -856,6 +866,41 @@ void nrn_double_ptr_push(double* addr) {
 
 double* nrn_double_ptr_pop(void) {
     return hoc_pxpop();
+}
+
+nrn_DoubleHandle* nrn_double_handle_new(Symbol* sym, Section* sec, double x, int index) {
+    try {
+        // Code that freeing or allocating nodes runs (a Python finalizer, a
+        // mechanism's init) gets NULL for every node.
+        if (nrn_nodes_changing || !sec || !sec->prop || !sec->pnode || !(x >= 0.0 && x <= 1.0)) {
+            return nullptr;
+        }
+        // An init that raised an error leaves a section with nodes missing.
+        if (!sec->pnode[node_index(sec, x)]) {
+            return nullptr;
+        }
+        auto handle = rangevar_handle(sym, sec, x, index, nullptr, 0, false);
+        return handle ? new (std::nothrow) nrn_DoubleHandle{std::move(handle)} : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+double* nrn_double_handle_ptr(nrn_DoubleHandle* h) {
+    return h ? static_cast<double*>(h->handle) : nullptr;
+}
+
+bool nrn_double_handle_push(nrn_DoubleHandle* h) {
+    // Check for a full stack here: the HOC error hoc_push raises for it resets the interpreter.
+    if (!h || !static_cast<double*>(h->handle) || hoc_stack_size() >= hoc_nstack) {
+        return false;
+    }
+    hoc_push(h->handle);
+    return true;
+}
+
+void nrn_double_handle_free(nrn_DoubleHandle* h) {
+    delete h;
 }
 
 void nrn_str_push(char** str) {
