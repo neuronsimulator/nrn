@@ -58,6 +58,7 @@ extern Object* hoc_newobj1(Symbol*, int);
 extern void hoc_unref_defer();
 extern std::tuple<int, const char**> nrn_mpi_setup(int argc, const char** argv);
 extern std::size_t nrn_kschan_symbols_changed;
+extern int nrn_nodes_freeing;
 
 extern "C" {
 
@@ -279,6 +280,39 @@ int nrn_segment_mechanisms(Section* const sec,
 
 const size_t* nrn_data_change_counter(void) {
     return &nrn_data_changed;
+}
+
+double* nrn_rangevar_ptr_or_null(Symbol* sym, Section* sec, double x) {
+    try {
+        // Null for every node while nodes are freed (an nseg change, a
+        // deletion), as freeing one can run Python.
+        if (nrn_nodes_freeing || !sym || sym->type != RANGEVAR || !sec || !sec->prop ||
+            !sec->pnode || sec->nnode <= 1 || !(0.0 < x && x < 1.0)) {
+            return nullptr;
+        }
+        Node* const nd = sec->pnode[node_index(sec, x)];
+        if (!nd) {
+            return nullptr;
+        }
+        if (sym->u.rng.type == VINDEX) {
+            auto handle = nd->v_handle();
+            return handle ? static_cast<double*>(handle) : nullptr;
+        }
+        // diam's writes have side effects; extracellular and fast_imem values
+        // and object-dataspace mechanisms are not in the counted storage.
+        if (sym->u.rng.type == MORPHOLOGY || sym->u.rng.type == EXTRACELL ||
+            sym->u.rng.type == IMEMFAST || sym->subtype == NRNPOINTER || is_array(*sym)) {
+            return nullptr;
+        }
+        Prop* const m = nrn_mechanism(sym->u.rng.type, nd);
+        if (!m || m->ob) {
+            return nullptr;
+        }
+        auto handle = m->param_handle_legacy(sym->u.rng.index);
+        return handle ? static_cast<double*>(handle) : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 double nrn_rangevar_get(Symbol* sym, Section* sec, double x) {
