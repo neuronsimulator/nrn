@@ -309,7 +309,7 @@ def _new_handle(sym, sec_ptr, x, index=0):
     _nrn_rangevar_get_nothrow(
         sym, sec_ptr, x, index, ctypes.byref(result), err, _ERR_BUF_SIZE
     )
-    raise AttributeError(err.value.decode("utf-8", "replace"))
+    raise AttributeError(err.value.decode("utf-8", "replace") or _NODES_CHANGING)
 
 
 def _locate(handle, sym, sec_ptr, x):
@@ -323,9 +323,15 @@ def _locate(handle, sym, sec_ptr, x):
     for x in _PACKAGE.sections._nseg_xs(_nrn_nseg_get(sec_ptr)):
         if _node_ptr_or_null(sym, sec_ptr, x) == address:
             return x
+    if not _node_ptr_or_null(_VOLTAGE_SYMBOL, sec_ptr, x):
+        raise ReferenceError(_NODES_CHANGING)
     return None
 
 
+# Python code that runs while NEURON frees or allocates nodes (a finalizer, a
+# make_mechanism object's unref) gets no node: the tables have gaps then, and
+# reading through them can crash.
+_NODES_CHANGING = "not available while NEURON is changing a section's nodes"
 _VOLTAGE_SYMBOL = _nrn_symbol(b"v")
 _STALE = (None, None)
 _C_DOUBLE_AT = ctypes.c_double.from_address

@@ -441,7 +441,9 @@ def list_methods(obj):
     names = [*methods, *(f"_ref_{name}" for name in methods), "get_segment"]
     if "del" in methods:
         names += ["delay", "_ref_delay"]
-    expose_hoc_names(hoc_class(class_name), names)
+    cls = hoc_class(class_name)
+    expose_hoc_names(cls, names)
+    prefer_python_names(cls)
     return methods
 
 
@@ -475,13 +477,13 @@ def expose_hoc_names(cls, names):
     new = [HocName(name, cls.__getattr__) for name in names if name not in taken]
     for hoc_name in new:
         setattr(cls, hoc_name.name, hoc_name)
-    prefer_python_names(cls)
 
 
 def prefer_python_names(cls):
-    """In *cls* and its subclasses, let an attribute of a second Python base
-    (``class C(h.IClamp, Mixin)``) win over a HocName, as in NEURON. The value
-    is the one the base has now."""
+    """In the HOC class *cls* and its subclasses, let an attribute of a second
+    Python base (``class C(h.IClamp, Mixin)``) win over a HocName, as in NEURON.
+    The value is the one the base has now. Not for Section and Segment, where
+    the HOC name wins in NEURON too."""
     if len(cls.__bases__) > 1:
         found = {}
         for klass in cls.__mro__:

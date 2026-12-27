@@ -399,8 +399,13 @@ def _anchor(name, sec_ptr, x):
                 break
         else:
             symbol = _VOLTAGE_SYMBOL
-            if not _node_ptr_or_null(symbol, sec_ptr, x):
-                return symbol  # nodes are being moved: no answer to keep
+            if not (
+                _node_ptr_or_null(symbol, sec_ptr, x)
+                and _PACKAGE.sections._ismembrane(sec_ptr, name)
+            ):
+                # Nodes are being moved, or the mechanism is not here (it was
+                # uninserted during ``for mech in seg``): no answer to keep.
+                return symbol
         ANCHORS[name] = symbol
     return symbol
 
