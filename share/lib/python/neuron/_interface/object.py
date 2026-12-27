@@ -1372,10 +1372,10 @@ class Object(metaclass=_HocClassMeta):
             methods = self._methods
             plan = _METHOD_PLANS.get((self._class_name, name))
             hit = plan is not None and plan.scalar and plan.methods is methods
+            if not hit:  # a subclass's __getattr__ answers for an unset slot
+                methods = object.__getattribute__(self, "_methods")
         except AttributeError:  # not initialised yet
             methods, hit = (), False
-        if not hit and methods.__class__ is not dict:
-            methods = ()  # not initialised: a subclass's __getattr__ answered
         own = self._user_namespaces
         if own and (name == "delay" or name in methods):
             if _defined_in(own, name):
