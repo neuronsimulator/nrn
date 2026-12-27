@@ -1,42 +1,44 @@
-set(api_test_files
-    data_change_counter.cpp
-    deferred_unref.cpp
-    diam3d_pending.cpp
-    global_scalar.cpp
-    hh_sim.cpp
-    kschan_symbol_changes.cpp
-    location_hook_errors.cpp
-    nlayer_extracellular.cpp
-    netcon.cpp
-    node_index.cpp
-    object_new_nothrow.cpp
-    object_new_wrap.cpp
-    object_ptr_push.cpp
-    plotshape_interface.cpp
-    property_array_steer.cpp
-    property_element_ptr.cpp
-    rangevar_get_diam.cpp
-    rangevar_get_or_nan.cpp
-    raw_hoc_errors.cpp
-    runtime_pythonobject_marshaling.cpp
-    section_change_counter.cpp
-    section_tree.cpp
-    sectionlist_iterator_deleted.cpp
-    sectionlist_to_array.cpp
-    segment_diam.cpp
-    segment_mechanisms.cpp
-    sections.cpp
-    stack_pops.cpp
-    symbol_array_dims.cpp
-    symbol_object_string.cpp
-    template_property.cpp
-    vclamp.cpp)
-list(APPEND api_test_files section_owner.cpp)
+set(section_owner_tests section_owner.cpp)
 if(NRN_ENABLE_PYTHON)
   # This one also imports NEURON's Python module.
-  list(APPEND api_test_files section_owner_python.cpp)
+  list(APPEND section_owner_tests section_owner_python.cpp)
 endif()
-foreach(api_test_file ${api_test_files})
+foreach(
+  api_test_file
+  data_change_counter.cpp
+  deferred_unref.cpp
+  diam3d_pending.cpp
+  double_handle.cpp
+  global_scalar.cpp
+  hh_sim.cpp
+  kschan_symbol_changes.cpp
+  location_hook_errors.cpp
+  nlayer_extracellular.cpp
+  netcon.cpp
+  node_index.cpp
+  object_new_nothrow.cpp
+  object_new_wrap.cpp
+  object_ptr_push.cpp
+  plotshape_interface.cpp
+  property_array_steer.cpp
+  property_element_ptr.cpp
+  rangevar_get_diam.cpp
+  rangevar_get_or_nan.cpp
+  raw_hoc_errors.cpp
+  runtime_pythonobject_marshaling.cpp
+  section_change_counter.cpp
+  section_tree.cpp
+  sectionlist_iterator_deleted.cpp
+  sectionlist_to_array.cpp
+  segment_diam.cpp
+  segment_mechanisms.cpp
+  sections.cpp
+  ${section_owner_tests}
+  stack_pops.cpp
+  symbol_array_dims.cpp
+  symbol_object_string.cpp
+  template_property.cpp
+  vclamp.cpp)
   string(REPLACE "." "_" api_test_name "${api_test_file}")
   add_executable(${api_test_name} ${api_test_file})
   cpp_cc_configure_sanitizers(TARGET ${api_test_name})

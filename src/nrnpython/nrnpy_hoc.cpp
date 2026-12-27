@@ -72,6 +72,7 @@ extern PyObject* nrnpy_newsecobj_safe(PyObject*, PyObject*, PyObject*);
 extern NRN_DLLSYM int section_object_seen;
 extern NRN_DLLSYM Symbol* nrn_child_sym;
 extern int nrn_secref_nchild(Section*);
+extern bool nrn_sectionref_is_parent_sym(const Symbol*);
 static void pyobject_in_objptr(Object**, PyObject*);
 static double nrnpy_call_func_(Object*, double);
 static int nrnpy_call_obj_method_(Object*, const char*, Object*);
@@ -291,6 +292,7 @@ static void hocobj_dealloc(PyHocObject* self) {
 static PyObject* hocobj_new(PyTypeObject* subtype, PyObject* args, PyObject* kwds) {
     PyObject* base;
     PyHocObject* hbase = nullptr;
+    nb::object owned_hbase;  // owns hbase when it is created here
 
     auto subself = nb::steal(nrnpy_tp_alloc(subtype, 0));
     // printf("hocobj_new %s %p %p\n", subtype->tp_name, subtype, subself.ptr());
@@ -316,7 +318,8 @@ static PyObject* hocobj_new(PyTypeObject* subtype, PyObject* args, PyObject* kwd
         PyObject* item = PyTuple_GetItem(mro.ptr(), i);
         auto symbol_result = type_to_sym_map.find((PyTypeObject*) item);
         if (symbol_result != type_to_sym_map.end()) {
-            hbase = (PyHocObject*) hocobj_new(hocobject_type, 0, 0);
+            owned_hbase = nb::steal(hocobj_new(hocobject_type, 0, 0));
+            hbase = (PyHocObject*) owned_hbase.ptr();
             hbase->type_ = PyHoc::HocFunction;
             hbase->sym_ = symbol_result->second;
             break;
@@ -1340,6 +1343,13 @@ static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
                 component(po);
                 if (nrn_inpython_ == 2) {  // error in component
                     nrn_inpython_ = 0;
+                    if (t == SECTIONREF && nrn_sectionref_is_parent_sym(sym)) {
+                        // AttributeError so hasattr and rlcompleter work
+                        PyErr_Format(PyExc_AttributeError,
+                                     "SectionRef has no parent for %s",
+                                     secname((Section*) po->ho_->u.this_pointer));
+                        return nullptr;
+                    }
                     PyErr_SetString(PyExc_TypeError, "No value");
                     return nullptr;
                 }
@@ -2437,6 +2447,10 @@ static PyObject* setpointer(PyObject* self, PyObject* args) {
         } else {
             gh = nrnpy_setpointer_helper(name, pp);
             if (!gh) {
+                // Keep the error for a stale Mechanism. A bad name gets the usage message.
+                if (PyErr_Occurred() && PyErr_ExceptionMatches(PyExc_ReferenceError)) {
+                    return nullptr;
+                }
                 goto done;
             }
         }
