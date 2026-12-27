@@ -166,6 +166,9 @@ def _sequence_index(idx, size, type_message):
     return i if 0 <= i < size else None
 
 
+_NO_ADDRESS = object()
+
+
 class NrnRef(abc.ABC):
     """Abstract base class for NEURON references.
 
@@ -193,7 +196,12 @@ class NrnRef(abc.ABC):
             return NotImplemented
         if self._own_cell or other._own_cell:
             return False
-        return _target(self) == _target(other)
+        mine, others = _target(self), _target(other)
+        if mine is None or others is None:
+            return mine is others
+        if mine is _NO_ADDRESS or others is _NO_ADDRESS:
+            return _names(self) == _names(other)
+        return mine == others
 
     def __hash__(self):
         # Equal references can be found by different names (a child's 0 end is
@@ -238,21 +246,29 @@ class NrnRef(abc.ABC):
 
 
 def _target(ref):
-    """What a reference holds, to compare it: its address, None if it no longer
-    has one, or the names it was made from where no address can be asked for: a
-    template's variable (gap-34), a whole array, an element past the end."""
+    """What a reference holds, to compare it: its address, None if it is dead,
+    _NO_ADDRESS where none can be asked for: a template's variable (gap-34), a
+    whole array, an element past the end, or a member of an object whose
+    wrapper is gone (gap-112: the object can still exist)."""
     from ._facades import _ref_address
 
+    if isinstance(ref, _ObjectMemberRef) and ref._obj() is None:
+        return _NO_ADDRESS
     try:
         return _ref_address(ref)
     except ValueError:
         return None
     except (NotImplementedError, IndexError, TypeError):
-        cls = type(ref)
-        slots = [
-            slot for base in cls.__mro__ for slot in vars(base).get("__slots__", ())
-        ]
-        return (cls, *(getattr(ref, slot) for slot in slots))
+        return _NO_ADDRESS
+
+
+def _names(ref):
+    """What a reference was made from; an object by its HOC address."""
+    slots = (
+        slot for base in type(ref).__mro__ for slot in vars(base).get("__slots__", ())
+    )
+    values = [getattr(ref, slot) for slot in slots if slot != "_obj"]
+    return [type(ref), *(getattr(value, "_obj", value) for value in values)]
 
 
 class _ScalarRef(NrnRef):
@@ -623,7 +639,17 @@ class NrnVarRef(_ScalarRef):
         _nrn_symbol_dataptr(self._sym)[0] = value
 
 
-class NrnObjectPropertyRef(_ScalarRef):
+class _ObjectMemberRef(_ScalarRef):
+    """A reference to an object's member, which does not keep the object."""
+
+    __slots__ = ("_obj", "_hoc_object")
+
+    def _bind(self, obj):
+        self._obj = weakref.ref(obj)
+        self._hoc_object = obj._obj  # its address, only to compare
+
+
+class NrnObjectPropertyRef(_ObjectMemberRef):
     """Pointer reference to a HOC-object property (e.g. ``ic._ref_amp``).
 
     Obtained via ``obj._ref_<prop>``. Optional ``idx`` selects an entry
@@ -631,10 +657,10 @@ class NrnObjectPropertyRef(_ScalarRef):
     ``ReferenceError`` if the host object is deleted.
     """
 
-    __slots__ = ("_obj", "_name", "_idx")
+    __slots__ = ("_name", "_idx")
 
     def __init__(self, obj, name, idx=None):
-        self._obj = weakref.ref(obj)
+        self._bind(obj)
         if not isinstance(name, bytes):
             name = name.encode("utf-8")
         self._name = name
@@ -692,13 +718,13 @@ class NrnObjectPropertyRef(_ScalarRef):
             _ref_property_array_set_checked(obj._obj, self._name, int(self._idx), value)
 
 
-class _TemplateMemberRef(_ScalarRef):
+class _TemplateMemberRef(_ObjectMemberRef):
     """Weakref-backed view of a user HOC template member."""
 
-    __slots__ = ("_obj", "_name")
+    __slots__ = ("_name",)
 
     def __init__(self, obj, name):
-        self._obj = weakref.ref(obj)
+        self._bind(obj)
         self._name = name
 
     def _owner(self):

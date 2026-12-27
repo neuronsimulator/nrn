@@ -808,6 +808,18 @@ def _other_hoc_pointer(other):
     return None
 
 
+def _subclass_defines(cls, name):
+    """Whether a Python subclass of a HOC class has its own *name*: an
+    assignment then goes there, as in NEURON. Only subclasses have a __dict__;
+    prefer_python_names copies a mixin's names into them."""
+    for klass in cls.__mro__:
+        if not klass.__dictoffset__:
+            return False
+        if name in vars(klass):
+            return not isinstance(vars(klass)[name], HocName)
+    return False
+
+
 def _object_order(obj, other, compare):
     # NEURON's hocobj_richcmp: wrappers order by HOC object address, and
     # any other object by its own address; a reference is incomparable.
@@ -1357,6 +1369,10 @@ class Object(metaclass=_HocClassMeta):
             hit = plan is not None and plan.scalar and plan.methods is self._methods
         except AttributeError:  # not initialised yet
             hit = False
+        cls = type(self)
+        if cls.__dictoffset__ and _subclass_defines(cls, name):
+            object.__setattr__(self, name, val)
+            return
         if hit:
             _set_scalar(self, plan, val)
             return
