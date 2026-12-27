@@ -3251,7 +3251,7 @@ static double v_trigavg(void* v) {
         int tr = int(trig->elem(i));
 
         // throw out events within the window size of the edges
-        if (tr >= pre && tr < n - post) {
+        if (tr >= pre && tr <= n - post && tr < n) {
             trcount++;
             for (int j = -pre; j < post; j++) {
                 avg->elem(j + pre) += data->elem(tr + j);
@@ -3286,7 +3286,7 @@ static Object** v_medfltr(void* v) {
         w1 = (i < n - points) ? i + points : n - 1;
         wlen = w1 - w0;
 
-        std::vector<double> window(v1->begin() + w0, v1->begin() + wlen);
+        std::vector<double> window(v1->begin() + w0, v1->begin() + w1 + 1);
         std::sort(window.begin(), window.end());
         res[i] = window[wlen / 2];
     }

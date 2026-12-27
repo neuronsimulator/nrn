@@ -1,6 +1,7 @@
 from neuron import h, nrn
 import gc
 import sys
+import tracemalloc
 import weakref
 
 version_info = sys.version_info
@@ -126,3 +127,25 @@ def test_netcon_celllist_hoc_cell():
         assert nc in list(cv.netconlist(hc1, "", ""))
         assert nc in list(cv.netconlist("", hc2, ""))
         assert nc in list(cv.netconlist("", "", ""))
+
+
+def test_new_builtin_instance_does_not_leak():
+    """Creating an instance of a built-in class, or of a Python subclass of one, must not leave
+    the temporary HocObject of the class call behind (96 bytes per instance before the fix)."""
+
+    class MyVector(h.Vector):
+        pass
+
+    sec = h.Section(name="leak_test")
+    syn = h.ExpSyn(sec(0.5))
+    n = 10_000
+    for make in (h.Vector, MyVector, lambda: h.NetCon(None, syn)):
+        make()
+        gc.collect()
+        tracemalloc.start()
+        for _ in range(n):
+            make()
+        gc.collect()
+        leaked = tracemalloc.get_traced_memory()[0]
+        tracemalloc.stop()
+        assert leaked < 8 * n, f"{make}: {leaked / n:.0f} bytes left per instance"

@@ -135,9 +135,21 @@ def test_vector_api():
     assert np.allclose(v.mag(), 6.928203230275509)
     assert v.c().reverse().meansqerr(v) == 3.2
     assert v.c().reverse().meansqerr(v, h.Vector((1, 2, 5, 4, 3))) == 8.0
-    assert (
-        v.c().trigavg(h.Vector((1, 2, 3, 4, 5)), h.Vector((1, 2, 3, 4, 5)), 1, 2) == 2
-    )
+    avg = h.Vector()
+    assert avg.trigavg(h.Vector((1, 2, 3, 4, 5)), h.Vector((1, 2, 3, 4, 5)), 1, 2) == 3
+    assert avg.to_python() == [2.0, 3.0, 4.0]
+    data10 = h.Vector(range(10))
+    assert avg.trigavg(data10, h.Vector((2, 8)), 2, 2) == 2
+    assert avg.to_python() == [3.0, 4.0, 5.0, 6.0]
+    assert avg.trigavg(data10, h.Vector((8,)), 2, 2) == 1
+    assert avg.to_python() == [6.0, 7.0, 8.0, 9.0]
+    assert avg.trigavg(data10, h.Vector((9,)), 2, 2) == 0
+    for pre, post in ((0, 2), (2, 3), (4, 2)):
+        assert avg.trigavg(data10, h.Vector((pre, 10 - post)), pre, post) == 2
+        assert avg.trigavg(data10, h.Vector((pre - 1, 11 - post)), pre, post) == 0
+    assert avg.trigavg(data10, h.Vector((9,)), 2, 0) == 1
+    assert avg.to_python() == [7.0, 8.0]
+    assert avg.trigavg(data10, h.Vector((10,)), 2, 0) == 0
 
     """
     Copying
@@ -609,3 +621,31 @@ def test_vector_api():
     assert np.allclose([error], [0.0010239221022848835])
     error = dvec.fit(fvec, "line", ivec, npyref(aftau, 0), npyref(aftau, 1))
     assert np.allclose([error], [6.593786238758728e-06])
+
+
+def test_vector_medfltr_windows():
+    values = [9, -1, 7, 2, 8, 0, 6, 3, 5, 4, 10, -2, 11, 1, 12, 8, 13, 0]
+
+    def expected(points):
+        result = []
+        for i in range(len(values)):
+            window = sorted(
+                values[max(0, i - points) : min(len(values), i + points + 1)]
+            )
+            result.append(window[(len(window) - 1) // 2])
+        return result
+
+    for points in (1, 2, 3):
+        source = h.Vector(values)
+        destination = h.Vector()
+        destination.medfltr(source, points)
+        assert destination.to_python() == expected(points)
+        assert source.to_python() == values
+
+        inplace = h.Vector(values)
+        inplace.medfltr(points)
+        assert inplace.to_python() == expected(points)
+
+    default = h.Vector(values)
+    default.medfltr()
+    assert default.to_python() == expected(3)

@@ -124,6 +124,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+          # Drop the workflow token before CMake inits submodules. A fork
+          # pull request can 403 on a public submodule URL while it is set.
+          persist-credentials: false
 
       - name: Install homebrew packages
         if: startsWith(matrix.os, 'macOS')
