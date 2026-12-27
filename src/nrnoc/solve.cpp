@@ -575,8 +575,9 @@ Node::~Node() {
 }
 
 // Nonzero while a section's nodes are freed or allocated. Both can run code (a
-// Python finalizer, a mechanism's init), and nrn_double_handle_new gives it NULL
-// for every node: pnode has gaps, and a child's 0 end can be a freed node.
+// Python finalizer, a mechanism's init), and nrn_double_handle_new and
+// nrn_rangevar_ptr_or_null give it NULL for every node: pnode has gaps, and a
+// child's 0 end can be a freed node.
 int nrn_nodes_changing{};
 namespace {
 struct NodesChanging {
