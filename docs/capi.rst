@@ -1401,7 +1401,7 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
         members of built-in classes. ``false`` for a template's other names,
         including those it declares ``external``, and for ``NULL``.
 
-    Python's ``dir(obj)`` lists the public members. Top-level symbols are not
+    Python's ``dir(obj)`` lists only public members. Top-level symbols are not
     declared ``public``, so for them the result has no meaning.
 
 .. c:function:: void nrn_double_push(double val)
