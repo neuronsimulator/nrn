@@ -1374,6 +1374,8 @@ class Object(metaclass=_HocClassMeta):
             hit = plan is not None and plan.scalar and plan.methods is methods
         except AttributeError:  # not initialised yet
             methods, hit = (), False
+        if not hit and methods.__class__ is not dict:
+            methods = ()  # not initialised: a subclass's __getattr__ answered
         own = self._user_namespaces
         if own and (name == "delay" or name in methods):
             if _defined_in(own, name):
@@ -1390,7 +1392,6 @@ class Object(metaclass=_HocClassMeta):
                 self._assign_pointer(name[5:], val)
                 return
             member = name[5:]
-            methods = getattr(self, "_methods", None) or {}
             if member in methods:
                 sym = _nrn_method_symbol(self._obj, member.encode("utf-8"))
                 if (
@@ -1411,27 +1412,21 @@ class Object(metaclass=_HocClassMeta):
             return
         # `delay` → `del` alias — see __dir__ comment above.
         actual_name = name
-        if (
-            hasattr(self, "_methods")
-            and name not in self._methods
-            and name == "delay"
-            and "del" in self._methods
-        ):
+        if name == "delay" and name not in methods and "del" in methods:
             actual_name = "del"
 
         # Resolve the alias first. Otherwise a cold subclass puts delay in
         # its Python dict and the current starts at the old HOC time.
         if type(self).__dictoffset__:  # also when a base class added the __dict__
-            methods = getattr(self, "_methods", None)
-            if methods is None or actual_name not in methods:
+            if actual_name not in methods:
                 object.__setattr__(self, name, val)
                 return
 
         # Allow setting scalar object properties (RANGEVAR or VAR doubles).
         # A user HOC template's VAR lives in its object dataspace, not behind
         # the C++ property `steer` callback used by nrn_property_set.
-        if hasattr(self, "_methods") and actual_name in self._methods:
-            _type, _ = self._methods[actual_name]
+        if actual_name in methods:
+            _type, _ = methods[actual_name]
 
             if _type == TYPES.STRING:
                 _write_hoc_template_string(self, actual_name, val)
@@ -1444,7 +1439,7 @@ class Object(metaclass=_HocClassMeta):
                 sym = _nrn_method_symbol(self._obj, name_encoded)
                 if not _nrn_symbol_is_array(sym):
                     plan = _remember_plan(
-                        self, self._methods, name, actual_name, name, _type, True
+                        self, methods, name, actual_name, name, _type, True
                     )
                     _set_scalar(self, plan, val)
                     return
@@ -1484,7 +1479,7 @@ class Object(metaclass=_HocClassMeta):
         # StringFunctions alias write (obj.aliasname = v) — see __getattr__.
         if _write_object_alias(self, name, val):
             return
-        if actual_name in (getattr(self, "_methods", None) or ()):
+        if actual_name in methods:
             raise TypeError("not assignable")  # NEURON's text for a method
         raise _unknown_name_error(self, name)
 
