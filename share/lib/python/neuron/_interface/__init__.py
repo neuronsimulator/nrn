@@ -15,6 +15,7 @@ import types
 from . import _coreneuron, _rvp_hook
 from ._docs import top_level_doc as _top_level_doc
 from .api import (
+    _N_MEMB_FUNC,
     _nrn_kschan_symbol_changes,
     HOC_LOCK,
     in_dll,
@@ -149,7 +150,12 @@ from .utils import (
     _drop_return_slot,
     _return_slot_pop,
 )
-from .mechanism import Mechanism, density_mechanism
+from .mechanism import (
+    NAMES_SEEN,
+    Mechanism,
+    density_mechanism,
+    expose_mechanism_names,
+)
 from . import utils as _utils
 
 # Slot that _mn_capture_cas writes cas() into; object._resolve_template_section
@@ -1299,6 +1305,8 @@ def _bump_model_epoch():
     # by-name caches keep. Checked here, once per HOC call, not per access.
     if _nrn_kschan_symbol_changes() != KSCHAN_SEEN[0]:
         forget_stale_symbols()
+    if _N_MEMB_FUNC.value != NAMES_SEEN[0]:  # gap-66
+        expose_mechanism_names()
 
 
 def _allsec_head_links():
@@ -2073,17 +2081,13 @@ class NEURON(metaclass=_TopLevelMeta):
         )
         if not isinstance(source_ref, numeric_refs):
             raise TypeError(usage)
-        if not isinstance(pointer_name, str):
+        if not isinstance(pointer_name, str) or not pointer_name.isascii():
             raise TypeError(usage)
-        try:
-            pointer_name.encode("ascii")
-        except UnicodeEncodeError:
-            raise TypeError("POINTER name can contain only ascii characters") from None
 
         if isinstance(target, Object):
             target._check_located()
         elif isinstance(target, Mechanism):
-            target._seg._sec._check_alive()
+            target._check_valid()  # also uninserted since (nrn#4009)
         else:
             raise TypeError(usage)
 
@@ -2556,6 +2560,7 @@ TYPES.discover_template_scoped(h)
 h._rebuild_function_types()
 n._rebuild_function_types()
 TYPES.probe_section_ref()
+expose_mechanism_names()
 TYPES.validate()
 
 if PROVIDER_HOOKS:

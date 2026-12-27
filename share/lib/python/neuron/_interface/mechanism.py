@@ -16,6 +16,9 @@ from .api import (
     _nrn_rangevar_get_or_nan as _RANGEVAR_GET_OR_NAN,
     _nrn_rangevar_set_nothrow as _RANGEVAR_SET_NOTHROW,
     _data_changes_mv as _DATA_CHANGES,
+    _node_ptr_or_null,
+    _nrn_double_handle_free,
+    _storage_changes,
     _C_DOUBLE_FROM_ADDR,
     _nrn_rangevar_ptr_or_null as _RANGEVAR_PTR_OR_NULL,
     _RV_INDEX,
@@ -30,6 +33,9 @@ from .api import (
     _PACKAGE,
 )
 from .nrnref import (
+    _VOLTAGE_SYMBOL,
+    _locate,
+    _new_handle,
     NrnRangeArrayRef,
     NrnRangeVarRef,
     NrnRef,
@@ -40,6 +46,7 @@ from .utils import (
     _name_error,
     FuncWrapper,
     _try_wrap_density_nmodlrandom,
+    expose_hoc_names,
     list_functions,
 )
 
@@ -110,6 +117,35 @@ def _all_density_mechanism_names():
     names = [name for _, name in mechs]
     _MECHANISM_NAMES[:] = [names, seen]
     return list(names)
+
+
+# n_memb_func when expose_mechanism_names last ran.
+NAMES_SEEN = [None]
+
+
+def expose_mechanism_names():
+    """Give Segment, Section and Mechanism a HocName for every mechanism and
+    range variable (gap-66). Run at import and after a HOC call that added
+    a mechanism type (_bump_model_epoch)."""
+    NAMES_SEEN[0] = _N_MEMB_FUNC.value
+    types = {name: type_ for name, (type_, _) in list_functions().items()}
+    mechanisms = {name for name, type_ in types.items() if type_ == TYPES.MECHANISM}
+    ranges = [name for name, type_ in types.items() if type_ == TYPES.RANGEVAR]
+    owned, members = [], list(ranges)
+    for name in types:
+        # gnabar_hh is seg.hh.gnabar. A mechanism's name can contain "_". Other
+        # names that end like this do no harm: __getattr__ refuses them.
+        at = name.find("_", 1)
+        while at > 0:
+            if name[at + 1 :] in mechanisms:
+                owned.append(name)
+                members.append(name[:at])
+            at = name.find("_", at + 1)
+    refs = [f"_ref_{name}" for name in ranges]
+    sections = _PACKAGE.sections
+    expose_hoc_names(sections.Section, ranges)
+    expose_hoc_names(sections.Segment, [*ranges, *refs, *mechanisms, *owned])
+    expose_hoc_names(Mechanism, [*members, *(f"_ref_{name}" for name in members)])
 
 
 # Mechanism name -> its variable names in declaration order. Fixed once the
@@ -348,6 +384,25 @@ def _checked_rangevar_get(mech, sym):
     return value.value
 
 
+# Mechanism name -> the scalar variable whose handle marks an instance of it, or
+# v where it has none with an address of its own (extracellular, a mechanism
+# with only arrays): then the node is followed and ismembrane asked, which does
+# not notice an uninsert followed by an insert.
+ANCHORS = {}
+
+
+def _anchor(name, sec_ptr, x):
+    symbol = ANCHORS.get(name)
+    if symbol is None:
+        for _, symbol, sym_type in _live_symbols(_declaration_order(name) or ()):
+            if sym_type == TYPES.RANGEVAR and _node_ptr_or_null(symbol, sec_ptr, x):
+                break
+        else:
+            symbol = _VOLTAGE_SYMBOL
+        ANCHORS[name] = symbol
+    return symbol
+
+
 class Mechanism:
     """A density mechanism (e.g. ``hh``, ``pas``) at a specific segment.
 
@@ -364,9 +419,9 @@ class Mechanism:
         "_x",
         "_name",
         "_is_ion",
-        "_epoch",
-        "_nseg",
-        "_x_nseg",
+        "_handle",
+        "_anchor",
+        "_seen",
         "__nrn_rv",
     )
 
@@ -375,35 +430,37 @@ class Mechanism:
     def __reduce_ex__(self, protocol):
         raise TypeError("cannot pickle 'nrn.Mechanism' object")
 
-    def __init__(self, seg, name, node=None):
-        # Slots set with object.__setattr__, past __setattr__'s name checks.
+    def __init__(self, seg, name, node=None, handle=None):
+        _SET_HANDLE(self, handle)
         # The segment it was taken from, which segment() returns; NEURON's
         # mechanism keeps it through nseg changes.
-        _set_slot(self, "_from", seg)
+        _SET_FROM(self, seg)
         # The segment of the node it is in: *node* at a child's 0 end, where
         # it is the parent's (Segment._node_owner). Its variables are read and
         # written there, at _x, where that node is now.
         if node is not None:
             # A non-owning copy: the user's parent Section is not kept alive.
             sections = _PACKAGE.sections
-            node = sections.Segment(sections.Section._from_ptr(node._sec._sec), node._x)
-        seg = seg if node is None else node
-        _set_slot(self, "_seg", seg)
-        _set_slot(self, "_x", seg._x)
-        _set_slot(self, "_name", name)
-        _set_slot(self, "_is_ion", name.endswith("_ion"))
-        # Model epoch at which Segment.__getattr__ validated this wrapper as
-        # inserted. A later mutation bumps the epoch and __getattr__ revalidates.
-        _set_slot(self, "_epoch", _PACKAGE._MODEL_EPOCH)
-        # The section's nseg generation when this wrapper was made. Fixed: a
-        # Segment serves its cached wrapper only while it is current, since
-        # after an nseg change the segment may be at another node.
-        generation = _PACKAGE.sections.current_nseg_generation(seg._sec._sec)
-        _set_slot(self, "_nseg", generation)
-        # The generation _x was found for. An nseg change keeps some nodes
-        # (sections.follow_node) and the wrapper follows its own.
-        _set_slot(self, "_x_nseg", generation)
+            seg = sections.Segment(sections.Section._from_ptr(node._sec._sec), node._x)
+        _SET_SEG(self, seg)
+        x = seg._x
+        _SET_X(self, x)
+        _SET_NAME(self, name)
+        _SET_IS_ION(self, name.endswith("_ion"))
+        # The handle, to one of its variables, says which node it is in and
+        # dies with it; None at an end, whose node nseg changes keep. _seen is
+        # the storage change count _x was last found at.
+        _SET_SEEN(self, _storage_changes[0])
+        _SET_ANCHOR(self, ANCHORS.get(name))
+        if handle is None and 0.0 < x < 1.0:
+            sec_ptr = seg._sec._sec
+            symbol = _anchor(name, sec_ptr, x)
+            _SET_ANCHOR(self, symbol)
+            _SET_HANDLE(self, _new_handle(symbol, sec_ptr, x))
         _SET_MECH_RV(self, None)
+
+    def __del__(self, _free=_nrn_double_handle_free):
+        _free(self._handle)
 
     def _check_valid(self):
         """Raise ReferenceError if this mechanism's storage is gone, or the
@@ -415,41 +472,45 @@ class Mechanism:
     def _check_node(self):
         """Raise ReferenceError if this mechanism's storage is gone.
 
-        The section deleted, the mechanism uninserted, or its node freed by an
-        nseg change. Checked in full only after a model mutation (the epoch
-        moved). A mechanism uninserted and inserted again counts as valid here;
-        in NEURON the old wrapper stays dead.
+        The section deleted, the mechanism uninserted (also if it was inserted
+        again since), or its node freed by an nseg change.
         """
         self._seg._sec._check_alive()
-        ep = _PACKAGE._MODEL_EPOCH
-        if ep != self._epoch:
-            sec = self._seg._sec
-            # Staleness is inferred here from ismembrane and the nseg generation
-            # (gap-68, gap-83). A held double handle (nrn#4010, open PR) returns
-            # NULL once stale and would replace this (approach A-25, A-27).
-            # Not has_membrane, whose HOC call through n moves the epoch.
-            if not _PACKAGE.sections._ismembrane(sec._sec, self._name):
+        while self._seen != _storage_changes[0]:
+            seen = _storage_changes[0]
+            x = self._where()
+            if x is None:
                 raise ReferenceError(
-                    f"mechanism '{self._name}' is no longer inserted in {sec!r}"
+                    f"mechanism '{self._name}' is no longer inserted in "
+                    f"{self._seg._sec!r}"
                 )
-            # Also counts an nseg change made by a HOC statement.
-            generation = _PACKAGE.sections.current_nseg_generation(sec._sec)
-            if generation != self._x_nseg:
-                # NEURON keeps a node's mechanisms when an nseg change reuses
-                # the node, and frees them otherwise (sections.follow_node).
+            self._x = x
+            self._seen = seen
 
-                x = _PACKAGE.sections.follow_node(
-                    sec._sec, self._x_nseg, self._x, bool(sec.orientation())
-                )
-                if x is None:
-                    raise ReferenceError(
-                        f"mechanism '{self._name}' is no longer inserted in {sec!r}"
-                    )
-                self._x = x
-                self._x_nseg = generation
-            # Recorded after the HOC calls above: one that bumps the epoch
-            # would make the next access check again.
-            self._epoch = _PACKAGE._MODEL_EPOCH
+    def _at(self, x):
+        """True if this wrapper is for the node now at *x*."""
+        if self._seen != _storage_changes[0]:
+            seen = _storage_changes[0]
+            where = self._where()
+            if where is None:
+                return False
+            _set_slot(self, "_x", where)
+            _set_slot(self, "_seen", seen)
+        return self._x == x
+
+    def _where(self):
+        """The x its node is at now, or None if its storage is gone."""
+        sec_ptr = self._seg._sec._sec
+        x, handle = self._x, self._handle
+        if handle is not None:
+            x = _locate(handle, self._anchor, sec_ptr, x)
+        if (
+            x is not None
+            and (handle is None or self._anchor == _VOLTAGE_SYMBOL)
+            and not _PACKAGE.sections._ismembrane(sec_ptr, self._name)
+        ):
+            return None
+        return x
 
     def _check_valid_for_assignment(self):
         """_check_valid, with NEURON's text for an assignment through a
@@ -569,7 +630,7 @@ class Mechanism:
         # is a hint, not a contract; nrn_section_change_counter is the public
         # counter to key this on.
         entry = None
-        if self._epoch == _PACKAGE._MODEL_EPOCH and (
+        if self._seen == _storage_changes[0] and (
             0.0 < self._x < 1.0 or not _TREE_CHANGED.value
         ):
             entry = _MECH_ATTR_CACHE.get(self._name, _NO_ENTRIES).get(name)
@@ -594,7 +655,6 @@ class Mechanism:
             value = _RANGEVAR_GET_OR_NAN(entry[1], sec_ptr, self._x)
             if value == value:
                 return value
-            _set_slot(self, "_epoch", None)  # NaN: ismembrane too (gap-68)
         # HOC can delete the host section while this Mechanism is held; check
         # before touching freed Section*/node storage. Dunder probes
         # (copy/pickle) skip the check and raise AttributeError as usual, but
@@ -828,7 +888,7 @@ class Mechanism:
                 self, name, "%s_%s" % (name[5:], self._name), "nrn.Mechanism"
             )
         entry = None  # the fast path of __getattr__
-        if self._epoch == _PACKAGE._MODEL_EPOCH and (
+        if self._seen == _storage_changes[0] and (
             0.0 < self._x < 1.0 or not _TREE_CHANGED.value
         ):
             entry = _MECH_ATTR_CACHE.get(self._name, _NO_ENTRIES).get(name)
@@ -859,7 +919,6 @@ class Mechanism:
                     entry[1], sec_ptr, self._x, _RV_INDEX, value, _RV_ERR, _RV_ERR_SIZE
                 ):
                     return
-                _set_slot(self, "_epoch", None)  # ismembrane too (gap-68)
             except ctypes.ArgumentError:
                 pass  # raised below, after the checks
 
@@ -975,6 +1034,14 @@ class Mechanism:
 
 
 _SET_MECH_RV = Mechanism._Mechanism__nrn_rv.__set__
+_SET_HANDLE = Mechanism._handle.__set__
+_SET_FROM = Mechanism._from.__set__
+_SET_SEG = Mechanism._seg.__set__
+_SET_X = Mechanism._x.__set__
+_SET_NAME = Mechanism._name.__set__
+_SET_IS_ION = Mechanism._is_ion.__set__
+_SET_SEEN = Mechanism._seen.__set__
+_SET_ANCHOR = Mechanism._anchor.__set__
 
 
 # Set by the neuron package: builds what h.<mechanism> returns (its

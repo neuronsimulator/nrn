@@ -23,10 +23,16 @@ from .api import (
     _nrn_double_ptr_pop,
     _nrn_double_ptr_push,
     _nrn_object_ref,
-    _nrn_rangevar_get_or_nan,
-    _nrn_rangevar_push,
+    _nrn_rangevar_get_nothrow,
     _nrn_rangevar_push_nothrow,
+    _nrn_double_handle_free,
+    _nrn_double_handle_new,
+    _nrn_double_handle_ptr,
+    _nrn_double_handle_push,
+    _nrn_nseg_get,
     _nrn_section_is_active,
+    _node_ptr_or_null,
+    _storage_changes,
     _nrn_str_pop,
     _nrn_str_push,
     _nrn_symbol,
@@ -234,251 +240,267 @@ def _push_double_ptr(ptr, count):
     _nrn_double_ptr_push(ptr)
 
 
-def _rangevar_address(sym, sec_ptr, x):
-    """A range variable's own storage at x, as NEURON's reference holds it.
+def _new_handle(sym, sec_ptr, x, index=0):
+    """A core data_handle<double> to range variable *sym* at *x*, for the caller
+    to free (_nrn_double_handle_free).
 
-    nrn_rangevar_push finds it with nrn_rangepointer, which recomputes
-    nothing, on every core. On a core with nrn#3978 nrn_rangevar_get first
-    derives a pending diam from the section's geometry and silently sets
-    every diam <= 0 to 1e-6, where NEURON's reference and nrn_area_ri's check
-    see the stored value.
+    It follows the value through nseg changes and storage moves and reads as
+    NULL once NEURON freed it, so nothing here has to know which node is which.
     """
-    # approach A-87: this stack round trip is the only pointer route until
-    # nrn_rangevar_ptr_or_null (nrn#3982, open PR) is in the pin. Check the
-    # nrn#3978 diam behaviour first.
-    with HOC_LOCK:  # the pop must take this push (gap-72)
-        pushed = True  # before the push: an interrupt comes as it returns
-        try:
-            _nrn_rangevar_push(sym, sec_ptr, x)
-            pushed = False
-            raw = _nrn_double_ptr_pop()
-        finally:
-            if pushed:
-                _nrn_double_ptr_pop()
-    if not raw:
-        raise RuntimeError("could not acquire a pointer to the range variable")
-    return raw
+    handle = _nrn_double_handle_new(sym, sec_ptr, x, index)
+    if handle:
+        return handle
+    if not _nrn_section_is_active(sec_ptr):
+        raise ReferenceError("can't access a deleted section")
+    err = _ERR_BUF()
+    result = ctypes.c_double()
+    _nrn_rangevar_get_nothrow(
+        sym, sec_ptr, x, index, ctypes.byref(result), err, _ERR_BUF_SIZE
+    )
+    raise AttributeError(err.value.decode("utf-8", "replace"))
 
 
-def _store_through_pointer(sym, sec_ptr, x, value):
-    """Write a range variable's own storage, as NEURON's reference does.
+def _locate(handle, sym, sec_ptr, x):
+    """The center x of the node the value of *handle* (*sym*, a scalar) is in
+    now, trying *x* first; None if NEURON freed it."""
+    address = _nrn_double_handle_ptr(handle)
+    if not address or not _nrn_section_is_active(sec_ptr):
+        return None
+    if _node_ptr_or_null(sym, sec_ptr, x) == address:
+        return x
+    for x in _PACKAGE.sections._nseg_xs(_nrn_nseg_get(sec_ptr)):
+        if _node_ptr_or_null(sym, sec_ptr, x) == address:
+            return x
+    return None
 
-    ``nrn_rangevar_set`` also rewrites what a ``diam`` write implies (3-D
-    points, areas) on cores that do so; a reference store only changes the
-    node's value.
-    """
-    value = _as_double(value)
-    _rangevar_address(sym, sec_ptr, x)[0] = value
+
+_VOLTAGE_SYMBOL = _nrn_symbol(b"v")
+_STALE = (None, None)
+_C_DOUBLE_AT = ctypes.c_double.from_address
+
+# Range variable name -> whether a handle to it goes stale. Not vext, whose
+# handle is a bare address, nor i_membrane_, whose storage can be turned off,
+# nor what a POINTER points at outside NEURON's storage. diam is listed because
+# asking the core for its text runs a pending geometry recompute.
+_COUNTED = {b"i_membrane_": False, b"v": True, b"diam": True}
+# "_ref_<name>" -> (name, symbol) of the scalars found counted, for Segment's
+# short path. A POINTER is never listed: its target decides each time.
+REF_SYMBOLS = {}
+
+
+def _is_counted(name, sym, sec_ptr, x, index):
+    counted = _COUNTED.get(name)
+    if counted is None:
+        buf = ctypes.create_string_buffer(64)
+        length = _nrn_rangevar_handle_str(sym, sec_ptr, x, index, buf, len(buf))
+        counted = length >= 0 and b"{raw=" not in buf.value
+        text = name.decode("utf-8")
+        if length >= 0 and not _PACKAGE.sections._is_pointer_rangevar(text, sym):
+            _COUNTED[name] = counted
+    return counted
 
 
 class NrnRangeVarRef(NrnRef):
-    """Pointer reference to a segment range variable, for HOC pointer args.
+    """Pointer reference to a segment range variable: ``seg._ref_v``.
 
-    Obtained via ``seg._ref_v`` / ``seg._ref_gnabar_hh``. Used as a HOC
-    pointer (``netcon.record(seg._ref_v)``, ``vec.record(seg._ref_v)``).
-    HOC/template-owned Section wrappers are held strongly, so temporaries such
-    as ``cell.soma[0](0.5)._ref_v`` stay valid through argument push (gap-50).
-    Python-owned Sections are held weakly, so dropping the last owning wrapper
-    still frees the section as in real NEURON.
+    As NEURON's, a data handle: it does not keep its section alive.
     """
 
-    __slots__ = ("_sec", "_sec_ref", "_x", "_name", "_sym", "_nseg", "_index")
+    __slots__ = ("_sec", "_sec_ref", "_x", "_name", "_sym", "_index", "_handle", "_at")
 
-    # _x is captured at construction. If nseg changes afterward, x may land in
-    # a different or nonexistent segment; real NEURON behaves the same way.
     # _index is the element of a range variable array (None for a scalar);
     # NrnRangeArrayRef makes these for seg._ref_<array>[i].
-    def __init__(self, sec, x, name, index=None, sym=None):
+    # _at is (storage change count, the double there then).
+    def __init__(self, sec, x, name, index=None, sym=None, handle=None):
+        self._handle = handle
+        if name.__class__ is not bytes:
+            name = name.encode("utf-8")
+        if sym is None:
+            sym = _nrn_symbol(name)
+            if sym is None:
+                raise NameError(f"No such mechanism or variable: {name}")
         self._index = index
-        self._sec = None
-        self._sec_ref = None
         if sec.is_pysec():
+            self._sec = None
             self._sec_ref = weakref.ref(sec)
         else:
             self._sec = sec
+            self._sec_ref = None
         self._x = x
-        if not isinstance(name, bytes):
-            name = name.encode("utf-8")
         self._name = name
-        self._sym = _nrn_symbol(self._name) if sym is None else sym
-        if self._sym is None:
-            raise NameError(f"No such mechanism or variable: {self._name}")
-        # NEURON's handle follows its node through nseg changes and dies with
-        # it (sections.follow_node); _check_nseg moves _x along.
-        self._nseg = _PACKAGE.sections.current_nseg_generation(sec._sec)
-
-    def _check_nseg(self, sec):
-        # Also catches an nseg change made from HOC code (sync_nseg), which
-        # NEURON's handle sees: its node may be gone (datahandle test_1).
-        sections = _PACKAGE.sections
-        sec_ptr = sec._sec
-        sections.sync_nseg(sec_ptr)
-        generation = sections.NSEG_GENERATION.get(sec_ptr, 0)
-        if generation == self._nseg:
+        self._sym = sym
+        self._at = _STALE
+        if handle:
             return
-        x = sections.follow_node(sec_ptr, self._nseg, self._x, bool(sec.orientation()))
-        if x is None:
-            raise ValueError("Invalid data_handle")
-        self._x = x
-        self._nseg = generation
+        if _is_counted(name, sym, sec._sec, x, index or 0):
+            self._handle = _new_handle(sym, sec._sec, x, index or 0)
+            if index is None and name in _COUNTED:
+                REF_SYMBOLS["_ref_" + name.decode("utf-8")] = name, sym
+        else:
+            self.__class__ = _NodeRangeVarRef
+            if 0.0 < x < 1.0:
+                self._handle = _new_handle(_VOLTAGE_SYMBOL, sec._sec, x)
+
+    def __del__(self, _free=_nrn_double_handle_free):
+        _free(self._handle)
 
     def __repr__(self):
-        # repr stays usable after a weakly held Section is gone; data access
-        # still raises through _section(). A reference that can no longer
-        # be read (section deleted, mechanism uninserted) says "died", as
-        # NEURON's data_handle repr does.
+        # Usable after the section is gone. One that can no longer be read
+        # says "died", as NEURON's data_handle repr does.
         sec = self._sec if self._sec is not None else self._sec_ref()
         target = f"{sec}({self._x}).{self._name.decode('utf-8')}"
         if self._index is not None:
             target += f"[{self._index}]"
         try:
-            self._checked_target()
+            self._cell(0)
         except (ReferenceError, RuntimeError, ValueError):
             return f"<NrnRef to {target}: died>"
         described = self._handle_text(sec)
         return described if described is not None else f"<NrnRef to {target}>"
 
     def _handle_text(self, sec):
-        """NEURON's text for the reference, from the core (gap-65).
-
-        None when there is no section or the core reports a failure.
-        """
-
-        if sec is None:
+        """NEURON's text for the reference, from the core (gap-65), or None."""
+        x = self._x if sec is None else self._where(sec)
+        if sec is None or x is None:
             return None
         buf = ctypes.create_string_buffer(256)
-        length = _nrn_rangevar_handle_str(
-            self._sym, sec._sec, self._x, self._index or 0, buf, len(buf)
-        )
+        args = self._sym, sec._sec, x, self._index or 0
+        length = _nrn_rangevar_handle_str(*args, buf, len(buf))
         if length < 0:
             return None
         if length >= len(buf):
             buf = ctypes.create_string_buffer(length + 1)
-            _nrn_rangevar_handle_str(
-                self._sym, sec._sec, self._x, self._index or 0, buf, len(buf)
-            )
+            _nrn_rangevar_handle_str(*args, buf, len(buf))
         return buf.value.decode("utf-8", errors="replace")
 
-    def _section(self, error=ValueError, message="Invalid data_handle"):
-        """The section, or NEURON's error for a reference whose section Python
-        deleted: the same as one HOC deleted."""
-        if self._sec is not None:
-            return self._sec
-        sec = self._sec_ref()
-        if sec is None:
-            raise error(message)
-        return sec
+    def _where(self, sec):
+        """The x of its node now, or None: where a new handle has its address."""
+        address = _nrn_double_handle_ptr(self._handle)
+        args = self._sym, sec._sec
+        for x in (self._x, *_PACKAGE.sections._nseg_xs(_nrn_nseg_get(sec._sec))):
+            handle = _nrn_double_handle_new(*args, x, self._index or 0)
+            found = _nrn_double_handle_ptr(handle) == address
+            _nrn_double_handle_free(handle)
+            if found:
+                return x
+        return None
 
     def _push(self, count=_SCRATCH):
-        sec = self._section(RuntimeError, "Invalid pointer")
-        # A section deleted through HOC keeps its wrapper but frees the C
-        # section. Raise NEURON's HOC error for a dead pointer argument
-        # instead of pushing freed state.
-        if not _nrn_section_is_active(sec._sec):
-            raise RuntimeError("Invalid pointer")
-        self._check_nseg(sec)
-        name = self._name.decode("utf-8")
-        if not 0.0 < self._x < 1.0:  # a section loop throws in the push
-            _PACKAGE.sections._ensure_rangevar_topology(sec._sec, self._x, name)
-        if name == "diam":
-            # The stored value, as NEURON's handle: the nothrow push first runs
-            # a pending geometry recompute (nrn_area_ri), which raises for a
-            # diam <= 0 and replaces the value after pt3dadd. Every node has
-            # diam, a scalar, so this push cannot fail.
-            sym, sec_ptr, x = self._sym, sec._sec, self._x
-            count[0] += 1
-            _nrn_rangevar_push(sym, sec_ptr, x)
-            return
-        # Takes the array index directly, and reports a failure (a
-        # mechanism that is no longer inserted, i_membrane_ without
-        # use_fast_imem) as an error instead of a HOC error, which would
-        # cross ctypes as a C++ exception and abort the process.
-        err = _ERR_BUF()
-        sym, sec_ptr, x, index = self._sym, sec._sec, self._x, self._index or 0
         count[0] += 1
-        if _nrn_rangevar_push_nothrow(sym, sec_ptr, x, index, err, _ERR_BUF_SIZE):
+        if not _nrn_double_handle_push(self._handle):
             count[0] -= 1  # nothing was pushed
-            raise RuntimeError(err.value.decode("utf-8", "replace"))
+            raise RuntimeError("Invalid pointer")
 
-    def _checked_target(self):
-        """Return (section, name, kind) or raise before the core is touched.
+    def _cell(self, offset):
+        """(storage change count, the double *offset* elements on)."""
+        while True:
+            seen = _storage_changes[0]
+            address = _nrn_double_handle_ptr(self._handle)
+            if not address:
+                raise ValueError("Invalid data_handle")
+            box = _C_DOUBLE_AT(address + 8 * offset)
+            if seen == _storage_changes[0]:
+                return seen, box
 
-        nrn_rangevar_get/set dereference unchecked. The core throws through
-        ctypes and aborts the process after the mechanism is uninserted, on an
-        array symbol, or through an unset POINTER.
-        """
-
-        sec = self._section()
-        if not _nrn_section_is_active(sec._sec):
-            # HOC deleted the section: NEURON's reference is a dead
-            # data_handle. Reading it here would SIGABRT.
-            raise ValueError("Invalid data_handle")
-        self._check_nseg(sec)
-        name = (
-            self._name.decode("utf-8") if isinstance(self._name, bytes) else self._name
-        )
-        if _PACKAGE.sections._missing_owner(sec, name) is not None:
-            raise ValueError("Invalid data_handle")
-        info = _PACKAGE.sections._get_symbol_info(name)
-        if info is None:
-            raise NameError(f"No such mechanism or variable: {name}")
-        if info[2]:
-            return sec, name, ("array", info[3])
-        if _PACKAGE.sections._is_pointer_rangevar(name, info[0]):
-            return sec, name, "pointer"
-        return sec, name, info[0]
-
-    def _element(self, idx, name, length):
+    def _element(self, idx):
         # NEURON's element pointer indexes relative to itself:
         # seg._ref_xg[0][1] is xg[1], and seg._ref_xg[1][-1] is xg[0].
         offset = _as_index(idx, "indices must be integers, not {}")
-        base = self._index or 0
-        element = base + offset
-        if not 0 <= element < length:
-            raise IndexError(f"{name}[{base}] next_array_element({idx}): out of range")
-        return element
+        name = self._name.decode("utf-8")
+        length = _PACKAGE.sections._get_symbol_info(name)[3]
+        if not 0 <= self._index + offset < length:
+            raise IndexError(
+                f"{name}[{self._index}] next_array_element({idx}): out of range"
+            )
+        return offset
 
+    # A gc pass (any Python call may run one) can free or move storage: the
+    # count is compared last, with nothing between it and the access.
     def __getitem__(self, idx):
-        sec, name, kind = self._checked_target()
-        if isinstance(kind, tuple):  # ("array", length)
-            length = kind[1]
-            element = self._element(idx, name, length)
-            return _PACKAGE.sections._ArrayRangeVar(sec, self._x, name, length)[element]
+        if self._index is not None:
+            offset, at = self._element(idx), _STALE
+            while at[0] != _storage_changes[0]:
+                at = self._cell(offset)
+            return at[1].value
         if idx != 0:
             raise IndexError("Only index 0 is supported")
-        if kind == "pointer":
-            return _PACKAGE.sections._pointer_rangevar_get(sec, self._x, name)
-        if not 0.0 < self._x < 1.0:  # a section loop throws in the read
-            _PACKAGE.sections._ensure_rangevar_topology(sec._sec, self._x, name)
-        if name == "diam":  # the stored value, not a recomputed one
-            return _rangevar_address(kind, sec._sec, self._x)[0]
-        value = _nrn_rangevar_get_or_nan(kind, sec._sec, self._x)
-        if value == value:
-            return value
-        return _PACKAGE.sections._node_get(sec, kind, self._x)
+        at = self._at
+        while at[0] != _storage_changes[0]:
+            at = self._at = self._cell(0)
+        return at[1].value
 
     def __setitem__(self, idx, value):
         if value.__class__ is not float and value.__class__ is not int:
             value = _as_double(value)  # user code may run: before the checks
-        sec, name, kind = self._checked_target()
-        if isinstance(kind, tuple):  # ("array", length)
-            length = kind[1]
-            element = self._element(idx, name, length)
-            _PACKAGE.sections._ArrayRangeVar(sec, self._x, name, length)[
-                element
-            ] = value
-            return
-        if idx != 0:
-            raise IndexError("Only index 0 is supported")
-        if kind == "pointer":
-            _PACKAGE.sections._pointer_rangevar_set(sec, self._x, name, value)
-            return
-        if not 0.0 < self._x < 1.0:  # a section loop throws in the write
-            _PACKAGE.sections._ensure_rangevar_topology(sec._sec, self._x, name)
-        if name == "diam":
-            _store_through_pointer(kind, sec._sec, self._x, value)
-            return
-        _PACKAGE.sections._node_set(sec, kind, self._x, value)
+        if self._index is not None:
+            offset, at = self._element(idx), _STALE
+            while at[0] != _storage_changes[0]:
+                at = self._cell(offset)
+        else:
+            if idx != 0:
+                raise IndexError("Only index 0 is supported")
+            at = self._at
+            while at[0] != _storage_changes[0]:
+                at = self._at = self._cell(0)
+        at[1].value = value
+
+
+class _NodeRangeVarRef(NrnRangeVarRef):
+    """A reference whose own handle would not go stale (see _COUNTED).
+
+    Its handle is to v, so it follows the node; the variable is looked up there
+    on every access.
+    """
+
+    __slots__ = ()
+
+    def _where(self, sec):
+        if self._handle is None:
+            return self._x
+        return _locate(self._handle, _VOLTAGE_SYMBOL, sec._sec, self._x)
+
+    def _segment(self, error, message):
+        sec = self._sec if self._sec is not None else self._sec_ref()
+        if sec is None or not _nrn_section_is_active(sec._sec):
+            raise error(message)
+        x = self._where(sec)
+        if x is None:
+            raise error(message)
+        return sec(x)
+
+    def _cell(self, offset):
+        return self[offset]
+
+    def _push(self, count=_SCRATCH):
+        seg = self._segment(RuntimeError, "Invalid pointer")
+        _PACKAGE.sections._ensure_rangevar_topology(
+            seg._sec._sec, seg._x, self._name.decode("utf-8")
+        )
+        err = _ERR_BUF()
+        args = self._sym, seg._sec._sec, seg._x, self._index or 0
+        count[0] += 1
+        if _nrn_rangevar_push_nothrow(*args, err, _ERR_BUF_SIZE):
+            count[0] -= 1  # nothing was pushed
+            raise RuntimeError(err.value.decode("utf-8", "replace"))
+
+    def _access(self, idx, *value):
+        seg = self._segment(ValueError, "Invalid data_handle")
+        name = self._name.decode("utf-8")
+        try:
+            if self._index is not None:
+                target, key = getattr(seg, name), self._index + self._element(idx)
+                return operator.setitem(target, key, *value) if value else target[key]
+            if idx != 0:
+                raise IndexError("Only index 0 is supported")
+            return setattr(seg, name, *value) if value else getattr(seg, name)
+        except AttributeError:
+            raise ValueError("Invalid data_handle") from None
+
+    def __getitem__(self, idx):
+        return self._access(idx)
+
+    def __setitem__(self, idx, value):
+        self._access(idx, _as_double(value))
 
 
 class NrnRangeArrayRef(NrnRef):

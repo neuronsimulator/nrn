@@ -108,6 +108,7 @@ from .utils import (
     _name_error,
     _wrap_owned_object,
     FuncWrapper,
+    HocName,
     READ_ONLY_METHODS,
     _drop_return_slot,
     _pop_pushed_section,
@@ -120,6 +121,7 @@ from .utils import (
     is_point_process_class,
     list_functions,
     list_methods,
+    prefer_python_names,
     _PythonObjectArg,
 )
 from . import utils as _utils
@@ -898,6 +900,10 @@ class Object(metaclass=_HocClassMeta):
     # (``cls[i]``) and the user-construction path in __init__.
     _hoc_class_name = None
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        prefer_python_names(cls)
+
     def __init__(self, *args, sec=_NO_SEC):
         # User construction only: _hoc_class_name names the template and
         # _construct_hoc_object pushes the args. Code holding a raw HOC obj*
@@ -1259,9 +1265,13 @@ class Object(metaclass=_HocClassMeta):
         for klass in type(self).__mro__:
             if klass is object:
                 continue
-            for name in klass.__dict__:
+            for name, value in klass.__dict__.items():
                 # ref is this interface's helper, but a subclass may define it.
-                if not name.startswith("_") and (klass is not Object or name != "ref"):
+                if (
+                    not name.startswith("_")
+                    and (klass is not Object or name != "ref")
+                    and value.__class__ is not HocName
+                ):
                     methods.add(name)
         methods.update(name for name in dir(type(self)) if name.startswith("__"))
         return sorted(methods)
@@ -1557,15 +1567,21 @@ class Object(metaclass=_HocClassMeta):
                     return wrapped
 
             elif _type == TYPES.METHOD_SECTIONREF:
-                # NEURON: sr.sec/parent/root/trueparent are Sections (TypeError
-                # "No value" when there is none, e.g. the parent of a root);
-                # sr.child is an array, sr.child[i].
+                # NEURON: sr.sec/parent/root/trueparent are Sections, sr.child is
+                # an array. A missing parent is an AttributeError (nrn#3992).
                 if name == "child":
                     return _SectionRefChildren(self)
                 try:
+                    # Asked first: steering to a missing parent prints an error.
+                    if (
+                        name.endswith("parent")
+                        and not self.__getattr__(f"has_{name}")()
+                    ):
+                        owner = _steer_sectionref(self, "sec")
+                        raise AttributeError(f"SectionRef has no parent for {owner}")
                     section = _steer_sectionref(self, name)
                 except RuntimeError:
-                    section = None  # HOC: the steering has no such section
+                    section = None  # HOC: the section was deleted
                 if section is None:
                     raise TypeError("No value")
                 return section

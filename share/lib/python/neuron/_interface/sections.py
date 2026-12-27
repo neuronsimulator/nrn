@@ -42,6 +42,8 @@ from .api import (
     _section_changes as _SECTION_CHANGES,
     _section_changes_mv as _SECTION_CHANGES_MV,
     _data_changes_mv as _DATA_CHANGES,
+    _storage_changes,
+    _nrn_double_handle_new as _HANDLE_NEW,
     _C_DOUBLE_FROM_ADDR,
     _nrn_rangevar_ptr_or_null as _RANGEVAR_PTR_OR_NULL,
     _nrn_rangevar_set_all as _RANGEVAR_SET_ALL,
@@ -93,7 +95,13 @@ from .api import (
     _PACKAGE,
 )
 from . import api as _api
-from .nrnref import NrnRangeArrayRef, NrnRangeVarRef, NrnRef, _sequence_index
+from .nrnref import (
+    REF_SYMBOLS,
+    NrnRangeArrayRef,
+    NrnRangeVarRef,
+    NrnRef,
+    _sequence_index,
+)
 from .utils import (
     _DELETED_SECTION,
     _drop_return_slot,
@@ -101,6 +109,7 @@ from .utils import (
     _pop_args,
     _pop_pushed_section,
     _try_wrap_density_nmodlrandom,
+    python_names,
 )
 from . import utils as _utils
 from . import _release
@@ -314,6 +323,7 @@ def forget_stale_symbols():
     dropped = bool(stale)
     mechanism = getattr(_PACKAGE, "mechanism", None)
     if mechanism is not None:
+        mechanism.NAMES_SEEN[0] = None  # a KSChan's names changed
         for cache in mechanism._MECH_ATTR_CACHE.values():
             stale = [n for n, e in cache.items() if not _symbol_is_current(e[0], e[1])]
             for name in stale:
@@ -322,6 +332,9 @@ def forget_stale_symbols():
     if dropped:
         _POINTER_RANGEVARS.clear()
         _SCALAR_RANGEVARS.clear()
+        if mechanism is not None:
+            mechanism.ANCHORS.clear()
+        REF_SYMBOLS.clear()
 
 
 def _get_symbol_info(name):
@@ -1460,7 +1473,7 @@ class Segment:
         # Private helpers are not part of NEURON's segment; _ref_ names are.
         attrs = {
             name
-            for name in super().__dir__()
+            for name in python_names(type(self))
             if not name.startswith("_") or name.startswith(("__", "_ref_"))
         }
         # Standard segment attributes always available
@@ -1560,6 +1573,14 @@ class Segment:
             self._sec._check_alive()
             raise AttributeError(name)
         if name.startswith("_ref_"):
+            known = REF_SYMBOLS.get(name)
+            if known is not None and 0.0 < self._x < 1.0:
+                # The core gives no handle to what is not there: checked below.
+                handle = _HANDLE_NEW(known[1], self._sec._sec, self._x, 0)
+                if handle:
+                    return NrnRangeVarRef(
+                        self._sec, self._x, known[0], None, known[1], handle
+                    )
             name = name[5:]
             info = _rangevar_info(name)
             if info is None:
@@ -1583,22 +1604,28 @@ class Segment:
         # Mechanism instance cache (slot 3 of Segment.__nrn_cache).
         # WHY: rebuilding a Mechanism wrapper on every seg.hh access
         # dominated seg.hh.gnabar cost (__init__ + __getattr__ symbol walk).
-        # INVALIDATES: when nseg changed after the wrapper was made (it records
-        # NSEG_GENERATION, and NEURON's old nodes are gone): a new wrapper for
-        # the node now at x replaces it. Each Segment object has its own cache,
-        # stored in a __slots__ entry, so no __dict__ is allocated per Segment.
+        # INVALIDATES: when its instance is gone or at another x after a storage
+        # change (Mechanism._at): a new wrapper for the node now at x replaces it.
+        # Each Segment object has its own cache, stored in a __slots__ entry, so
+        # no __dict__ is allocated per Segment.
         seg_cache = self.__nrn_cache
         mech_cache = seg_cache[3] if seg_cache is not None else None
         if mech_cache is not None:
             cached_mech = mech_cache.get(name)
             if cached_mech is not None:
-                sec_ptr = self._sec._sec
-                if cached_mech._epoch == _PACKAGE._MODEL_EPOCH:
-                    generation = NSEG_GENERATION.get(sec_ptr, 0)
-                else:  # a HOC statement since may have changed nseg
-                    generation = current_nseg_generation(sec_ptr)
-                if cached_mech._nseg == generation:
+                if cached_mech._at(self._x):
                     return cached_mech
+
+        symbol = _PACKAGE.mechanism.ANCHORS.get(name)
+        if symbol is not None and symbol != _V_SYMBOL and 0.0 < self._x < 1.0:
+            # As for _ref_ above: no handle, no mechanism here.
+            handle = _HANDLE_NEW(symbol, self._sec._sec, self._x, 0)
+            if handle:
+                mech = _PACKAGE.mechanism.Mechanism(
+                    Segment(self._sec, self._x), name, None, handle
+                )
+                _seg_set_mech(self, name, mech)
+                return mech
 
         info = _SYMBOL_INFO_CACHE.get(name)
         if info is None:
@@ -1706,10 +1733,9 @@ class Segment:
                 return
             seg_cache = self.__nrn_cache
             mech_cache = seg_cache[3] if seg_cache is not None else None
-            generation = current_nseg_generation(self._sec._sec)
             for mech_name in self._mechanism_order():
                 cached = mech_cache.get(mech_name) if mech_cache is not None else None
-                if cached is not None and cached._nseg == generation:
+                if cached is not None and cached._at(self._x):
                     yield cached
                     continue
                 mech = Mechanism(self._uncached_copy(), mech_name)
@@ -1992,100 +2018,6 @@ class Segment:
 # Counter for the auto-generated names of a nameless Section(). Real NEURON
 # names these __nrnsec_0x<address>; myneuron uses the same format with a counter.
 _anon_section_count = 0
-
-
-# Times Section.nseg was changed, per section pointer. Mechanism wrappers and
-# range-variable references record it at creation: NEURON frees the old nodes'
-# storage when nseg changes, so they die. A dict read is far cheaper than
-# reading nseg through the C API on every wrapper creation. An nseg change made
-# from HOC code is counted by current_nseg_generation when a wrapper is made,
-# and by sync_nseg when a range-variable reference is used.
-NSEG_GENERATION = {}
-
-# nseg at each generation, per section pointer: NSEG_HISTORY[sec][g]. NEURON
-# reuses some nodes when nseg changes (node_realloc in nrnoc/solve.cpp): all of
-# them when it grows, and one per new node when it shrinks. A range-variable
-# reference follows its node through those changes as NEURON's data handle
-# does (follow_node), and dies only with it.
-NSEG_HISTORY = {}
-
-
-def _record_nseg(sec_ptr, nseg):
-    history = NSEG_HISTORY.setdefault(sec_ptr, [])
-    if not history or nseg != history[-1]:
-        history.append(nseg)
-        NSEG_GENERATION[sec_ptr] = len(history) - 1
-
-
-def sync_nseg(sec_ptr):
-    """Count an nseg change made since the last look, such as one from HOC code."""
-    nseg = _nrn_nseg_get(sec_ptr)
-    history = NSEG_HISTORY.get(sec_ptr)
-    if history is None or nseg != history[-1]:
-        _record_nseg(sec_ptr, nseg)
-
-
-# Section pointer -> the model epoch at which current_nseg_generation last
-# compared its nseg with NEURON's.
-_NSEG_SYNCED_AT = {}
-
-
-def current_nseg_generation(sec_ptr):
-    """The section's generation, counting an nseg change made from HOC.
-
-    NEURON's nseg is read (sync_nseg) only if the model epoch moved since the
-    last read for this section: an nseg change from Python is recorded at
-    once, and a HOC statement run from Python moves the epoch.
-    """
-    epoch = _PACKAGE._MODEL_EPOCH
-    if _NSEG_SYNCED_AT.get(sec_ptr) != epoch:
-        sync_nseg(sec_ptr)
-        _NSEG_SYNCED_AT[sec_ptr] = epoch
-    return NSEG_GENERATION.get(sec_ptr, 0)
-
-
-def _forget_nseg_history(sec_ptr):
-    # NEURON allocates sections from a pool and reuses their addresses, so
-    # the history must not outlive its section. The other two have a key only
-    # where NSEG_HISTORY has it (_record_nseg), which goes last.
-    if sec_ptr in NSEG_HISTORY:
-        NSEG_GENERATION.pop(sec_ptr, None)
-        _NSEG_SYNCED_AT.pop(sec_ptr, None)
-        del NSEG_HISTORY[sec_ptr]
-
-
-def follow_node(sec_ptr, generation, x, reversed_):
-    """Where the node at ``x`` when ``generation`` was current is now.
-
-    Returns the x of that node's center now, or None if NEURON destroyed the
-    node. ``x`` of 0 or 1 is an end node, which nseg changes keep. The index
-    arithmetic is node_realloc's, in node (pnode) order, which is reversed
-    for a section with orientation 1.
-    """
-    history = NSEG_HISTORY.get(sec_ptr)
-    if not history or generation >= len(history) - 1 or x <= 0.0 or x >= 1.0:
-        return x
-    n = history[generation]
-    index = min(int(n * x), n - 1)  # node_index
-    if reversed_:
-        index = n - index - 1
-    for n1, n2 in zip(history[generation:-1], history[generation + 1 :]):
-        if n1 < n2:
-            # every old node is reused
-            index = int(n2 * ((index + 0.5) / n1))
-            continue
-        # new node i2 reuses old node int(n1 * (i2 + .5) / n2); others die
-        guess = int(index * n2 / n1)
-        for i2 in (guess - 1, guess, guess + 1):
-            if 0 <= i2 < n2 and int(n1 * ((i2 + 0.5) / n2)) == index:
-                index = i2
-                break
-        else:
-            return None
-    n = history[-1]
-    if reversed_:
-        index = n - index - 1
-    return (index + 0.5) / n
 
 
 # Sections created from Python, by pointer: a wrapper made from a raw pointer
@@ -2479,7 +2411,6 @@ class Section:
             _nrn_section_ref(sec)
         _SET_SECTION_ALIVE_AT(self, None)  # before _sec: see _check_alive
         _SET_SECTION_SEC(self, sec)  # not null: both creators checked
-        _forget_nseg_history(sec)
         # The new section may have a freed section's slot, though not one a
         # wrapper still holds (_from_ptr). Moving the epoch makes allsec()
         # and Mechanism wrappers check again (gap-68).
@@ -2653,6 +2584,9 @@ class Section:
                 if exc.args == (f"{name} needs an index for assignment",):
                     raise IndexError("missing index") from None
                 raise
+
+    def __dir__(self):
+        return sorted(python_names(type(self)).union(getattr(self, "__dict__", ())))
 
     def __getattr__(self, name):
         # An unset _sec slot (partial __init__) would recurse through
@@ -2959,18 +2893,14 @@ class Section:
                 f"nseg must be an integer in range 1 to 32767, got {value!r}"
             )
 
-        sync_nseg(self._sec)  # an nseg change made from HOC code comes first
-        if NSEG_HISTORY[self._sec][-1] == value:
+        if _nrn_nseg_get(self._sec) == value:
             return  # NEURON changes nothing
         if in_hoc_call():  # as in insert()
             _hoc_statement_as_proc("_mn_set_nseg", "nseg = $1")(int(value), sec=self)
         else:
             _nrn_nseg_set(self._sec, int(value))
         # nrn_nseg_set flips diam_changed, which CachedSegment watches
-        # (api.get_topology_version). New nodes free the old mechanism storage,
-        # so Mechanism wrappers and range-variable references must revalidate.
-        _record_nseg(self._sec, int(value))
-
+        # (api.get_topology_version).
         _PACKAGE._bump_model_epoch()
         _SET_SECTION_MECHS(self, None)
 
@@ -3440,7 +3370,6 @@ def _release_section(arg):
         ref = PYTHON_SECTIONS.data.get(sec_ptr)
         if ref is not None and ref() is None:  # the wrapper's dead entry
             del PYTHON_SECTIONS.data[sec_ptr]
-        _forget_nseg_history(sec_ptr)
         if sec_ptr in OWNED_SECTIONS:
             # Frees it, or drops the reference a HOC delete_section kept.
             _release_owned_section(sec_ptr)

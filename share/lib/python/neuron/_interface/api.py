@@ -2813,19 +2813,30 @@ def _vector_changes_view(obj):
 # SoA storage moves/erasures, section deletions, nseg changes and KSChan symbol
 # edits. Paired with nrn_rangevar_ptr_or_null (interior side-effect-free SoA
 # range-variable pointers only), a double* captured after reading N stays valid
-# while the count holds at N. None until upstream nrn#3982
-# (nrn_rangevar_ptr_or_null) is in the pin (approach A-87).
-_nrn_rangevar_ptr_or_null = _bind_opt(
+# while the count holds at N. nrn#3982 (approach A-87).
+_nrn_rangevar_ptr_or_null = _bind(
     "nrn_rangevar_ptr_or_null", ctypes.c_void_p, Symbol, Section, _d
 )
-if _nrn_rangevar_ptr_or_null is not None:
-    _data_changes_addr = _bind("nrn_data_change_counter", ctypes.c_void_p)()
-    _data_changes = ctypes.c_size_t.from_address(_data_changes_addr)
-    _data_changes_mv = _MEMVIEW_FROM_MEMORY(
-        _data_changes_addr, ctypes.sizeof(ctypes.c_size_t), 0x100
-    ).cast("N")
-else:
-    _data_changes = _data_changes_mv = None
+_data_changes_addr = _bind("nrn_data_change_counter", ctypes.c_void_p)()
+_data_changes = ctypes.c_size_t.from_address(_data_changes_addr)
+_data_changes_mv = _MEMVIEW_FROM_MEMORY(
+    _data_changes_addr, ctypes.sizeof(ctypes.c_size_t), 0x100
+).cast("N")
+
+# A data_handle<double> kept by Python: it follows its value when NEURON moves
+# it and reads as NULL once the value is freed (nrnref._new_handle).
+_nrn_double_handle_new = _bind(
+    "nrn_double_handle_new", ctypes.c_void_p, Symbol, Section, _d, _i
+)
+_nrn_double_handle_ptr = _bind(
+    "nrn_double_handle_ptr", ctypes.c_void_p, ctypes.c_void_p
+)
+_nrn_double_handle_push = _bind(
+    "nrn_double_handle_push", ctypes.c_bool, ctypes.c_void_p
+)
+_nrn_double_handle_free = _bind("nrn_double_handle_free", None, ctypes.c_void_p)
+# The two that handles need, whatever the switches below turn off.
+_node_ptr_or_null, _storage_changes = _nrn_rangevar_ptr_or_null, _data_changes_mv
 
 # Bulk interior-segment read/write for psection() and Section rangevar broadcast.
 # Optional until upstream nrn#3981 (open PR) is in the pin; the None checks in

@@ -438,7 +438,68 @@ def list_methods(obj):
     table = _nrn_symbol_table(sym)
     methods = _list_symbol_table(table)
     _CLASS_METHODS_CACHE[class_name] = methods
+    names = [*methods, *(f"_ref_{name}" for name in methods), "get_segment"]
+    if "del" in methods:
+        names += ["delay", "_ref_delay"]
+    expose_hoc_names(hoc_class(class_name), names)
     return methods
+
+
+class HocName:
+    """A HOC name as a class attribute, so that ``seg.__getattribute__("hh")``
+    finds it as it does in NEURON (gap-66). ``seg.hh`` gives the same value.
+
+    ``__getattr__`` resolves HOC names, and an explicit ``__getattribute__``
+    call never reaches it. The class itself has no such attribute, as in NEURON.
+    """
+
+    __slots__ = ("name",)
+
+    def __init__(self, name):
+        self.name = name
+
+    def __get__(self, instance, owner=None):
+        if instance is None:
+            raise AttributeError(self.name)
+        return instance.__getattr__(self.name)
+
+
+def expose_hoc_names(cls, names):
+    """Give *cls* a HocName for each of *names* it does not define itself."""
+    taken = {name for klass in cls.__mro__ for name in vars(klass)}
+    # All lookups come first: Python 3.13 stops caching a class's attributes
+    # after 1000 changes that each follow a lookup.
+    for name in [name for name in names if name not in taken]:
+        setattr(cls, name, HocName(name))
+    prefer_python_names(cls)
+
+
+def prefer_python_names(cls):
+    """In *cls* and its subclasses, let an attribute of a second Python base
+    (``class C(h.IClamp, Mixin)``) win over a HocName, as in NEURON."""
+    if len(cls.__bases__) > 1:
+        found = {}
+        for klass in cls.__mro__:
+            for name, value in vars(klass).items():
+                if name not in found or found[name].__class__ is HocName:
+                    found[name] = value
+        for name, value in found.items():
+            if value.__class__ is not HocName and any(
+                vars(klass).get(name).__class__ is HocName for klass in cls.__mro__
+            ):
+                type.__setattr__(cls, name, value)
+    for subclass in type.__subclasses__(cls):
+        prefer_python_names(subclass)
+
+
+def python_names(cls):
+    """The names *cls* and its bases define, without the HocName entries."""
+    return {
+        name
+        for klass in cls.__mro__
+        for name, value in vars(klass).items()
+        if value.__class__ is not HocName
+    }
 
 
 def list_functions():
