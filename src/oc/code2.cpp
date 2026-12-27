@@ -636,7 +636,7 @@ double chkarg(int arg, double low, double high) /* argument checking for user fu
     double val;
 
     val = *getarg(arg);
-    if (val > high || val < low) {
+    if (!(val >= low && val <= high)) {  // also true for NaN
         hoc_execerror("Arg out of range in user function", (char*) 0);
     }
     return val;
