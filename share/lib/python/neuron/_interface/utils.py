@@ -467,14 +467,6 @@ class HocName:
         return self.get(instance, self.name)
 
 
-class HocNamesMeta(type):
-    """The type of a class with HocNames: ``dir(cls)`` leaves them out, and so
-    does tab completion, which asks for it."""
-
-    def __dir__(cls):
-        return sorted(python_names(cls))
-
-
 def expose_hoc_names(cls, names):
     """Give *cls* a HocName for each of *names* it does not define itself."""
     taken = {name for klass in cls.__mro__ for name in vars(klass)}

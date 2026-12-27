@@ -104,7 +104,6 @@ from .nrnref import (
 )
 from .utils import (
     _DELETED_SECTION,
-    HocNamesMeta,
     _drop_return_slot,
     _name_error,
     _pop_args,
@@ -1164,7 +1163,7 @@ def _snap_position(x):
     raise ValueError("segment position range is 0 <= x <= 1")
 
 
-class Segment(metaclass=HocNamesMeta):
+class Segment:
     """A point at normalized position ``x`` in [0, 1] along a ``Section``.
 
     Obtain via ``sec(x)`` (e.g. ``soma(0.5)``). Range variables and
@@ -2339,7 +2338,7 @@ def _broadcast(sec, name, value):
     return True
 
 
-class Section(metaclass=HocNamesMeta):
+class Section:
     """A NEURON section — a continuous unbranched cable, the unit of topology.
 
     Create with ``n.Section('soma')`` (canonical) or ``Section('soma')``.

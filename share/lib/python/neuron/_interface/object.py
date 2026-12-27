@@ -109,7 +109,6 @@ from .utils import (
     _wrap_owned_object,
     FuncWrapper,
     HocName,
-    HocNamesMeta,
     READ_ONLY_METHODS,
     _drop_return_slot,
     _pop_pushed_section,
@@ -123,6 +122,7 @@ from .utils import (
     list_functions,
     list_methods,
     prefer_python_names,
+    python_names,
     _PythonObjectArg,
 )
 from . import utils as _utils
@@ -134,7 +134,7 @@ from . import _release
 # ---------------------------------------------------------------------------
 
 
-class _HocClassMeta(HocNamesMeta):
+class _HocClassMeta(type):
     """Metaclass for HOC-wrapper classes.
 
     Provides ``Cls[i]`` indexing into the live HOC List of instances of
@@ -152,6 +152,11 @@ class _HocClassMeta(HocNamesMeta):
         if hoc_name:
             namespace["__doc__"] = _ClassDoc(hoc_name, namespace.get("__doc__"))
         return super().__new__(mcls, name, bases, namespace, **kwargs)
+
+    def __dir__(cls):
+        # Without the HocNames; tab completion asks for it. Section, Segment and
+        # Mechanism cannot: a metaclass there refuses class C(Section, ABC).
+        return sorted(python_names(cls))
 
     @property
     def __doc__(cls):

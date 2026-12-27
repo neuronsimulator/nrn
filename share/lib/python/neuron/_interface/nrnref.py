@@ -181,6 +181,24 @@ class NrnRef(abc.ABC):
     # What _push leaves on the stack, for utils._pop_args: "double_ptr",
     # "str" or "object".
     _slot = "double_ptr"
+    # A reference with a cell of its own (h.ref(1)) equals only itself.
+    _own_cell = False
+
+    def __eq__(self, other):
+        """Whether both hold the same address, as in NEURON (gap-115). Two that
+        no longer hold one are equal there too."""
+        if self is other:
+            return True
+        if not isinstance(other, NrnRef):
+            return NotImplemented
+        if self._own_cell or other._own_cell:
+            return False
+        return _address_or_none(self) == _address_or_none(other)
+
+    def __hash__(self):
+        # Equal references can be found by different names (a child's 0 end is
+        # its parent's node), and an address moves. NEURON's is a constant too.
+        return object.__hash__(self) if self._own_cell else 0
 
     @abc.abstractmethod
     def _push(self, count=_SCRATCH):
@@ -217,6 +235,15 @@ class NrnRef(abc.ABC):
         """Set ``self[0] = value``; returns value for chaining. Return type is float."""
         self[0] = value
         return value
+
+
+def _address_or_none(ref):
+    from ._facades import _ref_address
+
+    try:
+        return _ref_address(ref)
+    except ValueError:
+        return None
 
 
 class _ScalarRef(NrnRef):
@@ -512,6 +539,7 @@ class NrnRangeArrayRef(NrnRef):
     """
 
     __slots__ = ("_sec", "_x", "_name")
+    _own_cell = True
 
     def __reduce_ex__(self, protocol):
         raise TypeError("cannot pickle 'nrn.RangeVar' object")
@@ -720,6 +748,7 @@ class NrnHocTemplateStrRef(_TemplateMemberRef):
     """
 
     __slots__ = ()
+    _own_cell = True
 
     def _push(self, count=_SCRATCH):
         raise NotImplementedError(
@@ -747,6 +776,7 @@ class NrnTopStrRef(NrnRef):
     """
 
     __slots__ = ("_name",)
+    _own_cell = True
 
     def __init__(self, name):
         self._name = name
@@ -927,6 +957,7 @@ class NrnArrayPropertyRef(NrnRef):
     """
 
     __slots__ = ("_owner", "_name", "_size")
+    _own_cell = True
 
     def __reduce_ex__(self, protocol):
         # Pickles as its owner allows: NEURON pickles vec._ref_x (loading it
@@ -973,6 +1004,7 @@ class NrnDoubleRef(_ScalarRef):
     """
 
     __slots__ = ("_cell",)
+    _own_cell = True
 
     def __init__(self, value=0.0):
         self._cell = ctypes.c_double(float(value))
@@ -1046,6 +1078,7 @@ class NrnStrRef(_ScalarRef):
     """
 
     __slots__ = ("_cell", "_nrn_guard", "__weakref__")  # see _release
+    _own_cell = True
 
     def __init__(self, value=""):
         if isinstance(value, bytes):
@@ -1143,6 +1176,7 @@ class NrnObjectRef(_ScalarRef):
     """
 
     __slots__ = ("_cell", "_nrn_guard", "__weakref__")  # see _release
+    _own_cell = True
 
     def __init__(self, value=None):
         self._cell = ctypes.c_void_p(0)
