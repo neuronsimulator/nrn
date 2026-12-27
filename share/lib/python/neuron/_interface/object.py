@@ -70,6 +70,9 @@ from .api import (
     _vector_changes_view,
     _MEMVIEW_FROM_MEMORY,
     _object_is_builtin_class,
+    _nrn_property_array_get,
+    _nrn_property_array_set,
+    _nrn_property_data_handle_is_valid,
     _property_array_get_checked,
     _property_array_set_checked,
     _property_get_checked,
@@ -101,6 +104,7 @@ from .utils import (
     _NO_SEC,
     _check_sec_kwarg,
     _check_segment_arg,
+    _segment_beside,
     _name_error,
     _wrap_owned_object,
     FuncWrapper,
@@ -249,6 +253,13 @@ def _construct_hoc_object(wrapper, class_name, args, sec=None):
         # module installs. One section push cannot carry two ends, so set them
         # with begin()/end() after construction, as HOC code does.
 
+        if len(args) == 3:
+            expr, a, b = args
+            if isinstance(a, _PACKAGE.sections.Segment):
+                args = (expr, a, _segment_beside(b, sec))
+            elif isinstance(b, _PACKAGE.sections.Segment):
+                args = (expr, _segment_beside(a, sec), b)
+            args_for_push = args
         if all(isinstance(a, _PACKAGE.sections.Segment) for a in args[1:3]):
             rvp_ends = tuple(args[1:3])
             for seg in rvp_ends:
@@ -311,8 +322,8 @@ def _construct_hoc_object(wrapper, class_name, args, sec=None):
             _nrn_section_push(pushed_sec[0])
         # A template is never redefined or freed (hoc_begintemplate), so its
         # symbol is kept once found. A KSChan point process's is renamed in
-        # place (ks.name()), and a new KSChan can take the old name: once a
-        # KSChan exists (sections.MEMB_SEEN, gap-94) the name is checked: a
+        # place (ks.name()), and a new KSChan can take the old name: once one
+        # has done so (sections.KSCHAN_SEEN, gap-94) the name is checked: a
         # class that now has the name wins, and with none the kept symbol is
         # the class this one was made from (a class held across the rename
         # builds the renamed channel, as NEURON's does).
@@ -321,7 +332,7 @@ def _construct_hoc_object(wrapper, class_name, args, sec=None):
             sym = class_symbol(class_name)
         elif (
             not plain
-            and _PACKAGE.sections.MEMB_SEEN[0] == -1
+            and _PACKAGE.sections.KSCHAN_SEEN[0]
             and _nrn_symbol_name(sym) != class_name.encode("utf-8")
         ):
             sym = class_symbol(class_name) or sym
@@ -612,8 +623,6 @@ def method_func(bound, /, *args, sec=_NO_SEC, **kwargs):
                     finally:
                         if pushed_sec:  # interrupted before the pop
                             _pop_pushed_section(pushed_sec)
-
-                _hoc_unref_defer()
         finally:
             _HOC_DEPTH[0] = depth
             if _AFTER_HOC and not depth:  # gap-107
@@ -1470,8 +1479,11 @@ class Object(metaclass=_HocClassMeta):
         # get_segment, which returns NEURON's own Segment type.
         if name == "get_segment" and is_located_point_process_class(self._class_name):
             return self._get_segment
-        if self._class_name == "NetCon" and name in _NETCON_SEG_METHODS:
-            return functools.partial(self._netcon_seg, _NETCON_SEG_METHODS[name])
+        if self._class_name == "NetCon":
+            if name == "weight":
+                return ArrayProperty(self, name, None, "NetCon.weight", True)
+            if name in _NETCON_SEG_METHODS:
+                return functools.partial(self._netcon_seg, _NETCON_SEG_METHODS[name])
         # .plot() on RangeVarPlot / PlotShape — not a HOC method
         if name == "plot":
             if self._class_name == "RangeVarPlot":
@@ -1623,6 +1635,8 @@ def _refresh_vec_view(vec):
             return entry
 
 
+# approach A-37: nrn_vector_change_counter (nrn#3979, open PR, not in the pin)
+# is optional; the counter-gated path needs it.
 if _check.ENABLED and _VEC_CHANGES is not None:
     _refresh_vec_view = _check.vector_refresh(
         _refresh_vec_view,
@@ -1635,14 +1649,13 @@ if _check.ENABLED and _VEC_CHANGES is not None:
 
 # Members of a HOC template object (begintemplate), public or not: NEURON's
 # Python interface reaches every member, and HOC's `$o1.name` only public ones.
-# nrn#3888 made nrn_property_get/set/array_get/array_set read a HOC template's
-# doubles from the object's data, public or not; it also added
-# nrn_property_object_get, which is what tells such a core apart. Without it
-# those functions reach a member only through the steer function of a C++
-# class, which a HOC template has none of. A statement run in the object's own
-# scope, `execute(stmt, obj)`, reaches every member on any core, and strdefs
-# have no C API at all. The value crosses in hoc_ac_, a built-in variable that
-# every scope sees.
+# nrn_property_get/set/array_get/array_set read a template's doubles from the
+# object's data, public or not (nrn#3888, required on the pin). Strdefs have no
+# C API, and an element of more than one dimension needs the object's own
+# dimensions (gap-86). Those take a statement run in the object's own scope,
+# `execute(stmt, obj)`, which reaches every member. approach A-102: the value
+# crosses in hoc_ac_, a private scratch variable. A public accessor for strings
+# and multi-dimensional members would replace both (approach A-102).
 _HOC_AC = in_dll(ctypes.c_double, libnrniv, "hoc_ac_")
 
 
@@ -1700,29 +1713,6 @@ def _member_expr(name, idx):
     return name + "".join(f"[{int(i)}]" for i in _subscripts(idx))
 
 
-# The variables of a C++ class (NetCon.delay, NetCon.weight[i]) are public, so
-# `$o1.name` reaches them; nrn_property_array_get could not until nrn#3888.
-_HOC_TEMPLATE_VAR_TRAMPOLINES = set()
-
-
-def _ensure_hoc_template_var_trampolines(name, array):
-    key = (name, bool(array))
-    if key in _HOC_TEMPLATE_VAR_TRAMPOLINES:
-        return
-
-    n = _PACKAGE._n
-    kind = "a" if array else "s"
-    get_name = f"_mn_hvget_{kind}_{name}"
-    set_name = f"_mn_hvset_{kind}_{name}"
-    if array:
-        n(f"func {get_name}() {{ return $o1.{name}[$2] }}")
-        n(f"proc {set_name}() {{ $o1.{name}[$2] = $3 }}")
-    else:
-        n(f"func {get_name}() {{ return $o1.{name} }}")
-        n(f"proc {set_name}() {{ $o1.{name} = $2 }}")
-    _HOC_TEMPLATE_VAR_TRAMPOLINES.add(key)
-
-
 def _read_hoc_template_var(owner, name, idx=None):
     """Value of double member *name* (element *idx* of an array) of *owner*,
     a HOC template object or a C++ class instance (VAR members).
@@ -1731,53 +1721,26 @@ def _read_hoc_template_var(owner, name, idx=None):
     when there is one; with more it depends on the object's own dimensions,
     which only HOC's subscripting applies."""
     indices = _subscripts(idx)
-    if _nrn_property_object_get is not None:
-        if not indices:
-            return _nrn_property_get(owner._obj, name.encode("utf-8"))
-        if len(indices) == 1:
-            return _property_array_get_checked(
-                owner._obj, name.encode("utf-8"), indices[0]
-            )
-    if _is_hoc_template(owner._class_name):
-        return _in_object_scope(
-            owner,
-            f"hoc_ac_ = {_member_expr(name, idx)}",
-            element=name if indices else None,
-        )
-
-    array = idx is not None
-    _ensure_hoc_template_var_trampolines(name, array)
-    fn = f"_mn_hvget_{'a' if array else 's'}_{name}"
-    args = (owner, idx) if array else (owner,)
-    return getattr(_PACKAGE._n, fn)(*args)
+    if not indices:
+        return _nrn_property_get(owner._obj, name.encode("utf-8"))
+    if len(indices) == 1:
+        return _property_array_get_checked(owner._obj, name.encode("utf-8"), indices[0])
+    return _in_object_scope(owner, f"hoc_ac_ = {_member_expr(name, idx)}", element=name)
 
 
 def _write_hoc_template_var(owner, name, value, idx=None):
     value = _as_double(value)
     indices = _subscripts(idx)
-    if _nrn_property_object_get is not None:
-        if not indices:
-            _nrn_property_set(owner._obj, name.encode("utf-8"), value)
-            return
-        if len(indices) == 1:
-            _ref_property_array_set_checked(
-                owner._obj, name.encode("utf-8"), indices[0], value
-            )
-            return
-    if _is_hoc_template(owner._class_name):
-        _in_object_scope(
-            owner,
-            f"{_member_expr(name, idx)} = hoc_ac_",
-            value,
-            element=name if indices else None,
+    if not indices:
+        _nrn_property_set(owner._obj, name.encode("utf-8"), value)
+    elif len(indices) == 1:
+        _ref_property_array_set_checked(
+            owner._obj, name.encode("utf-8"), indices[0], value
         )
-        return
-
-    array = idx is not None
-    _ensure_hoc_template_var_trampolines(name, array)
-    fn = f"_mn_hvset_{'a' if array else 's'}_{name}"
-    args = (owner, idx, value) if array else (owner, value)
-    getattr(_PACKAGE._n, fn)(*args)
+    else:
+        _in_object_scope(
+            owner, f"{_member_expr(name, idx)} = hoc_ac_", value, element=name
+        )
 
 
 # HOC's lexer reads a backslash and one of b, f, n, r, t in a string literal as
@@ -1861,7 +1824,8 @@ _PC_RAW_ARG_METHODS = frozenset({"py_allgather", "py_gather", "py_broadcast"})
 # with a hook that only NEURON's own Python module installs (nrnpy_o2sec_p_);
 # without it, nrn_secarg silently uses the currently accessed section instead.
 # Passing the Section as the accessed section (sec=) is what nrn_secarg then
-# reads.
+# reads. approach A-63: a public hook registry could install that hook, and the
+# move would then not be needed.
 _SECTION_ARG_METHODS = {
     "SectionList": frozenset(
         {"append", "children", "contains", "remove", "subtree", "wholetree"}
@@ -1924,6 +1888,9 @@ def _check_location_arg(arg):
 _mpiabort_on_error = in_dll(ctypes.c_int, libnrniv, "nrn_mpiabort_on_error_")
 
 
+# approach A-19: nrn_hoc_call (no error buffer) prints the HOC error, so the
+# expected misses are silenced here. A public call that catches HOC errors at
+# any depth would replace it.
 class _SuppressCStderr:
     """Keep the HOC error of an expected miss quiet for the wrapped call only.
 
@@ -2086,10 +2053,25 @@ class List(Object):
         return self.object(i)
 
 
+def _double_buffer(obj):
+    """A memoryview of *obj* if it is a one-dimensional buffer of doubles (a
+    numpy array, an array.array), else None."""
+    try:
+        view = memoryview(obj)
+    except (TypeError, ValueError, BufferError):
+        return None
+    return view if view.ndim == 1 and view.format in ("d", "<d") else None
+
+
 def _vector_values(seq):
     """Return *seq* as an array of doubles, with NEURON's error for a non-number."""
     if isinstance(seq, (list, tuple)):
         values = seq
+    elif (view := _double_buffer(seq)) is not None:
+        values = array.array("d")
+        # cast needs contiguous items; a stride (a[::2]) takes one more copy.
+        values.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())
+        return values
     elif isinstance(seq, collections.abc.Iterator) and _PySequence_Check(seq):
         values = [seq[i] for i in range(len(seq))]
     else:
@@ -2364,11 +2346,11 @@ class Vector(Object):
     def x(self):
         return _VectorXAccessor(self)
 
-    # Element access reads and writes the data pointer directly. On a core with
-    # nrn_vector_change_counter, a counter-gated memoryview in the write-guarded
-    # __nrn_aux slot serves indexing, len() and iteration with zero C calls
-    # while no IvocVect storage mutation has occurred; dev121 keeps the plain
-    # per-call path.
+    # Element access reads and writes the data pointer directly. With
+    # nrn_vector_change_counter (nrn#3979, open PR), a counter-gated memoryview in
+    # the write-guarded __nrn_aux slot serves indexing, len() and iteration with
+    # no C call while the storage is unchanged. Without it, every access asks the
+    # core for the size and the data (approach A-37).
     def _index(self, i):
         i = operator.index(i)  # can run Python; the size is read after it
         size = _nrn_vector_capacity(self._obj)
@@ -2598,7 +2580,7 @@ class Vector(Object):
         """Return a numpy array view of this Vector's data (zero-copy)."""
         import numpy
 
-        size = len(self)
+        size = _nrn_vector_capacity(self._obj)  # not a subclass's __len__
         if size == 0:
             return numpy.array([], dtype=float)
         ptr = _nrn_vector_data(self._obj)
@@ -2608,7 +2590,18 @@ class Vector(Object):
     @help_doc("Vector.to_python")
     def to_python(self, dest=None):
         """Return Vector contents as a Python list (or fill *dest*)."""
-        size = len(self)
+        size = _nrn_vector_capacity(self._obj)  # not a subclass's __len__
+        if dest is not None:
+            if len(dest) != size:
+                raise RuntimeError(
+                    f"hocobj_call error: hoc_execerror: {self.hname()} "
+                    "Python Sequence not same size as Vector"
+                )
+            view = None if isinstance(dest, list) else _double_buffer(dest)
+            if view is not None and view.format == "d" and size:
+                data = _nrn_vector_data(self._obj)
+                view[:] = _MEMVIEW_FROM_MEMORY(data, size * 8, 0x100).cast("d")
+                return dest
         result = [] if size == 0 else _nrn_vector_data(self._obj)[:size]
         if dest is not None:
             dest[:] = result
@@ -2621,7 +2614,7 @@ class Vector(Object):
         if isinstance(seq, collections.abc.Iterator) and not _PySequence_Check(seq):
             return self._append_values(seq)
         values = _vector_values(seq)
-        self.resize(len(values))
+        Object.__getattr__(self, "resize")(len(values))  # not an override
         _copy_into_vector(self, values)
         return self
 
@@ -2639,7 +2632,7 @@ class Vector(Object):
                     ) from None
         finally:
             values = _vector_values(self.to_python()) + values
-            self.resize(len(values))
+            Object.__getattr__(self, "resize")(len(values))  # not an override
             _copy_into_vector(self, values)
         return self
 
@@ -2781,6 +2774,9 @@ class SectionList(Object):
 # ---------------------------------------------------------------------------
 
 
+# approach A-102: the section is captured by generated HOC (`_mn_capture_cas`).
+# No public call is known that returns a template-owned Section*; nrn_cas is
+# valid only after HOC runs.
 @hoc_locked
 def _resolve_template_section(owner, name, idx=None):
     """Push a HOC section onto the stack via braces and snapshot it.
@@ -2836,6 +2832,8 @@ def _resolve_template_section(owner, name, idx=None):
     return _PACKAGE.sections.Section._from_ptr(captured)
 
 
+# gap-86: the component syntax checks the object's own dimensions. No public
+# per-object dimension query is known, so HOC does the check (approach A-102).
 def _nd_component_section(owner_name, name, indices):
     """Element *indices* (several subscripts) of section array *name* of the
     object *owner_name*, by the component syntax, which checks them against the
@@ -2908,7 +2906,10 @@ def _component_section(owner, owner_name, name, idx):
 
 
 # SECTIONREF steering trampolines (one proc per steering symbol). Cached so the
-# proc is defined once. See _steer_sectionref.
+# proc is defined once. See _steer_sectionref. Keys: sec (the rename path),
+# parent, root, trueparent, child[i]; sibling is not steered here. approach
+# A-102: nrn_method_call does not steer, and only parent and child have a bound
+# public getter (nrn_section_parent and nrn_section_child, api.py).
 _SECTIONREF_STEER_TRAMPOLINES = set()
 
 
@@ -2979,17 +2980,19 @@ class _SectionRefChildren:
         return f"{self._ref.hname()}.child"
 
 
+# approach A-102: array elements have no public accessor (nrn_property_object_get
+# covers scalars only), so they take the object-scope HOC path (gap-86).
 @hoc_locked
 def _read_object_member(owner, name, idx=None):
     """The Object in objref member *name* of template object *owner* (its
     element *idx* if an array), or None when nil.
 
-    A core with nrn_property_object_get reads a scalar member directly. Any
-    other read asks the object's own scope for the pointer, as object_id(),
-    so a member that is not public is reached, and takes a reference for the
-    wrapper, since the pointer is borrowed.
+    A scalar member is read directly. An array element's read asks the object's
+    own scope for the pointer, as object_id(), so a member that is not public is
+    reached, and takes a reference for the wrapper, since the pointer is
+    borrowed.
     """
-    if idx is None and _nrn_property_object_get is not None:
+    if idx is None:
         obj = _nrn_property_object_get(owner._obj, name.encode("utf-8"))
     else:
         obj = int(
@@ -3068,6 +3071,8 @@ def _write_object_member(owner, name, value, idx=None):
     )
 
 
+# approach A-102: a template object holds the nil. nrn_property_object_set with
+# NULL may do it without HOC; not tried, and its NULL behaviour is unverified.
 def _nil_holder():
     """An object whose member `none` is nil: an object's scope sees templates
     and built-ins, not the top level's objrefs, and none of those is nil."""
@@ -3434,11 +3439,24 @@ class ArrayProperty:
         self._qualified_name = qualified_name or name
         self._hoc_template_var = hoc_template_var
 
+    # A NetCon's weight has no size yet (None): asking is a HOC call, wcnt(),
+    # and core checks an index against the object's own count.
+    def _core_has(self, idx):
+        return (
+            self._size is None
+            and idx.__class__ is int
+            and 0 <= idx < 0x10000  # a C int
+            and _nrn_property_data_handle_is_valid(
+                self._owner._obj, self._name_encoded, idx
+            )
+        )
+
     def _resolve(self, idx):
-        i = _array_index(idx, self._size, "indices must be integers, not {}")
+        size = len(self)
+        i = _array_index(idx, size, "indices must be integers, not {}")
         if i is None:
             raise IndexError(
-                f"index {idx} out of range [0, {self._size}) "
+                f"index {idx} out of range [0, {size}) "
                 f"for array property {self._qualified_name}"
             )
         return i
@@ -3450,6 +3468,8 @@ class ArrayProperty:
         self._owner._check_located()
 
     def __getitem__(self, idx):
+        if self._core_has(idx):
+            return _nrn_property_array_get(self._owner._obj, self._name_encoded, idx)
         idx = self._resolve(idx)
         self._check_owner()
         if self._hoc_template_var:
@@ -3460,6 +3480,9 @@ class ArrayProperty:
 
     def __setitem__(self, idx, value):
         value = _to_double(value, TypeError)
+        if self._core_has(idx):
+            _nrn_property_array_set(self._owner._obj, self._name_encoded, idx, value)
+            return
         idx = self._resolve(idx)
         self._check_owner()
         if self._hoc_template_var:
@@ -3470,10 +3493,12 @@ class ArrayProperty:
         )
 
     def __len__(self):
+        if self._size is None:
+            return int(self._owner.wcnt())
         return self._size
 
     def __iter__(self):
-        for i in range(self._size):
+        for i in range(len(self)):
             yield self[i]
 
     def __repr__(self):

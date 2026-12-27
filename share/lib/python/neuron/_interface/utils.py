@@ -6,6 +6,7 @@ from collections.abc import Mapping
 
 from ._docs import get_doc
 from .api import (
+    _is_hoc_number,
     _ERR_BUF,
     _ERR_BUF_SIZE,
     HOC_CLASS_MODULE,
@@ -52,6 +53,17 @@ from .nrnref import (
 # assignment through a Segment, Mechanism or RangeVar puts the type in front:
 # "nrn.Segment can't access a deleted section".
 _DELETED_SECTION = "can't access a deleted section"
+
+
+def _segment_beside(arg, sec):
+    """A number given next to a Segment, as the location NEURON reads: that x
+    on *sec*, or on the accessed section when it is None. _push_args sends one
+    section for the whole call, the Segment's, so the number would be read
+    there. A number outside [0, 1] is left for HOC to refuse."""
+    if _is_hoc_number(arg) and 0 <= float(arg) <= 1:
+        sec = _PACKAGE._n._cas_wrapper() if sec is None else sec
+        return _PACKAGE.sections.Segment(sec, float(arg))
+    return arg
 
 
 def _check_segment_arg(seg):
@@ -308,8 +320,9 @@ TEMPLATE_CONVERTERS = {"make_pointprocess": 0, "make_mechanism": 1}
 # Calls that leave the model epoch where it is. Every other HOC call moves it
 # (__init__._bump_model_epoch), because HOC can run user code and edit the
 # model. These cannot: each only reads, in C, from the section or the vector
-# it is given (READ: nrnoc/cabcode.cpp, nrnoc/treeset.cpp, ivoc/ivocvect.cpp,
-# ivoc/oclist.cpp), runs no HOC or user code, and creates, deletes and changes
+# it is given (read in NEURON master 967cdfa31, the pinned core: nrnoc/cabcode.cpp,
+# nrnoc/treeset.cpp, ivoc/ivocvect.cpp, ivoc/oclist.cpp), runs no HOC or user
+# code, and creates, deletes and changes
 # nothing. The one Python they can reach is secname's owner-name hook
 # (sections._owner_name) for a section a Python cell owns: a dict lookup of the
 # name stored when the section was made (str(cell) ran then, not now).
@@ -366,7 +379,9 @@ class _KSChanMembers(Mapping):
 
     Its KSChan renames its variables (iv_type makes gmax pmax) and adds and
     frees them (states, ion), from Python, HOC or the ChannelBuilder, also
-    while the object exists. No callback or counter in the core says so.
+    while the object exists. nrn_kschan_symbol_changes (gap-94) counts KSChan
+    symbol changes; whether it also covers renames of one object's members, which
+    this class tracks, is not verified (approach A-44).
     """
 
     __slots__ = ("_obj",)
@@ -411,8 +426,8 @@ def list_methods(obj):
             return cached
     if is_point_process_class(class_name) and _nrn_method_symbol(obj._obj, b"nsingle"):
         # Only a KSChan point process has nsingle (member_func in kschan.cpp);
-        # no public flag says "this class is a KSChan". Another class with a
-        # member of that name is read the same way, only slower.
+        # no public flag says "this class is a KSChan" (approach A-105). Another
+        # class with a member of that name is read the same way, only slower.
         return _KSChanMembers(obj._obj)
     cached = _CLASS_METHODS_CACHE.get(class_name)
     if cached is not None:
@@ -480,6 +495,12 @@ def _is_python_object_arg(value):
 _DOUBLE_DESCS = tuple((("double", None),) * i for i in range(8))
 
 
+# HOC's stack has 1000 slots, and an argument list takes one more. A push on a
+# full one throws C++ through ctypes, which aborts (gap-111: a larger -NSTACK is
+# not known here, nor are the slots of the calls this one is made from).
+_MAX_ARGS = 999
+
+
 def _push_args(args, state):
     """Push positional args onto the HOC stack in order.
 
@@ -523,6 +544,11 @@ def _push_args(args, state):
             _pop_args(state)
             raise
         return [], None
+    if n > _MAX_ARGS:
+        raise RuntimeError(
+            "hocobj_call error: hoc_execerror: Stack too deep. "
+            "Increase with -NSTACK stacksize option"
+        )
     for arg in args:
         if type(arg) is not float and type(arg) is not int:
             break
@@ -716,8 +742,10 @@ def _pop_pushed_section(pushed):
     deleted it falls back to another live section, leaving the deleted one's
     reference behind, or with none left its "Accessing a deleted section"
     error throws through ctypes and aborts. HOC's ``pop_section()`` pops
-    without the check (cabcode.cpp:2165), as NEURON's hocobj_call does with
-    ``nrn_popsec``. The stack's reference keeps the struct readable here.
+    without the check (cabcode.cpp, NEURON master 967cdfa31), as NEURON's
+    hocobj_call does with ``nrn_popsec``. The stack's reference keeps the struct
+    readable here. approach A-102: a public nothrow pop that skips chk_access
+    would replace the HOC call.
     """
     if _nrn_section_is_active(pushed[0]):
         del pushed[0]

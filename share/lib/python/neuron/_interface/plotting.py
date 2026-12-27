@@ -59,7 +59,8 @@ class _RangeVarPlot(_WrapperPlot):
             return yvec.line(graph, xvec, *args)
 
         # String-based type dispatch: avoids importing optional backends that may
-        # not be installed. Mirrored from neuron/__init__.py:836.
+        # not be installed. Mirrored from NEURON's neuron/__init__.py (copied; no
+        # line number, it drifts).
         str_type_graph = str(type(graph))
         is_figure = str_type_graph == "<class 'plotly.graph_objs._figure.Figure'>"
         is_ggplot = str_type_graph == "<class 'plotnine.ggplot.ggplot'>"
@@ -211,7 +212,9 @@ class _PlotShapePlot(_WrapperPlot):
         hi = float(_nrn_get_plotshape_high(spi))
         varname_raw = _nrn_get_plotshape_varname(spi)
         var_name = varname_raw.decode("utf-8") if varname_raw else None
-        # C default when ps.variable() was never called.
+        # C default when ps.variable() was never called. approach A-105: the core's
+        # sentinel text is matched. A NULL check on nrn_get_plotshape_varname would
+        # replace the string test (not checked).
         if var_name == "no variable specified":
             var_name = None
         # Honor a section list given at construction (PlotShape(SectionList));

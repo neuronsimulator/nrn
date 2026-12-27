@@ -16,13 +16,17 @@ import traceback
 from . import api
 from .api import HOC_LOCK, _at_top_level, libnrniv
 
-# A released core lacks the first two: the module still imports (tests import
-# every module), and register() is never called there.
+# Without libnrnpython these binds are skipped (api.PROVIDER_HOOKS is false).
+# The module still imports (tests import every module); register() is not
+# called there.
 if api.PROVIDER_HOOKS:
     _nrn_callback_failed = api._bind("nrn_callback_failed", None, ctypes.c_char_p)
     _nrn_pickle_append = api._bind(
         "nrn_pickle_append", None, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t
     )
+    # approach A-104: mangled C++ names. nrn_vector_data and nrn_vector_capacity
+    # would replace _vector_vec and _vector_capacity if the hook argument is an
+    # Object* (not checked here). No public equivalent is known for the others.
     _temp_objptr = api._bind(
         "_Z15hoc_temp_objptrP6Object", ctypes.c_void_p, ctypes.c_void_p
     )
@@ -103,6 +107,9 @@ def _temp_object(value):
     return _temp_objptr(obj)
 
 
+# approach A-62: each hook's address is written to a named nrnpy_* global. A
+# public hook registry (A-63) would replace these raw writes. A signature change
+# in the core is not seen by ctypes.
 def _hook(restype, *argtypes, name=None):
     def install(function):
         function = _at_top_level(function)
@@ -313,6 +320,8 @@ def register():
     )
 
     # Windows: core releases the GIL while the GUI thread does the work (ivocwin.cpp).
+    # approach A-62: fixed offsets into the methods table (216, 224). A reordered
+    # core struct shifts them without an error.
     for offset, name in ((216, "PyEval_RestoreThread"), (224, "PyEval_SaveThread")):
         api._install_methods_slot(offset, getattr(ctypes.pythonapi, name))
     callback = ctypes.CFUNCTYPE(None, int_)(_gui_wait)

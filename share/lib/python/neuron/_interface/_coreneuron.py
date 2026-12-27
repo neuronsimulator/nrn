@@ -49,6 +49,9 @@ def _nrncore_arg(tstop):
         return None
     if not arg:
         return None
+    # approach A-63: libc's strdup, because the core frees the string with free(),
+    # so the allocator must match. The raw slot writes in register() are what a
+    # hook registry (A-63) would replace.
     return _get_libc().strdup(arg.encode("ascii"))
 
 

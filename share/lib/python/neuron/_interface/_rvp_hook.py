@@ -49,6 +49,8 @@ def register(libnrniv):
     global _mn_rvp_rxd_to_callable_cb
     from .api import in_dll
 
+    # approach A-63: a raw slot write by name. A public hook registry would
+    # replace it; ctypes does not see a signature change in the core.
     try:
         slot = in_dll(ctypes.c_void_p, libnrniv, "nrnpy_rvp_rxd_to_callable")
     except ValueError:

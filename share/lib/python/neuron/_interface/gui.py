@@ -118,8 +118,8 @@ class LoopTimer(threading.Thread):
 
     def run(self):
         # Bind this OS thread to NEURON's thread-local state before processing
-        # events. See nrn/src/nrniv/nrniv.cpp:nrniv_bind_thread. This does not
-        # make arbitrary concurrent HOC calls safe.
+        # events. See nrniv.cpp, nrniv_bind_thread (nrn master 967cdfa31, the
+        # pinned core). This does not make arbitrary concurrent HOC calls safe.
         h.nrniv_bind_thread(threading.current_thread().ident)
         self.started = True
         self._running.set()
@@ -136,6 +136,8 @@ class LoopTimer(threading.Thread):
 # --- Module import side effects ---
 # Everything below runs at import time. Do not import this module from tests
 # or non-GUI code paths.
+# approach A-67: launch mode is inferred from the nrnversion string. A public
+# "NEURON running" query would replace the inference.
 if h.nrnversion(9) == "2":  # Launched with Python (instead of nrniv)
     timer = LoopTimer(0.1, process_events)
     timer.start()

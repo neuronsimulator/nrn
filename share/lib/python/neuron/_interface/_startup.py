@@ -87,7 +87,7 @@ def mechanism_library(cwd="."):
     return path if os.path.isfile(os.path.join(cwd, path)) else None
 
 
-def _wants_mpi(environ):
+def _wants_mpi(environ, libnrniv=None):
     """PyInit_hoc adds -mpi for NEURON_INIT_MPI=1, or when MPI is already initialized.
 
     nrn_init then loads and initializes MPI (nrn_mpi_setup). Already initialized
@@ -100,9 +100,34 @@ def _wants_mpi(environ):
     if init_mpi == "0":
         return False
     mpi = sys.modules.get("mpi4py.MPI")
-    if mpi is not None and mpi.Is_initialized():
+    if mpi is not None and mpi.Is_initialized() and _can_load_mpi(environ, libnrniv):
         return True
     return _mpi_initialized_in_process()
+
+
+def _can_load_mpi(environ, libnrniv):
+    """Whether NEURON can use MPI: with -mpi it ends the process when it cannot.
+
+    mpi4py can have an MPI library that NEURON's own search (nrnmpi_load, the
+    same names) does not find, such as pip's mpich. The legacy module then went
+    on without MPI (gap-110).
+    """
+    if hasattr(libnrniv, "MPI_Initialized"):
+        return True  # linked against MPI
+    override = environ.get("MPI_LIB_NRN_PATH")
+    if sys.platform == "win32":
+        names = ["msmpi.dll"]
+    elif sys.platform == "darwin":
+        names = ["libmpi.dylib", override]
+    else:
+        names = ["libmpi.so", override, "libmpich.so"]
+    for name in filter(None, names):
+        try:
+            ctypes.CDLL(name)
+            return True
+        except OSError:
+            pass
+    return False
 
 
 def _mpi_initialized_in_process():
@@ -126,7 +151,7 @@ def _mpi_initialized_in_process():
     return probe(ctypes.byref(flag)) == 0 and bool(flag.value)
 
 
-def startup_options(write=sys.stdout.write, environ=os.environ):
+def startup_options(write=sys.stdout.write, environ=os.environ, libnrniv=None):
     """Arguments after argv[0], in the order PyInit_hoc adds them."""
     args = []
     print_options = _main_options(args, write)
@@ -135,7 +160,7 @@ def startup_options(write=sys.stdout.write, environ=os.environ):
             print_options = True
         else:
             _add(args, token)
-    if _wants_mpi(environ):
+    if _wants_mpi(environ, libnrniv):
         _add(args, "-mpi")
     library = mechanism_library()
     if library:

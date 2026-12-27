@@ -19,6 +19,7 @@ from .api import (
     HOC_LOCK,
     in_dll,
     _N_MEMB_FUNC,
+    _nrn_kschan_symbol_changes as _KSCHAN_CHANGES,
     in_hoc_call,
     after_hoc_call,
     _refused_double,
@@ -45,11 +46,10 @@ from .api import (
     _nrn_rangevar_ptr_or_null as _RANGEVAR_PTR_OR_NULL,
     _nrn_rangevar_set_all as _RANGEVAR_SET_ALL,
     _nrn_double_ptr_pop,
-    _nrn_double_ptr_pop_address,
     _nrn_mechanism_insert,
     _nrn_nseg_get,
     _nrn_nseg_set,
-    _nrn_rangevar_get as _RANGEVAR_GET,
+    _nrn_rangevar_get_nothrow as _RANGEVAR_GET_NOTHROW,
     _nrn_rangevar_get_or_nan as _RANGEVAR_GET_OR_NAN,
     _nrn_rangevar_push,
     _nrn_rangevar_set as _RANGEVAR_SET,
@@ -203,20 +203,36 @@ def _seg_set_mech(seg, name, mech):
     return mech_cache
 
 
+def _node_get(sec, sym, x):
+    """A checked read of a scalar range variable, in one C call. Checking first
+    and then calling nrn_rangevar_get aborts if gc deletes the section in
+    between, which Python 3.11 can do as late as the call's arguments (gap-96)."""
+    value = ctypes.c_double()
+    if _RANGEVAR_GET_NOTHROW(
+        sym, sec._sec, x, _RV_INDEX, ctypes.byref(value), _RV_ERR, _RV_ERR_SIZE
+    ):
+        sec._check_alive()
+        raise RuntimeError(_RV_ERR.value.decode("utf-8", "replace"))
+    return value.value
+
+
+def _node_set(sec, sym, x, value):
+    """The write, likewise. Not for diam: a pending diam <= 0 is an error here."""
+    if _RANGEVAR_SET_NOTHROW(sym, sec._sec, x, _RV_INDEX, value, _RV_ERR, _RV_ERR_SIZE):
+        if not _nrn_section_is_active(sec._sec):
+            raise ReferenceError(f"nrn.Segment {_DELETED_SECTION}")
+        raise RuntimeError(_RV_ERR.value.decode("utf-8", "replace"))
+
+
 def _seg_v_slow(seg):
     sec = seg._sec
     x = seg._x
     if not 0.0 < x < 1.0 and _TREE_CHANGED.value:  # api._ensure_topology
         _ensure_topology(sec._sec, x)  # skips a deleted section
-    if _ONE_CALL:  # see _SCALAR_RANGEVARS
-        value = _RANGEVAR_GET_OR_NAN(_V_SYMBOL, sec._sec, x)
-        if value == value:
-            return value
-    epoch = _PACKAGE._MODEL_EPOCH  # gap-96: see _SCALAR_RANGEVARS
-    if _nrn_section_is_active(sec._sec) and epoch == _PACKAGE._MODEL_EPOCH:
-        return _RANGEVAR_GET(_V_SYMBOL, sec._sec, x)
-    sec._check_alive()
-    return seg.v  # Python ran after the check: check again
+    value = _RANGEVAR_GET_OR_NAN(_V_SYMBOL, sec._sec, x)
+    if value == value:
+        return value
+    return _node_get(sec, _V_SYMBOL, x)
 
 
 def _cell_entry(sec):
@@ -261,42 +277,9 @@ def _current_array_length(info):
     return (sym, sym_type, True, int(_nrn_symbol_array_length(sym)))
 
 
-class _NoCount:
-    value = -2  # never equal to a recorded count: always look
-
-
-# NEURON's count of mechanism types. KSChan registers one for every channel it
-# makes, wherever it is made (h.KSChan, a HOC file, a template), so a change in
-# the count is the one core-side hint that a symbol may move later (gap-94). It
-# is a private core symbol, pinned like the rest of api.py's. A new mechanism
-# (nrn_load_dll) moves it too, so a change only makes _check_symbols ask whether
-# a KSChan exists; the recheck of the kept names runs only if one does, for good.
-MEMB_COUNT = _N_MEMB_FUNC if _N_MEMB_FUNC is not None else _NoCount()
-# The count last looked at, or -1 once the kept names are rechecked on every
-# epoch bump (a KSChan exists, or there is no count to read).
-MEMB_SEEN = [MEMB_COUNT.value if _N_MEMB_FUNC is not None else -1]
-
-
-def _kschan_exists():
-    """Whether any KSChan object exists. Raw HOC, so no epoch bump."""
-    _PACKAGE._n._nrn_hoc_call(
-        b"_mn_nks = 0\n"
-        b"objref _mn_kl\n"
-        b'_mn_kl = new List("KSChan")\n'
-        b"_mn_nks = _mn_kl.count()\n"
-        b"objref _mn_kl\n"
-    )
-    return _PACKAGE._n._mn_nks > 0
-
-
-def check_symbols():
-    """Called when the count moved or the recheck is on: see MEMB_COUNT."""
-    if MEMB_SEEN[0] != -1:
-        MEMB_SEEN[0] = MEMB_COUNT.value
-        if not _kschan_exists():
-            return
-        MEMB_SEEN[0] = -1
-    forget_stale_symbols()
+# nrn_kschan_symbol_changes at the last look; 0 until a KSChan has renamed or
+# freed a symbol (gap-94).
+KSCHAN_SEEN = [0]
 
 
 def _symbol_is_current(name, sym):
@@ -318,16 +301,11 @@ def forget_stale_symbols():
 
     KSChan.name() renames a channel's symbols in place, ion() or a state change
     frees them, and a new symbol can take the freed memory. A kept name would
-    then read another variable, or abort on the freed one (gap-94). Only a HOC
-    statement can do that and each moves the model epoch, so when it moved since
-    the last look this asks the core for each kept name again (one nrn_symbol
-    call, about 1 us, each). _bump_model_epoch calls it, and only once
-    n_memb_func has risen since this module loaded, which every KSChan made
-    does, from Python, a HOC file or a template. A name whose symbol moved and moved back is the same variable
-    and is kept.
+    then read another variable, or abort on the freed one (gap-94).
+    _bump_model_epoch calls this when nrn_kschan_symbol_changes has moved. A
+    name whose symbol moved and moved back is the same variable and is kept.
     """
-    # TODO(gap-94): nrn_kschan_symbol_changes would say when a symbol moved, not
-    # only that a KSChan exists; use it once the pinned core has it.
+    KSCHAN_SEEN[0] = _KSCHAN_CHANGES()
     stale = [
         n for n, e in _SYMBOL_INFO_CACHE.items() if not _symbol_is_current(n, e[0])
     ]
@@ -395,6 +373,9 @@ def _scalar_rangevar_double(name, value):
     return _to_double(value, ValueError)
 
 
+# Generated HOC for array range variables (extracellular xraxial, xg, xc)
+# (approach A-102). nrn_rangevar_get_nothrow takes an array index; check it on
+# an array symbol before these procs are dropped.
 def _install_array_rangevar_procs(name):
     if name in _ARRAY_RANGEVAR_PROCS:
         return
@@ -416,13 +397,11 @@ _POINTER_RANGEVAR_PROCS = set()
 
 # Scalar range variables, not POINTERs and not diam, that Segment reads and
 # writes with one C call that checks the section, the mechanism at x and the
-# POINTER (nrn_rangevar_get_or_nan, nrn_rangevar_set_nothrow; not in dev121):
+# POINTER (nrn_rangevar_get_or_nan, nrn_rangevar_set_nothrow):
 # name -> Symbol*, added by a checked access. A NaN read or a failed write
 # takes the checked path, which raises NEURON's error or reads a stored NaN.
 # INVALIDATES: with _POINTER_RANGEVARS (forget_stale_symbols, gap-94).
-# Without the two calls the checked paths use an epoch check instead (gap-96).
 _SCALAR_RANGEVARS = {}
-_ONE_CALL = _RANGEVAR_GET_OR_NAN is not None
 
 
 def _is_pointer_rangevar(name, sym):
@@ -459,8 +438,10 @@ def _call_pointer_proc(section, x, name, proc, *args):
         with _PACKAGE.object._SuppressCStderr():
             return getattr(n, f"{proc}_{name}")(x, *args, sec=section)
     except RuntimeError as exc:
-        # The core's messages are the only signal for these two states; no
-        # public nothrow range-variable accessor reports them.
+        # The core's messages are the only signal for these two states here.
+        # nrn_rangevar_get_nothrow has an error buffer that may carry them;
+        # matching that text instead is a candidate (approach A-102), not checked
+        # on an unset POINTER.
         message = str(exc)
         if "cannot be converted to data_handle<double>" in message:
             return OpaquePointer()
@@ -489,42 +470,32 @@ def _pointer_rangevar_set(section, x, name, value):
 # ── _ArrayRangeVar ────────────────────────────────────────────────────────────
 
 
-_SCAN_VALUE = ctypes.c_double()
-_SCAN_ADDRESS = ctypes.addressof(_SCAN_VALUE)
-_MEMMOVE = ctypes.memmove
+_DIAM_OUT = ctypes.c_double()
+_DIAM_OUT_P = ctypes.c_void_p(ctypes.addressof(_DIAM_OUT))
+_DIAM_ERR = ctypes.create_string_buffer(256)
+_DIAM_ERR_SIZE = ctypes.c_size_t(256)
 
 
-def _last_nonpositive_diam(sec_ptr, sym, nseg):
-    """The x of the last node whose stored diam is <= 0, or None.
+def _diam_read(sec, x):
+    """sec(x).diam with NEURON's deferred error for a stored diam <= 0.
 
-    Reads the stored values, as nrn_area_ri's check does, through
-    nrn_rangevar_push (nrn_rangepointer, on every core). On a core with
-    nrn#3978 nrn_rangevar_get first runs the pending recompute, which sets
-    every diam <= 0 to 1e-6 without NEURON's error. One lock for the scan,
-    not one per node. Two calls per node, not one: 91 us at nseg=101 against
-    41 us for nrn_rangevar_get (pinned dev121), on the path that runs only
-    while a diameter recompute is pending (_DIAM_CHANGED).
+    While a recompute is pending, core's checked read does it and reports the
+    error; nrn_segment_diam_get, the faster call, does it without the error.
     """
-    bad_x = None
-    value = _SCAN_VALUE
-    with HOC_LOCK:  # each pop must take its push (gap-72)
-        pushed = False
-        try:
-            for i in range(nseg):
-                x = (i + 0.5) / nseg
-                pushed = True  # before the push: an interrupt comes as it returns
-                _nrn_rangevar_push(sym, sec_ptr, x)
-                pushed = False
-                # An address and a copy, no pointer object: a gc pass between
-                # nodes can run a finalizer that deletes the section
-                # (test_psection_finalizer).
-                _MEMMOVE(_SCAN_ADDRESS, _nrn_double_ptr_pop_address(), 8)
-                if value.value <= 0.0:
-                    bad_x = x
-        finally:
-            if pushed:
-                _nrn_double_ptr_pop()
-    return bad_x
+    if not _DIAM_CHANGED.value:
+        return _SEG_DIAM_GET(sec._sec, _diam_node_x(sec, x))
+    with HOC_LOCK:  # the buffers are shared
+        if _RANGEVAR_GET_NOTHROW(
+            _rangevar_info("diam")[0],
+            sec._sec,
+            x,
+            _RV_INDEX,
+            _DIAM_OUT_P,
+            _DIAM_ERR,
+            _DIAM_ERR_SIZE,
+        ):
+            raise RuntimeError(_DIAM_ERR.value.decode("utf-8", "replace"))
+        return _DIAM_OUT.value
 
 
 def _diam_node_x(sec, x):
@@ -540,15 +511,14 @@ def _diam_node_x(sec, x):
     return x
 
 
+# Whole-section diam writes still run HOC (approach A-51). nrn_segment_diam_set
+# is bound in api.py but not used; check that it updates the 3-d points before
+# a swap.
 def _diam_hoc_assign(sec, cmd, x, value):
-    # HOC assignment reaches nrn_diam_change via range_interpolate_single
-    # (nrnoc/cabcode.cpp:1097), keeping the core's segment-to-pt3d mapping and
-    # length adjustment. Issued for every section: on a no-3d section it
-    # rewrites the same node, and gating on sec.n3d() cost more than it saved
-    # (~10 us full HOC dispatch vs ~6 us for this call). The raw node store
-    # happens first because pt3dconst(1) suppresses the HOC assignment while
-    # Python must still write the node and dirty the geometry.
-
+    # Every segment at once, for a whole-section write: the HOC assignment sets
+    # them and updates the 3-d points in one pass. The caller stores the middle
+    # node first, because pt3dconst(1) suppresses the HOC assignment while
+    # NEURON's Python still writes that node.
     try:
         _PACKAGE._n(cmd, sec=sec, raise_on_error=True, _no_epoch_bump=True)
     except RuntimeError as exc:
@@ -564,6 +534,8 @@ class _ArrayRangeVar:
     nrn_rangevar_get/set/push only for scalar symbols and HOC cannot
     dereference a range variable through a string arg ($s1), so access goes
     through one get/set HOC proc pair per name, registered on first use.
+    nrn_rangevar_get_nothrow takes an index and may replace the pair
+    (approach A-102).
     """
 
     __slots__ = ("_section", "_x", "_name", "_size")
@@ -676,6 +648,8 @@ _UNSET = object()
 
 # i_membrane_ is no mechanism's: it exists while cvode.use_fast_imem(1) is on.
 _FAST_IMEM = object()
+# A private global read directly (approach A-105): there is no public query for
+# the flag. CVode().use_fast_imem() is the fallback when it is not exported.
 try:
     _USE_FAST_IMEM = in_dll(ctypes.c_bool, libnrniv, "nrn_use_fast_imem")
 except ValueError:  # not exported: ask CVode
@@ -725,11 +699,11 @@ def _is_density_mechanism(name):
 
 
 def _density_mechanisms_ions_first():
-    count = _N_MEMB_FUNC.value if _N_MEMB_FUNC is not None else None
-    if count is None or count != _MECHANISMS[1]:
+    count = _N_MEMB_FUNC.value
+    if count != _MECHANISMS[1]:
         names = _PACKAGE.mechanism._all_density_mechanism_names()  # in type order
         names.sort(key=lambda name: not name.endswith("_ion"))
-        _MECHANISMS[:] = [names, -1 if count is None else count]
+        _MECHANISMS[:] = [names, count]
     return _MECHANISMS[0]
 
 
@@ -737,7 +711,9 @@ def _find_owner(name):
     """The mechanism whose variable list declares range variable *name*.
 
     Reads the lists of only the mechanisms the name can belong to, each once
-    (mechanism._declaration_order keeps them).
+    (mechanism._declaration_order keeps them). The suffix split is an inference
+    (approach A-52, planned): asking the symbol or MechanismStandard(name, 0)
+    would give the owner directly.
     """
 
     # NMODL names a variable <name>_<suffix>, and a suffix can itself contain
@@ -1368,9 +1344,8 @@ class Segment:
         child's 0 end ones at the parent's node (_node_sections).
         MechanismType.pp_begin/pp_next walk one section's nodes in the node's
         order, one type at a time; those of one type from more sections are
-        merged by _newest_first. nrn_segment_mechanisms, when the core has it,
-        gives the order across types and limits the walk to the types in the
-        node; without it the types follow MechanismType order (gap-75).
+        merged by _newest_first. nrn_segment_mechanisms gives the order across
+        types and limits the walk to the types in the node (gap-75).
         """
         node = self
         if not 0.0 < self._x < 1.0:  # NEURON finds the node with node_exact
@@ -1397,9 +1372,7 @@ class Segment:
         return _in_node_order(found, node_order, types)
 
     def _node_symbol_names(self):
-        """Names in this node's property list, or None without the C API."""
-        if _nrn_segment_mechanisms is None:
-            return None
+        """Names in this node's property list, or None on a section loop."""
         if not 0.0 < self._x < 1.0:
             # At an end the core sets the tree up first, and on a section loop
             # that is a C++ throw. Set it up through the nothrow path; psection()
@@ -1605,7 +1578,7 @@ class Segment:
                 value = _pointer_rangevar_get(self.sec, self.x, name)
                 if isinstance(value, OpaquePointer):
                     return value
-            return NrnRangeVarRef(self._sec, self._x, name)
+            return NrnRangeVarRef(self._sec, self._x, name, None, info[0])
 
         # Mechanism instance cache (slot 3 of Segment.__nrn_cache).
         # WHY: rebuilding a Mechanism wrapper on every seg.hh access
@@ -1646,7 +1619,6 @@ class Segment:
             # _check_rangevar_mechanism checks, with the same error: it is
             # asked every time, never answered from a list (_missing_owner).
             sec = self._sec
-            epoch = _PACKAGE._MODEL_EPOCH  # gap-96: see _SCALAR_RANGEVARS
             owner = _RANGEVAR_OWNER.get(name, _UNSET)
             if is_array or owner.__class__ is not str:
                 sec._check_alive()
@@ -1661,44 +1633,13 @@ class Segment:
             if owner is not None:
                 self._check_rangevar_mechanism(name)
             if name == "diam":
-                # Use nrn_segment_diam_get: it runs NEURON's per-section
-                # recalc_area_, so a 3d-defined section reports the recomputed
-                # diameter. The generic range-var read skips that recompute
-                # on a core without nrn#3978. A libnrniv without the upstream
-                # fix returns the same value as the generic read, so this is
-                # safe on any build.
-                # NEURON defers the error for a non-positive diameter on a
-                # stylized section: each read clamps exactly one offending
-                # node (the last) and raises the literal "diam = 0." message,
-                # repeating until none remain. On dev114 and later, including
-                # the pinned dev121 (all include nrn#3854), the C getter
-                # suppresses hoc_execerror, so this scan exists only to raise
-                # the error real NEURON raises. It is gated on NEURON's dirty
-                # flag (cleared by
-                # finitialize or a global recompute), so hot loops pay one FFI
-                # call: 0.77 us vs 58 us ungated at nseg=101. While a recompute is pending the
-                # scan is O(nseg). The n3d guard limits it to nrn_area_ri's
-                # no-3d-points branch: diam_from_list never raises, and a 3d
-                # section's raw node value is not what the getter returns.
-                if _DIAM_CHANGED.value and sec.n3d() <= 1:
-                    bad_x = _last_nonpositive_diam(sec._sec, sym, sec.nseg)
-                    if bad_x is not None:
-                        _SEG_DIAM_SET(sec._sec, bad_x, 1e-6)
-                        raise RuntimeError(
-                            f"hoc_execerror: {sec.name()} diameter diam = 0. "
-                            "Setting to 1e-6"
-                        )
-                return _SEG_DIAM_GET(sec._sec, _diam_node_x(sec, self._x))
+                return _diam_read(sec, self._x)
             if _is_pointer_rangevar(name, sym):
                 return _pointer_rangevar_get(sec, self._x, name)
-            if _ONE_CALL:
-                _SCALAR_RANGEVARS[name] = sym
-                if _DATA_CHANGES is not None and self.__nrn_cache is None:
-                    _SET_SEG_CACHE(self, _SEG_SEEN_ONCE)
-            while epoch != _PACKAGE._MODEL_EPOCH:  # Python ran since the check
-                epoch = _PACKAGE._MODEL_EPOCH
-                sec._check_alive()
-            return _RANGEVAR_GET(sym, sec._sec, self._x)
+            _SCALAR_RANGEVARS[name] = sym
+            if _DATA_CHANGES is not None and self.__nrn_cache is None:
+                _SET_SEG_CACHE(self, _SEG_SEEN_ONCE)
+            return _node_get(sec, sym, self._x)
         if sym_type == TYPES.MECHANISM:
 
             # Only an inserted mechanism is seg.<mech>, as in NEURON: a wrapper
@@ -1917,7 +1858,6 @@ class Segment:
                     pass  # the checked path below raises NEURON's error
         # Before the write dereferences a possibly freed C node; see
         # __getattr__. NEURON checks first, with its own text for assignment.
-        epoch = _PACKAGE._MODEL_EPOCH  # gap-96: see _SCALAR_RANGEVARS
         if not _nrn_section_is_active(self._sec._sec):
             raise ReferenceError(f"nrn.Segment {_DELETED_SECTION}")
         info = _get_symbol_info(name)
@@ -1968,23 +1908,15 @@ class Segment:
 
             if not _is_finite(value):
                 raise ValueError(f"diam must be a finite number, got {value!r}")
-            sec = self._sec
-            _SEG_DIAM_SET(sec._sec, _diam_node_x(sec, self._x), value)
-            _diam_hoc_assign(
-                sec, f"diam({self._x!r}) = {float(value)!r}", self._x, value
-            )
+            # Core derives pending 3-d diameters, writes, then updates the points.
+            _RANGEVAR_SET(sym, self._sec._sec, self._x, value)
             return
         if _is_pointer_rangevar(name, sym):
             _pointer_rangevar_set(self._sec, self._x, name, value)
             return
-        if _ONE_CALL:
-            _SCALAR_RANGEVARS[name] = sym
-        while epoch != _PACKAGE._MODEL_EPOCH:  # Python ran since the check
-            epoch = _PACKAGE._MODEL_EPOCH
-            if not _nrn_section_is_active(self._sec._sec):
-                raise ReferenceError(f"nrn.Segment {_DELETED_SECTION}")
+        _SCALAR_RANGEVARS[name] = sym
         try:
-            _RANGEVAR_SET(sym, self._sec._sec, self._x, value)
+            _node_set(self._sec, sym, self._x, value)
         except ctypes.ArgumentError as exc:
             raise _refused_double(exc, ValueError) from None
 
@@ -2257,6 +2189,9 @@ def _owner_cell_equals(sec, obj):
         return 0
 
 
+# Approach A-43: nrn_section_owner_hooks_set is optional until #3917 is in the
+# pin. Without it, Python sections stay free-standing (gap-69). Drop the None
+# branch then.
 def _install_owner_hooks():
     from . import api
 
@@ -2282,6 +2217,9 @@ def take_over_legacy_owner_hooks():
     nrn_section_owner_hooks_set refuses another provider's hooks. Embedded,
     the facades replace that module, so it makes no sections of its own;
     this interface's hooks go (back) in at the next Section.
+
+    The three global writes are approach A-43. nrn_section_owner_hooks_clear
+    (#3917) replaces them when the pin has it; it is not bound in api.py yet.
     """
     from . import api
 
@@ -2433,6 +2371,8 @@ def _broadcast(sec, name, value):
     info = _rangevar_info(name)
     if info is None or info[2] or _is_pointer_rangevar(name, info[0]):
         return False
+    if name == "i_membrane_":  # NEURON refuses this one, not seg.i_membrane_ = x
+        raise RuntimeError("hoc_execerror: i_membrane_ cannot be assigned a value")
     sym = info[0]
     with HOC_LOCK:
         sec._check_alive()
@@ -2453,19 +2393,11 @@ def _broadcast(sec, name, value):
         xs = [(i + 0.5) / nseg for i in range(nseg)]
         if name == "v":
             xs = [0.0, *xs, 1.0]
-        if not _ONE_CALL:
-            Segment(sec, xs[0])._check_rangevar_mechanism(name)
-        epoch = None
         try:
             for x in xs:
                 if not 0.0 < x < 1.0:
                     _ensure_topology(sec_ptr, x)
-                if not _ONE_CALL:
-                    while epoch != _PACKAGE._MODEL_EPOCH:
-                        epoch = _PACKAGE._MODEL_EPOCH
-                        sec._check_alive()
-                    _RANGEVAR_SET(sym, sec_ptr, x, value)
-                elif _RANGEVAR_SET_NOTHROW(
+                if _RANGEVAR_SET_NOTHROW(
                     sym, sec_ptr, x, _RV_INDEX, value, _RV_ERR, _RV_ERR_SIZE
                 ):
                     setattr(Segment(sec, x), name, value)
@@ -2600,25 +2532,15 @@ class Section:
     # changes read N is still active, with the same nseg, while it reads N
     # (api._section_changes), so the check is skipped while the count stands.
     # The count is read before the check: Python that runs after it (gc, a
-    # thread) can delete the section. A core without the count (dev121) gets
-    # the plain check, in _check_alive, __call__, L and __iter__ alike.
-    if _SECTION_CHANGES is not None:
-
-        def _check_alive(self, _changes=_SECTION_CHANGES_MV):
-            """Raise NEURON's ``ReferenceError`` if this section has been deleted."""
-            seen = _changes[0]
-            if self.__alive_at == seen:
-                return
-            if not _nrn_section_is_active(self._sec):
-                raise ReferenceError(_DELETED_SECTION)
-            _SET_SECTION_ALIVE_AT(self, seen)
-
-    else:
-
-        def _check_alive(self):
-            """Raise NEURON's ``ReferenceError`` if this section has been deleted."""
-            if not _nrn_section_is_active(self._sec):
-                raise ReferenceError(_DELETED_SECTION)
+    # thread) can delete the section.
+    def _check_alive(self, _changes=_SECTION_CHANGES_MV):
+        """Raise NEURON's ``ReferenceError`` if this section has been deleted."""
+        seen = _changes[0]
+        if self.__alive_at == seen:
+            return
+        if not _nrn_section_is_active(self._sec):
+            raise ReferenceError(_DELETED_SECTION)
+        _SET_SECTION_ALIVE_AT(self, seen)
 
     def __eq__(self, other):
         if not isinstance(other, Section):
@@ -2773,118 +2695,98 @@ class Section:
     # this Section holds a reference to it, as _check_alive's read of its prop
     # relies on. nseg is read again when the core's count of deletions and
     # nseg changes moves, which NEURON's own h in the same process moves too
-    # (see _check_alive); without the count, every step. Segment.__init__ is
+    # (see _check_alive). Segment.__init__ is
     # inlined (one frame less a step).
-    if _SECTION_CHANGES is not None:
+    def __iter__(self):
+        self._check_alive()  # now, as NEURON does, not on the first next()
 
-        def __iter__(self):
-            self._check_alive()  # now, as NEURON does, not on the first next()
-
-            def segments():
-                sec_ptr = self._sec
-                changes = _SECTION_CHANGES_MV
-                seen = changes[0]  # before the read: see _check_alive
-                nseg = _nrn_nseg_get(sec_ptr)
-                if nseg <= 0:
+        def segments():
+            sec_ptr = self._sec
+            changes = _SECTION_CHANGES_MV
+            seen = changes[0]  # before the read: see _check_alive
+            nseg = _nrn_nseg_get(sec_ptr)
+            if nseg <= 0:
+                return
+            new_obj = _NEW_OBJECT
+            set_sec = _SET_SEG_SEC
+            set_x = _SET_SEG_X
+            set_cache = _SET_SEG_CACHE
+            if nseg == 1:
+                seg = new_obj(Segment)
+                set_sec(seg, self)
+                set_x(seg, 0.5)
+                set_cache(seg, None)
+                yield seg
+                if changes[0] == seen:
                     return
-                new_obj = _NEW_OBJECT
-                set_sec = _SET_SEG_SEC
-                set_x = _SET_SEG_X
-                set_cache = _SET_SEG_CACHE
-                if nseg == 1:
-                    seg = new_obj(Segment)
-                    set_sec(seg, self)
-                    set_x(seg, 0.5)
-                    set_cache(seg, None)
-                    yield seg
-                    if changes[0] == seen:
-                        return
-                    seen = changes[0]
-                    nseg = _nrn_nseg_get(sec_ptr)
-                    if nseg <= 1:
-                        return
-                    i = 1
-                else:
-                    i = 0
-                xs = _nseg_xs(nseg)
-                if _PING_PONG:
-                    # Two-slot unrolled ping-pong: in `for seg in sec:`, the loop
-                    # target drops the previous Segment on the next yield, so
-                    # alternating slots see refcount == 2 and reuse without
-                    # allocating. If the caller keeps segments (`list(sec)`),
-                    # refcount > 2 and a fresh Segment is allocated.
-                    getref = _GETREFCOUNT
-                    s0 = new_obj(Segment)
-                    set_sec(s0, self)
-                    set_cache(s0, None)
-                    s1 = new_obj(Segment)
-                    set_sec(s1, self)
-                    set_cache(s1, None)
-                    while i < nseg:
-                        if getref(s0) > 2:
-                            s0 = new_obj(Segment)
-                            set_sec(s0, self)
-                            set_cache(s0, None)
-                        elif s0._Segment__nrn_cache is not None:
-                            set_cache(s0, None)
-                        set_x(s0, xs[i])
-                        yield s0
-                        i += 1
-                        if changes[0] != seen:
-                            seen = changes[0]
-                            nseg = _nrn_nseg_get(sec_ptr)
-                            if i >= nseg:
-                                return
-                            xs = _nseg_xs(nseg)
+                seen = changes[0]
+                nseg = _nrn_nseg_get(sec_ptr)
+                if nseg <= 1:
+                    return
+                i = 1
+            else:
+                i = 0
+            xs = _nseg_xs(nseg)
+            if _PING_PONG:
+                # Two-slot unrolled ping-pong: in `for seg in sec:`, the loop
+                # target drops the previous Segment on the next yield, so
+                # alternating slots see refcount == 2 and reuse without
+                # allocating. If the caller keeps segments (`list(sec)`),
+                # refcount > 2 and a fresh Segment is allocated.
+                getref = _GETREFCOUNT
+                s0 = new_obj(Segment)
+                set_sec(s0, self)
+                set_cache(s0, None)
+                s1 = new_obj(Segment)
+                set_sec(s1, self)
+                set_cache(s1, None)
+                while i < nseg:
+                    if getref(s0) > 2:
+                        s0 = new_obj(Segment)
+                        set_sec(s0, self)
+                        set_cache(s0, None)
+                    elif s0._Segment__nrn_cache is not None:
+                        set_cache(s0, None)
+                    set_x(s0, xs[i])
+                    yield s0
+                    i += 1
+                    if changes[0] != seen:
+                        seen = changes[0]
+                        nseg = _nrn_nseg_get(sec_ptr)
                         if i >= nseg:
                             return
-                        if getref(s1) > 2:
-                            s1 = new_obj(Segment)
-                            set_sec(s1, self)
-                            set_cache(s1, None)
-                        elif s1._Segment__nrn_cache is not None:
-                            set_cache(s1, None)
-                        set_x(s1, xs[i])
-                        yield s1
-                        i += 1
-                        if changes[0] != seen:
-                            seen = changes[0]
-                            nseg = _nrn_nseg_get(sec_ptr)
-                            if i < nseg:
-                                xs = _nseg_xs(nseg)
-                else:
-                    while i < nseg:
-                        seg = new_obj(Segment)
-                        set_sec(seg, self)
-                        set_x(seg, xs[i])
-                        set_cache(seg, None)
-                        yield seg
-                        i += 1
-                        if changes[0] != seen:
-                            seen = changes[0]
-                            nseg = _nrn_nseg_get(sec_ptr)
-                            if i < nseg:
-                                xs = _nseg_xs(nseg)
-
-            return segments()
-
-    else:
-
-        def __iter__(self):
-            self._check_alive()  # now, as NEURON does, not on the first next()
-
-            def segments():
-                i = 0
-                sec_ptr = self._sec
-                while i < (nseg := _nrn_nseg_get(sec_ptr)):
-                    seg = _NEW_OBJECT(Segment)
-                    _SET_SEG_SEC(seg, self)
-                    _SET_SEG_X(seg, (i + 0.5) / nseg)
-                    _SET_SEG_CACHE(seg, None)
+                        xs = _nseg_xs(nseg)
+                    if i >= nseg:
+                        return
+                    if getref(s1) > 2:
+                        s1 = new_obj(Segment)
+                        set_sec(s1, self)
+                        set_cache(s1, None)
+                    elif s1._Segment__nrn_cache is not None:
+                        set_cache(s1, None)
+                    set_x(s1, xs[i])
+                    yield s1
+                    i += 1
+                    if changes[0] != seen:
+                        seen = changes[0]
+                        nseg = _nrn_nseg_get(sec_ptr)
+                        if i < nseg:
+                            xs = _nseg_xs(nseg)
+            else:
+                while i < nseg:
+                    seg = new_obj(Segment)
+                    set_sec(seg, self)
+                    set_x(seg, xs[i])
+                    set_cache(seg, None)
                     yield seg
                     i += 1
+                    if changes[0] != seen:
+                        seen = changes[0]
+                        nseg = _nrn_nseg_get(sec_ptr)
+                        if i < nseg:
+                            xs = _nseg_xs(nseg)
 
-            return segments()
+        return segments()
 
     def allseg(self):
         """Iterate all segments including endpoints at x=0 and x=1."""
@@ -3009,44 +2911,24 @@ class Section:
         # (neuron.sections.ExtendedSection makes it a property).
         return Section.name(self)
 
-    if _SECTION_CHANGES is not None:  # see _check_alive
-
-        def __call__(self, x=0.5):
-            seen = _SECTION_CHANGES.value  # _check_alive, inline
-            if self.__alive_at != seen:
-                if not _nrn_section_is_active(self._sec):
-                    raise ReferenceError(_DELETED_SECTION)
-                _SET_SECTION_ALIVE_AT(self, seen)
-            # Segment(self, x) minus its frame: x is converted and checked
-            # once, as in Segment.__init__ (_segment_position).
-            kind = x.__class__
-            if kind is not float:
-                x = float(x) if kind is int else _to_double(x, TypeError)
-            if not 0.0 <= x <= 1.0:
-                x = _snap_position(x)
-            seg = _NEW_OBJECT(Segment)
-            _SET_SEG_SEC(seg, self)
-            _SET_SEG_X(seg, x)
-            _SET_SEG_CACHE(seg, None)
-            return seg
-
-    else:
-
-        def __call__(self, x=0.5):
-            if not _nrn_section_is_active(self._sec):  # _check_alive, inline
+    def __call__(self, x=0.5):
+        seen = _SECTION_CHANGES.value  # _check_alive, inline
+        if self.__alive_at != seen:
+            if not _nrn_section_is_active(self._sec):
                 raise ReferenceError(_DELETED_SECTION)
-            # Segment(self, x) minus its frame: x is converted and checked
-            # once, as in Segment.__init__ (_segment_position).
-            kind = x.__class__
-            if kind is not float:
-                x = float(x) if kind is int else _to_double(x, TypeError)
-            if not 0.0 <= x <= 1.0:
-                x = _snap_position(x)
-            seg = _NEW_OBJECT(Segment)
-            _SET_SEG_SEC(seg, self)
-            _SET_SEG_X(seg, x)
-            _SET_SEG_CACHE(seg, None)
-            return seg
+            _SET_SECTION_ALIVE_AT(self, seen)
+        # Segment(self, x) minus its frame: x is converted and checked
+        # once, as in Segment.__init__ (_segment_position).
+        kind = x.__class__
+        if kind is not float:
+            x = float(x) if kind is int else _to_double(x, TypeError)
+        if not 0.0 <= x <= 1.0:
+            x = _snap_position(x)
+        seg = _NEW_OBJECT(Segment)
+        _SET_SEG_SEC(seg, self)
+        _SET_SEG_X(seg, x)
+        _SET_SEG_CACHE(seg, None)
+        return seg
 
     def ref(self, name, x=0.5):
         if not (0 <= x <= 1):
@@ -3107,22 +2989,13 @@ class Section:
             self._check_alive()
         return cell
 
-    if _SECTION_CHANGES is not None:  # see _check_alive
-
-        @property
-        def L(self, _changes=_SECTION_CHANGES_MV):
-            # A gc pass can run as _check_alive returns (gap-96), so compare
-            # again. Nothing runs from the last compare to the read.
-            while self.__alive_at != _changes[0]:
-                self._check_alive()
-            return _nrn_section_length_get(self._sec)
-
-    else:
-
-        @property
-        def L(self):
+    @property
+    def L(self, _changes=_SECTION_CHANGES_MV):
+        # A gc pass can run as _check_alive returns (gap-96), so compare
+        # again. Nothing runs from the last compare to the read.
+        while self.__alive_at != _changes[0]:
             self._check_alive()
-            return _nrn_section_length_get(self._sec)
+        return _nrn_section_length_get(self._sec)
 
     @L.setter
     def L(self, value):
@@ -3136,6 +3009,13 @@ class Section:
         # pt3dconst(1) freezes the morphology: NEURON ignores the assignment.
         if _can_change_morph(self._sec):
             _nrn_section_length_set(self._sec, value)
+
+    @property
+    def diam(self, _changes=_SECTION_CHANGES_MV):
+        # The middle segment's. Written in __setattr__, which broadcasts it.
+        while self.__alive_at != _changes[0]:  # see L
+            self._check_alive()
+        return _diam_read(self, 0.5)
 
     @property
     def Ra(self):
@@ -3166,6 +3046,8 @@ class Section:
     def rallbranch(self, value):
         value = _to_double(value, ValueError)
         self._check_alive()
+        if not value > 0:
+            raise ValueError("rallbranch must be > 0")
 
         _nrn_section_rallbranch_set(self._sec, value)
 
@@ -3446,12 +3328,12 @@ class Section:
         Mechanism = _PACKAGE.mechanism.Mechanism
         RangeVar = _PACKAGE.mechanism.RangeVar
         # The one-call read checks the section and the mechanism in C too.
-        get = _RANGEVAR_GET_OR_NAN if _ONE_CALL else _RANGEVAR_GET
+        get = _RANGEVAR_GET_OR_NAN
         for mname in inserted if segments else ():
             plan, randoms = _psection_plan(Mechanism(segments[0], mname), mname)
             ion = mname.endswith("_ion")
             if ion:  # na_ion -> na
-                target = ions[mname.split("_")[0]] = {}
+                target = ions[mname.removesuffix("_ion")] = {}
             else:
                 target = density_mechs[mname] = {}
             epoch = epoch0  # a checked read below checks this mechanism

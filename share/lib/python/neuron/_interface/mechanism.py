@@ -12,9 +12,8 @@ from .api import (
     HOC_LOCK,
     TYPES,
     _ensure_topology,
-    _nrn_rangevar_get,
+    _nrn_rangevar_get_nothrow as _RANGEVAR_GET_NOTHROW,
     _nrn_rangevar_get_or_nan as _RANGEVAR_GET_OR_NAN,
-    _nrn_rangevar_set,
     _nrn_rangevar_set_nothrow as _RANGEVAR_SET_NOTHROW,
     _data_changes_mv as _DATA_CHANGES,
     _C_DOUBLE_FROM_ADDR,
@@ -25,8 +24,8 @@ from .api import (
     _tree_changed as _TREE_CHANGED,
     _nrn_setpointer_pop,
     _N_MEMB_FUNC,
+    _nrn_kschan_symbol_changes,
     _nrn_symbol,
-    _nrn_symbol_subtype,
     _nrn_symbol_type as _NRN_SYMBOL_TYPE,
     _PACKAGE,
 )
@@ -80,22 +79,9 @@ def _mech_cache_rv(mech, name, seen, ptr):
 _MECH_ATTR_CACHE = {}
 
 
-# The names _all_density_mechanism_names last listed: [names, {name: subtype},
-# n_memb_func, model epoch].
-_MECHANISM_NAMES = [None, None, -1, -1]
-
-
-def _mechanisms_unchanged(entry):
-    """True if every name in *entry* is still the mechanism symbol it was."""
-    for name, subtype in entry[1].items():
-        sym = _nrn_symbol(name.encode("utf-8"))
-        if (
-            not sym
-            or int(_NRN_SYMBOL_TYPE(sym)) != TYPES.MECHANISM
-            or int(_nrn_symbol_subtype(sym)) != subtype
-        ):
-            return False
-    return True
+# What _all_density_mechanism_names last listed: [names, (n_memb_func,
+# nrn_kschan_symbol_changes)].
+_MECHANISM_NAMES = [None, None]
 
 
 def _all_density_mechanism_names():
@@ -104,19 +90,17 @@ def _all_density_mechanism_names():
     behavior).
 
     The symbol-table walk behind it costs ~340 us, so it is kept until the
-    set can have changed. A new mechanism (KSChan creation, nrn_load_dll, any
-    register_mech) raises n_memb_func. A KSChan rename keeps the count and
-    replaces the symbol, and only HOC code run since the last listing can do
-    it, which moves the model epoch; then each listed name is looked up again
-    (~15 us). Callers get a copy: one sorts it.
+    set can have changed: a new mechanism (KSChan creation, nrn_load_dll, any
+    register_mech) raises n_memb_func, a KSChan rename its own count. Callers
+    get a copy: one sorts it.
     """
     entry = _MECHANISM_NAMES
-    count = _N_MEMB_FUNC.value if _N_MEMB_FUNC is not None else -1
-    if entry[0] is not None and count >= 0 and count == entry[2]:
-        epoch = _PACKAGE._model_epoch()
-        if epoch == entry[3] or _mechanisms_unchanged(entry):
-            entry[3] = epoch
-            return list(entry[0])
+    # approach A-44: n_memb_func (a private global) is still read. It is the only
+    # signal for a new mechanism type; nrn_kschan_symbol_changes (gap-94) counts
+    # KSChan renames only.
+    seen = (_N_MEMB_FUNC.value, _nrn_kschan_symbol_changes())
+    if entry[1] == seen:
+        return list(entry[0])
     mechs = [
         (subtype, name)
         for name, (type_, subtype) in list_functions().items()
@@ -124,12 +108,7 @@ def _all_density_mechanism_names():
     ]
     mechs.sort()
     names = [name for _, name in mechs]
-    _MECHANISM_NAMES[:] = [
-        names,
-        {name: subtype for subtype, name in mechs},
-        count,
-        _PACKAGE._model_epoch(),
-    ]
+    _MECHANISM_NAMES[:] = [names, seen]
     return list(names)
 
 
@@ -345,14 +324,28 @@ def _checked_rangevar_set(mech, sym, value):
     (gap-96); nrn_rangevar_set would then throw through ctypes and abort. With
     the nothrow setter the check runs again and raises NEURON's error."""
     sec_ptr = mech._seg._sec._sec
-    if _RANGEVAR_SET_NOTHROW is None:
-        _nrn_rangevar_set(sym, sec_ptr, mech._x, value)
-        return
     if _RANGEVAR_SET_NOTHROW(
         sym, sec_ptr, mech._x, _RV_INDEX, value, _SET_ERR, len(_SET_ERR)
     ):
         mech._check_valid_for_assignment()
         raise RuntimeError(_SET_ERR.value.decode("utf-8", "replace"))
+
+
+def _checked_rangevar_get(mech, sym):
+    """The read, likewise: nrn_rangevar_get throws at a node without the mechanism."""
+    sec_ptr, value = mech._seg._sec._sec, ctypes.c_double()
+    if _RANGEVAR_GET_NOTHROW(
+        sym,
+        sec_ptr,
+        mech._x,
+        _RV_INDEX,
+        ctypes.byref(value),
+        _SET_ERR,
+        len(_SET_ERR),
+    ):
+        mech._check_valid()
+        raise RuntimeError(_SET_ERR.value.decode("utf-8", "replace"))
+    return value.value
 
 
 class Mechanism:
@@ -431,10 +424,11 @@ class Mechanism:
         ep = _PACKAGE._MODEL_EPOCH
         if ep != self._epoch:
             sec = self._seg._sec
+            # Staleness is inferred here from ismembrane and the nseg generation
+            # (gap-68, gap-83). A held double handle (nrn#4010, open PR) returns
+            # NULL once stale and would replace this (approach A-25, A-27).
             # Not has_membrane, whose HOC call through n moves the epoch.
-            if not self._is_ion and not _PACKAGE.sections._ismembrane(
-                sec._sec, self._name
-            ):
+            if not _PACKAGE.sections._ismembrane(sec._sec, self._name):
                 raise ReferenceError(
                     f"mechanism '{self._name}' is no longer inserted in {sec!r}"
                 )
@@ -571,7 +565,9 @@ class Mechanism:
         # and no tree setup is pending at its node. Then only the section's
         # liveness is left to check: on a core with the one-call accessors
         # (sections._SCALAR_RANGEVARS) the access itself checks it. Anything
-        # else is checked below.
+        # else is checked below. approach A-37: tree_changed (a private global)
+        # is a hint, not a contract; nrn_section_change_counter is the public
+        # counter to key this on.
         entry = None
         if self._epoch == _PACKAGE._MODEL_EPOCH and (
             0.0 < self._x < 1.0 or not _TREE_CHANGED.value
@@ -593,18 +589,12 @@ class Mechanism:
                             hit = rv.get(name)
                             if hit is not None and hit[0] == _DATA_CHANGES[0]:
                                 return hit[1].value
-            if _RANGEVAR_GET_OR_NAN is None:
-                # The epoch after the check too (gap-96: sections._SCALAR_RANGEVARS).
-                if (
-                    _nrn_section_is_active(sec_ptr)
-                    and self._epoch == _PACKAGE._MODEL_EPOCH
-                ):
-                    return _nrn_rangevar_get(entry[1], sec_ptr, self._x)
-            else:
-                value = _RANGEVAR_GET_OR_NAN(entry[1], sec_ptr, self._x)
-                if value == value:
-                    return value
-                _set_slot(self, "_epoch", None)  # NaN: ismembrane too (gap-68)
+            # approach A-46: one call. NaN sends the access to the checked path,
+            # which raises NEURON's error.
+            value = _RANGEVAR_GET_OR_NAN(entry[1], sec_ptr, self._x)
+            if value == value:
+                return value
+            _set_slot(self, "_epoch", None)  # NaN: ismembrane too (gap-68)
         # HOC can delete the host section while this Mechanism is held; check
         # before touching freed Section*/node storage. Dunder probes
         # (copy/pickle) skip the check and raise AttributeError as usual, but
@@ -649,7 +639,7 @@ class Mechanism:
         if entry is not None:
             full_name, sym, sym_type = entry
             if sym_type == TYPES.RANGEVAR:
-                return _nrn_rangevar_get(sym, self._seg._sec._sec, self._x)
+                return _checked_rangevar_get(self, sym)
             if sym_type == TYPES.RANGEOBJ:
                 wrapped = _try_wrap_density_nmodlrandom(
                     self._seg._sec._sec, self._x, sym, sym_type
@@ -688,7 +678,7 @@ class Mechanism:
                         self._seg._sec, self._x, full_name
                     )
                 cache[name] = (full_name, sym, sym_type)
-                return _nrn_rangevar_get(sym, self._seg._sec._sec, self._x)
+                return _checked_rangevar_get(self, sym)
             if (
                 sym_type == TYPES.FUN_BLTIN
                 and not self._is_ion
@@ -709,7 +699,8 @@ class Mechanism:
                     n = _PACKAGE._n
                     setdata = getattr(n, f"setdata_{mech}")
                     # Another thread's setdata between the two calls would
-                    # make fn read its segment (gap-72).
+                    # make fn read its segment (gap-72). approach A-17: two HOC
+                    # crossings under this lock; an atomic call would make them one.
                     with HOC_LOCK:
                         setdata(mech_obj._x, sec=seg._sec)
                         fn = getattr(n, full_name)
@@ -864,18 +855,11 @@ class Mechanism:
                                 except OverflowError as exc:
                                     raise ValueError(f"bad value: {exc}") from None
             try:
-                if _RANGEVAR_SET_NOTHROW is None:
-                    if (
-                        _nrn_section_is_active(sec_ptr)
-                        and self._epoch == _PACKAGE._MODEL_EPOCH  # see __getattr__
-                    ):
-                        return _nrn_rangevar_set(entry[1], sec_ptr, self._x, value)
-                elif not _RANGEVAR_SET_NOTHROW(
+                if not _RANGEVAR_SET_NOTHROW(
                     entry[1], sec_ptr, self._x, _RV_INDEX, value, _RV_ERR, _RV_ERR_SIZE
                 ):
                     return
-                else:
-                    _set_slot(self, "_epoch", None)  # ismembrane too (gap-68)
+                _set_slot(self, "_epoch", None)  # ismembrane too (gap-68)
             except ctypes.ArgumentError:
                 pass  # raised below, after the checks
 

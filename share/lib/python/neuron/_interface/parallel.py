@@ -5,7 +5,10 @@ through hooks only its own Python module fills (methods.po2pickle,
 pickle2po, call_picklef). They pass ``std::vector<char>`` by value, which a
 ctypes callback cannot implement, and with them unset core calls a null
 pointer (pc.post of a list) or asserts (pc.upkpyobj, pc.pyret). So the
-pickling happens here instead, on the Python side:
+pickling happens here instead, on the Python side. _hooks.py sets a second set
+of pickle hooks, only on a core without libnrnpython (api.PROVIDER_HOOKS); those
+take a pointer and a size, not the vector by value. The Python side works like
+this:
 
 * ``pc.submit(f, *args)`` and ``pc.context(f, *args)`` submit the HOC
   function ``_mn_pyjob`` with one string: the pickled job. Numbers are passed
@@ -204,6 +207,8 @@ def run_job(payload):
     token, key, owner, func, args = _decode(payload)
     try:
         value = func(*args)
+    except SystemExit:  # NEURON's PyErr_Print exits the process
+        raise
     except BaseException as exc:
         raise _py_failure(exc) from None
     if key is None:  # pc.context: no result
@@ -399,14 +404,7 @@ def _python_method(pc, name, native):
 
         def collective(*args):
             if not args:
-                if name in ("py_alltoall", "py_scatter"):
-                    raise _hoc_failure(f"{name} not enough arguments")
-                # NEURON reads its argument tuple without a length check
-                error = SystemError(
-                    f"{pc}.{name}() returned a result with an exception set"
-                )
-                error.__cause__ = IndexError("tuple index out of range")
-                raise error
+                raise _hoc_failure(f"{name} not enough arguments")
             return _collective(pc, name, *args)
 
         return collective

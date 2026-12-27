@@ -19,15 +19,13 @@ import weakref
 from .api import (
     _nrn_vector_data,
     _nrn_vector_capacity,
-    _MIN_VALID_DATAPTR,
     _discard_object_stack_value,
     _nrn_double_ptr_pop,
     _nrn_double_ptr_push,
     _nrn_object_ref,
-    _nrn_rangevar_get,
+    _nrn_rangevar_get_or_nan,
     _nrn_rangevar_push,
     _nrn_rangevar_push_nothrow,
-    _nrn_rangevar_set,
     _nrn_section_is_active,
     _nrn_str_pop,
     _nrn_str_push,
@@ -245,6 +243,9 @@ def _rangevar_address(sym, sec_ptr, x):
     every diam <= 0 to 1e-6, where NEURON's reference and nrn_area_ri's check
     see the stored value.
     """
+    # approach A-87: this stack round trip is the only pointer route until
+    # nrn_rangevar_ptr_or_null (nrn#3982, open PR) is in the pin. Check the
+    # nrn#3978 diam behaviour first.
     with HOC_LOCK:  # the pop must take this push (gap-72)
         pushed = True  # before the push: an interrupt comes as it returns
         try:
@@ -287,7 +288,7 @@ class NrnRangeVarRef(NrnRef):
     # a different or nonexistent segment; real NEURON behaves the same way.
     # _index is the element of a range variable array (None for a scalar);
     # NrnRangeArrayRef makes these for seg._ref_<array>[i].
-    def __init__(self, sec, x, name, index=None):
+    def __init__(self, sec, x, name, index=None, sym=None):
         self._index = index
         self._sec = None
         self._sec_ref = None
@@ -299,7 +300,7 @@ class NrnRangeVarRef(NrnRef):
         if not isinstance(name, bytes):
             name = name.encode("utf-8")
         self._name = name
-        self._sym = _nrn_symbol(self._name)
+        self._sym = _nrn_symbol(self._name) if sym is None else sym
         if self._sym is None:
             raise NameError(f"No such mechanism or variable: {self._name}")
         # NEURON's handle follows its node through nseg changes and dies with
@@ -338,9 +339,12 @@ class NrnRangeVarRef(NrnRef):
         return described if described is not None else f"<NrnRef to {target}>"
 
     def _handle_text(self, sec):
-        """NEURON's text for the reference, from the core (gap-65), or None."""
+        """NEURON's text for the reference, from the core (gap-65).
 
-        if _nrn_rangevar_handle_str is None or sec is None:
+        None when there is no section or the core reports a failure.
+        """
+
+        if sec is None:
             return None
         buf = ctypes.create_string_buffer(256)
         length = _nrn_rangevar_handle_str(
@@ -385,34 +389,16 @@ class NrnRangeVarRef(NrnRef):
             count[0] += 1
             _nrn_rangevar_push(sym, sec_ptr, x)
             return
-        if _nrn_rangevar_push_nothrow is not None:
-            # Takes the array index directly, and reports a failure (a
-            # mechanism that is no longer inserted, i_membrane_ without
-            # use_fast_imem) as an error instead of a HOC error, which would
-            # cross ctypes as a C++ exception and abort the process.
-            err = _ERR_BUF()
-            sym, sec_ptr, x, index = self._sym, sec._sec, self._x, self._index or 0
-            count[0] += 1
-            if _nrn_rangevar_push_nothrow(sym, sec_ptr, x, index, err, _ERR_BUF_SIZE):
-                count[0] -= 1  # nothing was pushed
-                raise RuntimeError(err.value.decode("utf-8", "replace"))
-            return
-        # Without the nothrow push, nrn_rangevar_push is the only one, and a HOC
-        # error in it aborts the process. On an array symbol it reads the index
-        # from the HOC stack, which cannot be pushed here.
-        if _symbol_info(self._name)[2]:
-            raise RuntimeError(
-                f"a pointer to {name}[{self._index or 0}] needs "
-                "nrn_rangevar_push_nothrow, which this NEURON lacks"
-            )
-        # Its other error is a mechanism that is not inserted here (uninserted
-        # after the reference was taken); check that first.
-
-        if _PACKAGE.sections._missing_owner(sec, name) is not None:
-            raise RuntimeError(f"{name}: mechanism is not inserted at this location")
-        sym, sec_ptr, x = self._sym, sec._sec, self._x
+        # Takes the array index directly, and reports a failure (a
+        # mechanism that is no longer inserted, i_membrane_ without
+        # use_fast_imem) as an error instead of a HOC error, which would
+        # cross ctypes as a C++ exception and abort the process.
+        err = _ERR_BUF()
+        sym, sec_ptr, x, index = self._sym, sec._sec, self._x, self._index or 0
         count[0] += 1
-        _nrn_rangevar_push(sym, sec_ptr, x)
+        if _nrn_rangevar_push_nothrow(sym, sec_ptr, x, index, err, _ERR_BUF_SIZE):
+            count[0] -= 1  # nothing was pushed
+            raise RuntimeError(err.value.decode("utf-8", "replace"))
 
     def _checked_target(self):
         """Return (section, name, kind) or raise before the core is touched.
@@ -466,7 +452,10 @@ class NrnRangeVarRef(NrnRef):
             _PACKAGE.sections._ensure_rangevar_topology(sec._sec, self._x, name)
         if name == "diam":  # the stored value, not a recomputed one
             return _rangevar_address(kind, sec._sec, self._x)[0]
-        return _nrn_rangevar_get(kind, sec._sec, self._x)
+        value = _nrn_rangevar_get_or_nan(kind, sec._sec, self._x)
+        if value == value:
+            return value
+        return _PACKAGE.sections._node_get(sec, kind, self._x)
 
     def __setitem__(self, idx, value):
         if value.__class__ is not float and value.__class__ is not int:
@@ -489,7 +478,7 @@ class NrnRangeVarRef(NrnRef):
         if name == "diam":
             _store_through_pointer(kind, sec._sec, self._x, value)
             return
-        _nrn_rangevar_set(kind, sec._sec, self._x, value)
+        _PACKAGE.sections._node_set(sec, kind, self._x, value)
 
 
 class NrnRangeArrayRef(NrnRef):
@@ -562,40 +551,17 @@ class NrnVarRef(_ScalarRef):
     def __repr__(self):
         return f"<NrnRef to n.{self._name.decode()}>"
 
-    def _dataptr(self):
-        """The variable's double*, or None for a bogus small address (see
-        api._MIN_VALID_DATAPTR)."""
-        value_ptr = _nrn_symbol_dataptr(self._sym)
-        addr = ctypes.cast(value_ptr, ctypes.c_void_p).value if value_ptr else None
-        return value_ptr if addr and addr >= _MIN_VALID_DATAPTR else None
-
     def _push(self, count=_SCRATCH):
-        # Push a raw double* so the HOC function being called (typically
+        # A raw double*, so the HOC function being called (typically
         # Vector.record) can store the address and read it later. The C API
-        # has no symbol-pointer push: fetch the address with
-        # nrn_symbol_dataptr and push it with double_ptr_push.
-        value_ptr = self._dataptr()
-        if value_ptr is None:
-            # Pushing a bogus address would SIGSEGV, so fail cleanly.
-            raise RuntimeError(
-                f"cannot take a recordable pointer to '{self._name.decode()}' "
-                "on this NEURON build (needs nrn#3815)"
-            )
-        _push_double_ptr(value_ptr, count)
+        # has no symbol-pointer push.
+        _push_double_ptr(_nrn_symbol_dataptr(self._sym), count)
 
     def _get(self):
-        value_ptr = self._dataptr()
-        if value_ptr is None:
-            # n._ref_x[0] is n.x: read through the guarded top-level path.
-            return getattr(_PACKAGE._n, self._name.decode("utf-8"))
-        return ctypes.cast(value_ptr, ctypes.POINTER(ctypes.c_double))[0]
+        return _nrn_symbol_dataptr(self._sym)[0]
 
     def _set(self, value):
-        value_ptr = self._dataptr()
-        if value_ptr is None:
-            setattr(_PACKAGE._n, self._name.decode("utf-8"), value)
-            return
-        ctypes.cast(value_ptr, ctypes.POINTER(ctypes.c_double))[0] = value
+        _nrn_symbol_dataptr(self._sym)[0] = value
 
 
 class NrnObjectPropertyRef(_ScalarRef):
@@ -700,6 +666,8 @@ class NrnHocTemplateVarRef(_TemplateMemberRef):
         self._idx = idx
 
     def _push(self, count=_SCRATCH):
+        # gap-34: nrn_property_element_ptr exists and NrnMatrixElementRef uses it.
+        # Whether it reaches a template VAR is not tested, so this stays a raise.
         raise NotImplementedError(
             "pushing a reference to a user HOC-template variable requires "
             "a public object-dataspace pointer API (gap-34)"
@@ -831,7 +799,7 @@ def _double_array_data(name, dims):
         raise TypeError(f"'{name}' was redeclared with dimensions {current}")
     data = _nrn_symbol_dataptr(sym)
     address = ctypes.cast(data, ctypes.c_void_p).value
-    if not address or address < _MIN_VALID_DATAPTR:
+    if not address:
         raise RuntimeError(f"no data pointer for HOC array '{name}'")
     return data
 
@@ -904,11 +872,6 @@ class NrnMatrixElementRef(NrnRef):
 
     def _push(self, count=_SCRATCH):
         row, col = self._element()
-        if _nrn_property_element_ptr is None:
-            raise RuntimeError(
-                "a pointer to a Matrix element needs nrn_property_element_ptr, "
-                "which this NEURON lacks (nrn#3900)"
-            )
         indices = (ctypes.c_int * 2)(row, col)
         ptr = ctypes.POINTER(ctypes.c_double)()
         err = _ERR_BUF()
