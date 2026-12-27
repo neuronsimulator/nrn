@@ -43,6 +43,7 @@ from .nrnref import (
 )
 from .utils import (
     _DELETED_SECTION,
+    HocNamesMeta,
     _name_error,
     FuncWrapper,
     _try_wrap_density_nmodlrandom,
@@ -403,7 +404,7 @@ def _anchor(name, sec_ptr, x):
     return symbol
 
 
-class Mechanism:
+class Mechanism(metaclass=HocNamesMeta):
     """A density mechanism (e.g. ``hh``, ``pas``) at a specific segment.
 
     Obtained via ``seg.<mech_name>`` (e.g. ``seg.hh``). Range variables are

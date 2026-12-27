@@ -449,34 +449,47 @@ class HocName:
     """A HOC name as a class attribute, so that ``seg.__getattribute__("hh")``
     finds it as it does in NEURON (gap-66). ``seg.hh`` gives the same value.
 
-    ``__getattr__`` resolves HOC names, and an explicit ``__getattribute__``
-    call never reaches it. The class itself has no such attribute, as in NEURON.
+    *get* is the ``__getattr__`` of this package's class, which resolves HOC
+    names and which an explicit ``__getattribute__`` call never reaches. Not
+    the instance's: a subclass can have its own, for names HOC does not have.
+    The class itself has no such attribute, as in NEURON.
     """
 
-    __slots__ = ("name",)
+    __slots__ = ("name", "get")
 
-    def __init__(self, name):
+    def __init__(self, name, get):
         self.name = name
+        self.get = get
 
     def __get__(self, instance, owner=None):
         if instance is None:
             raise AttributeError(self.name)
-        return instance.__getattr__(self.name)
+        return self.get(instance, self.name)
+
+
+class HocNamesMeta(type):
+    """The type of a class with HocNames: ``dir(cls)`` leaves them out, and so
+    does tab completion, which asks for it."""
+
+    def __dir__(cls):
+        return sorted(python_names(cls))
 
 
 def expose_hoc_names(cls, names):
     """Give *cls* a HocName for each of *names* it does not define itself."""
     taken = {name for klass in cls.__mro__ for name in vars(klass)}
-    # All lookups come first: Python 3.13 stops caching a class's attributes
-    # after 1000 changes that each follow a lookup.
-    for name in [name for name in names if name not in taken]:
-        setattr(cls, name, HocName(name))
+    # All lookups come first. Python 3.13 stops caching a class's attributes
+    # after 1000 changes that each follow a lookup; this makes one per call.
+    new = [HocName(name, cls.__getattr__) for name in names if name not in taken]
+    for hoc_name in new:
+        setattr(cls, hoc_name.name, hoc_name)
     prefer_python_names(cls)
 
 
 def prefer_python_names(cls):
     """In *cls* and its subclasses, let an attribute of a second Python base
-    (``class C(h.IClamp, Mixin)``) win over a HocName, as in NEURON."""
+    (``class C(h.IClamp, Mixin)``) win over a HocName, as in NEURON. The value
+    is the one the base has now."""
     if len(cls.__bases__) > 1:
         found = {}
         for klass in cls.__mro__:

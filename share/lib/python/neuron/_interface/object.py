@@ -109,6 +109,7 @@ from .utils import (
     _wrap_owned_object,
     FuncWrapper,
     HocName,
+    HocNamesMeta,
     READ_ONLY_METHODS,
     _drop_return_slot,
     _pop_pushed_section,
@@ -133,7 +134,7 @@ from . import _release
 # ---------------------------------------------------------------------------
 
 
-class _HocClassMeta(type):
+class _HocClassMeta(HocNamesMeta):
     """Metaclass for HOC-wrapper classes.
 
     Provides ``Cls[i]`` indexing into the live HOC List of instances of
