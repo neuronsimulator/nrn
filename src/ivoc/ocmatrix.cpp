@@ -110,7 +110,7 @@ void OcFullMatrix::bcopy(Matrix* out, int i0, int j0, int n0, int m0, int i1, in
 }
 
 void OcFullMatrix::transpose(Matrix* out) {
-    if (out->full()->m_ == m_) {
+    if (out == this) {
         m_.transposeInPlace();
     } else {
         out->full()->m_ = m_.transpose();
@@ -120,9 +120,9 @@ void OcFullMatrix::transpose(Matrix* out) {
 // As only symmetric matrix are accepted, eigenvalues are not complex
 void OcFullMatrix::symmeigen(Matrix* mout, Vect* vout) const {
     auto v1 = Vect2VEC(vout);
-    Eigen::EigenSolver<Eigen::MatrixXd> es(m_);
-    v1 = es.eigenvalues().real();
-    mout->full()->m_ = es.eigenvectors().real();
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(m_);
+    v1 = es.eigenvalues();
+    mout->full()->m_ = es.eigenvectors();
 }
 
 void OcFullMatrix::svd1(Matrix* u, Matrix* v, Vect* d) const {

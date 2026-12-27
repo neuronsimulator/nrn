@@ -40,8 +40,16 @@ jobs:
     - uses: actions/checkout@v4
       with:
         ref: ${{ inputs.tag }}
-        submodules: recursive
+        # Recursive fetch runs inside checkout, while the workflow token is
+        # still set. A fork pull request can 403 on a public submodule URL.
+        submodules: false
+        persist-credentials: false
         fetch-tags: true  # Ensures tags are available for git describe
+
+    - name: Update submodules
+      run: git submodule update --init --recursive --depth 1
+      shell: powershell
+      working-directory: ${{runner.workspace}}\nrn
 
     - name: Retrieve rxd test data
       run: |
