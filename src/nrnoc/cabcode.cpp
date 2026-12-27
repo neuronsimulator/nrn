@@ -624,7 +624,7 @@ static void connectsec_impl(Section* parent, Section* sec) {
     if (d1 != 0. && d1 != 1.) {
         hoc_execerror(secname(sec), " must connect at position 0 or 1");
     }
-    if (d2 < 0. || d2 > 1.) {
+    if (!(d2 >= 0. && d2 <= 1.)) {  // also true for NaN
         hoc_execerror(secname(sec), " must connect from 0<=x<=1 of parent");
     }
     if (sec->parentsec) {
@@ -1421,7 +1421,7 @@ int node_index(Section* sec, double x) /* returns nearest index to x */
     int i;
     double n;
 
-    if (x < 0. || x > 1.) {
+    if (!(x >= 0. && x <= 1.)) {  // also true for NaN
         hoc_execerror("range variable domain is 0<=x<=1", (char*) 0);
     }
     n = (double) (sec->nnode - 1);
