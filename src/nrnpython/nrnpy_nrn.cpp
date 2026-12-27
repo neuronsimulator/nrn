@@ -505,7 +505,7 @@ static PyObject* NPySegObj_new(PyTypeObject* type, PyObject* args, PyObject* /* 
     if (x > 1.0 && x < 1.0001) {
         x = 1.0;
     }
-    if (x < 0. || x > 1.0) {
+    if (!(x >= 0. && x <= 1.0)) {  // also true for NaN
         PyErr_SetString(PyExc_ValueError, "segment position range is 0 <= x <= 1");
         return nullptr;
     }
