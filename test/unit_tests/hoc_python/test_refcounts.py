@@ -108,6 +108,11 @@ def test_section_cell_weakref():
     assert s4.cell() is None
     assert nc2.precell() is None
     assert nc2.postcell() is None
-    # Exercises pysec_cell_equals with dead weakrefs (must not crash on null Py_DECREF)
-    assert nc2.precelllist() is not None
-    assert nc2.postcelllist() is not None
+    # nc2's own cells are gone, so there is nothing to search for
+    assert list(nc2.precelllist()) == []
+    assert list(nc2.postcelllist()) == []
+
+    # nc1's cells are still alive, so these scan every NetCon and pysec_cell_equals
+    # compares c1/c2 with the dead weakrefs of s3/s4. That must not crash or match nc2.
+    assert list(nc1.precelllist()) == [nc1]
+    assert list(nc1.postcelllist()) == [nc1]
