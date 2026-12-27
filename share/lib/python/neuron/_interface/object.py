@@ -808,15 +808,12 @@ def _other_hoc_pointer(other):
     return None
 
 
-def _subclass_defines(cls, name):
-    """Whether a Python subclass of a HOC class has its own *name*: an
-    assignment then goes there, as in NEURON. Only subclasses have a __dict__;
-    prefer_python_names copies a mixin's names into them."""
-    for klass in cls.__mro__:
-        if not klass.__dictoffset__:
-            return False
-        if name in vars(klass):
-            return not isinstance(vars(klass)[name], HocName)
+def _defined_in(namespaces, name):
+    """Whether a Python subclass of a HOC class, or a mixin, has its own *name*:
+    an assignment then goes there, as in NEURON. An empty slot does not count."""
+    for names in namespaces:
+        if name in names:
+            return not isinstance(names[name], (HocName, types.MemberDescriptorType))
     return False
 
 
@@ -917,9 +914,16 @@ class Object(metaclass=_HocClassMeta):
     # subclasses below set it explicitly. Drives both metaclass indexing
     # (``cls[i]``) and the user-construction path in __init__.
     _hoc_class_name = None
+    # In a user's subclass: the __dict__ of each class that is not a HOC class.
+    _user_namespaces = ()
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
+        cls._user_namespaces = tuple(
+            vars(base)
+            for base in cls.__mro__
+            if base is not object and "_hoc_class_name" not in vars(base)
+        )
         prefer_python_names(cls)
 
     def __init__(self, *args, sec=_NO_SEC):
@@ -1365,14 +1369,16 @@ class Object(metaclass=_HocClassMeta):
     def __setattr__(self, name, val):
         # A double property already resolved for this class (_MethodPlan).
         try:
+            methods = self._methods
             plan = _METHOD_PLANS.get((self._class_name, name))
-            hit = plan is not None and plan.scalar and plan.methods is self._methods
+            hit = plan is not None and plan.scalar and plan.methods is methods
         except AttributeError:  # not initialised yet
-            hit = False
-        cls = type(self)
-        if cls.__dictoffset__ and _subclass_defines(cls, name):
-            object.__setattr__(self, name, val)
-            return
+            methods, hit = (), False
+        own = self._user_namespaces
+        if own and (name == "delay" or name in methods):
+            if _defined_in(own, name):
+                object.__setattr__(self, name, val)
+                return
         if hit:
             _set_scalar(self, plan, val)
             return

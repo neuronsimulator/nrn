@@ -166,7 +166,7 @@ def _sequence_index(idx, size, type_message):
     return i if 0 <= i < size else None
 
 
-_NO_ADDRESS = object()
+_UNKNOWN_ADDRESS = object()
 
 
 class NrnRef(abc.ABC):
@@ -199,7 +199,7 @@ class NrnRef(abc.ABC):
         mine, others = _target(self), _target(other)
         if mine is None or others is None:
             return mine is others
-        if mine is _NO_ADDRESS or others is _NO_ADDRESS:
+        if mine is _UNKNOWN_ADDRESS or others is _UNKNOWN_ADDRESS:
             return _names(self) == _names(other)
         return mine == others
 
@@ -247,19 +247,19 @@ class NrnRef(abc.ABC):
 
 def _target(ref):
     """What a reference holds, to compare it: its address, None if it is dead,
-    _NO_ADDRESS where none can be asked for: a template's variable (gap-34), a
+    _UNKNOWN_ADDRESS where none can be asked for: a template's variable (gap-34), a
     whole array, an element past the end, or a member of an object whose
     wrapper is gone (gap-112: the object can still exist)."""
     from ._facades import _ref_address
 
     if isinstance(ref, _ObjectMemberRef) and ref._obj() is None:
-        return _NO_ADDRESS
+        return _UNKNOWN_ADDRESS
     try:
         return _ref_address(ref)
     except ValueError:
         return None
     except (NotImplementedError, IndexError, TypeError):
-        return _NO_ADDRESS
+        return _UNKNOWN_ADDRESS
 
 
 def _names(ref):
