@@ -82,6 +82,836 @@ assets:
       - packaging/python/Dockerfile
     notes: Hosted on ci-deps-v1; consumers must not use ftpmirror.gnu.org. Termcap for static libedit.
 
+  # --- macos-15-intel Homebrew bottles (x86_64) ---
+  # Homebrew no longer publishes Intel bottles, so macos-15-intel CI
+  # pours these instead of compiling GCC. Each .bottle.json is the
+  # OCI sh.brew.tab rewritten for brew's local-bottle load_tab.
+  # ghcr downloads need a token; upstream_url is empty on purpose.
+  - id: macos15-intel-gcc-16.2.0
+    file: gcc--16.2.0.sequoia.bottle.tar.gz
+    sha256: d9c228e06901cfdc5c91b01f0119a56ea634ae3ed6504d15a3af03a65ae687f0
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of gcc 16.2.0. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/gcc/blobs/sha256:d9c228e06901cfdc5c91b01f0119a56ea634ae3ed6504d15a3af03a65ae687f0).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-gcc-16.2.0-tab beside it.
+  - id: macos15-intel-gcc-16.2.0-tab
+    file: gcc--16.2.0.sequoia.bottle.json
+    sha256: 83e45d28cdb1b39c60309491fade8a7aa3f7c290bf28b2be0e2f3f0e789a88f7
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for gcc--16.2.0.sequoia.bottle.tar.gz, filename
+      gcc--16.2.0.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/gcc manifest 16.2.0.sequoia.
+  - id: macos15-intel-mpich-5.0.1
+    file: mpich--5.0.1.sonoma.bottle.1.tar.gz
+    sha256: 378a784581c8b6ed5068e15f2195e05794129a2355bb8a8b8fc7be2e72a30e55
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of mpich 5.0.1. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/mpich/blobs/sha256:378a784581c8b6ed5068e15f2195e05794129a2355bb8a8b8fc7be2e72a30e55).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-mpich-5.0.1-tab beside it.
+  - id: macos15-intel-mpich-5.0.1-tab
+    file: mpich--5.0.1.sonoma.bottle.json
+    sha256: cd821d3124bec9bd59f081af4753f8e2838e91deb53bf3a1de6545a9d74fe3c9
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for mpich--5.0.1.sonoma.bottle.1.tar.gz, filename
+      mpich--5.0.1.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/mpich manifest 5.0.1.sonoma.1.
+  - id: macos15-intel-open-mpi-5.0.10
+    file: open-mpi--5.0.10.sonoma.bottle.tar.gz
+    sha256: 71d9083e918fe51219277277372f8229aee62c87acc9d28a80d41d2173c9dbbc
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of open-mpi 5.0.10. The sha256 is the ghcr layer
+      digest
+      (https://ghcr.io/v2/homebrew/core/open-mpi/blobs/sha256:71d9083e918fe51219277277372f8229aee62c87acc9d28a80d41d2173c9dbbc).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-open-mpi-5.0.10-tab beside it.
+  - id: macos15-intel-open-mpi-5.0.10-tab
+    file: open-mpi--5.0.10.sonoma.bottle.json
+    sha256: a7e8f1c039a591090d1ca87c9a2fa4b27a9526675e3dbdc94528e4cb6bd52dab
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for open-mpi--5.0.10.sonoma.bottle.tar.gz, filename
+      open-mpi--5.0.10.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/open-mpi manifest 5.0.10.sonoma.
+  - id: macos15-intel-flex-2.6.4_2
+    file: flex--2.6.4_2.sonoma.bottle.tar.gz
+    sha256: cebd471efdf0faed6d8fdc615c7637a99bef34e5a21d41f75317d0067ffcc293
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of flex 2.6.4_2. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/flex/blobs/sha256:cebd471efdf0faed6d8fdc615c7637a99bef34e5a21d41f75317d0067ffcc293).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-flex-2.6.4_2-tab beside it.
+  - id: macos15-intel-flex-2.6.4_2-tab
+    file: flex--2.6.4_2.sonoma.bottle.json
+    sha256: a31cbe953470c4ae57df7078b6a4d832c47da83e08c467bb12ba6873f2f85728
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for flex--2.6.4_2.sonoma.bottle.tar.gz, filename
+      flex--2.6.4_2.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/flex manifest 2.6.4_2.sonoma.
+  - id: macos15-intel-bash-5.3.15
+    file: bash--5.3.15.sonoma.bottle.tar.gz
+    sha256: 08169a5a5ac9762bd3dc6f63c20b0530b95d9de8befae8b69ff140ff371b0c92
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of bash 5.3.15. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/bash/blobs/sha256:08169a5a5ac9762bd3dc6f63c20b0530b95d9de8befae8b69ff140ff371b0c92).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-bash-5.3.15-tab beside it.
+  - id: macos15-intel-bash-5.3.15-tab
+    file: bash--5.3.15.sonoma.bottle.json
+    sha256: 8424fddc2885a25b32b0e8eda650e4a1d7b99b80346b0b835cc7fdf38d337dcb
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for bash--5.3.15.sonoma.bottle.tar.gz, filename
+      bash--5.3.15.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/bash manifest 5.3.15.sonoma.
+  - id: macos15-intel-libomp-22.1.8
+    file: libomp--22.1.8.sonoma.bottle.tar.gz
+    sha256: 569a93ca1ac3c3674c56055baddd0f9697a95a32cc2f3c485da3d7c8a53711f4
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of libomp 22.1.8. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/libomp/blobs/sha256:569a93ca1ac3c3674c56055baddd0f9697a95a32cc2f3c485da3d7c8a53711f4).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-libomp-22.1.8-tab beside it.
+  - id: macos15-intel-libomp-22.1.8-tab
+    file: libomp--22.1.8.sonoma.bottle.json
+    sha256: a7b8820653f9d63bbae81d59e92b83516c4c453a3822da31471cc97d0cb9e03d
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for libomp--22.1.8.sonoma.bottle.tar.gz, filename
+      libomp--22.1.8.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/libomp manifest 22.1.8.sonoma.
+  - id: macos15-intel-libevent-2.1.13
+    file: libevent--2.1.13.sonoma.bottle.tar.gz
+    sha256: 9a84f598bdd5283e794ee467ce1e8505df47930d0c101309f7329944db743d96
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of libevent 2.1.13. The sha256 is the ghcr layer
+      digest
+      (https://ghcr.io/v2/homebrew/core/libevent/blobs/sha256:9a84f598bdd5283e794ee467ce1e8505df47930d0c101309f7329944db743d96).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-libevent-2.1.13-tab beside it.
+  - id: macos15-intel-libevent-2.1.13-tab
+    file: libevent--2.1.13.sonoma.bottle.json
+    sha256: 3ac3b4ddf87ff5e6b9eaaaac5ef54a81f611813fcece1407c88809893da5b7cd
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for libevent--2.1.13.sonoma.bottle.tar.gz, filename
+      libevent--2.1.13.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/libevent manifest 2.1.13.sonoma.
+  - id: macos15-intel-pmix-6.1.0
+    file: pmix--6.1.0.sonoma.bottle.tar.gz
+    sha256: ffea6a8f88516bae345bbb60d0de547a77b21188a84d4389f82df7a90eba7507
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of pmix 6.1.0. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/pmix/blobs/sha256:ffea6a8f88516bae345bbb60d0de547a77b21188a84d4389f82df7a90eba7507).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-pmix-6.1.0-tab beside it.
+  - id: macos15-intel-pmix-6.1.0-tab
+    file: pmix--6.1.0.sonoma.bottle.json
+    sha256: 5b68d2da83403342ac2ffce172fd522da757362260364daf162a2904eeb76f5e
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for pmix--6.1.0.sonoma.bottle.tar.gz, filename
+      pmix--6.1.0.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/pmix manifest 6.1.0.sonoma.
+  - id: macos15-intel-prrte-4.1.0_1
+    file: prrte--4.1.0_1.sonoma.bottle.tar.gz
+    sha256: 9b40f42ccaa94b22978a490c057b296a0018364bd2c833acabbee32c130aad6f
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of prrte 4.1.0_1. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/prrte/blobs/sha256:9b40f42ccaa94b22978a490c057b296a0018364bd2c833acabbee32c130aad6f).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-prrte-4.1.0_1-tab beside it.
+  - id: macos15-intel-prrte-4.1.0_1-tab
+    file: prrte--4.1.0_1.sonoma.bottle.json
+    sha256: 9bc245b21dca10ccf53d7c554eb45aac4225e9fec771b324bd221516092a8338
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for prrte--4.1.0_1.sonoma.bottle.tar.gz, filename
+      prrte--4.1.0_1.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/prrte manifest 4.1.0_1.sonoma.
+  - id: macos15-intel-gmp-6.3.0
+    file: gmp--6.3.0.sequoia.bottle.tar.gz
+    sha256: d1192da68b2618652f4be0dd9f56b18d2d276481440ae241ce9cc17be0450e07
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of gmp 6.3.0. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/gmp/blobs/sha256:d1192da68b2618652f4be0dd9f56b18d2d276481440ae241ce9cc17be0450e07).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-gmp-6.3.0-tab beside it.
+  - id: macos15-intel-gmp-6.3.0-tab
+    file: gmp--6.3.0.sequoia.bottle.json
+    sha256: 67d64df88d26541141b26e16eadfae7508715a0e059bb59e7976ecc6e4ec8d2d
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for gmp--6.3.0.sequoia.bottle.tar.gz, filename
+      gmp--6.3.0.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/gmp manifest 6.3.0.sequoia.
+  - id: macos15-intel-zstd-1.5.7_1
+    file: zstd--1.5.7_1.sequoia.bottle.tar.gz
+    sha256: 8b2443dfa62b9d28cf0321e0e670bb096b2680fe72739999228291f36018311f
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of zstd 1.5.7_1. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/zstd/blobs/sha256:8b2443dfa62b9d28cf0321e0e670bb096b2680fe72739999228291f36018311f).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-zstd-1.5.7_1-tab beside it.
+  - id: macos15-intel-zstd-1.5.7_1-tab
+    file: zstd--1.5.7_1.sequoia.bottle.json
+    sha256: a434390882e36913072b39afcee7b283d00162fda5d41c9f03cf19e82781d7f6
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for zstd--1.5.7_1.sequoia.bottle.tar.gz, filename
+      zstd--1.5.7_1.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/zstd manifest 1.5.7_1.sequoia.
+  - id: macos15-intel-readline-8.3.3
+    file: readline--8.3.3.sequoia.bottle.tar.gz
+    sha256: fd72a581442e1826e1386b8620e6ca5b75d858ded59d9fe60b9e0e9001675dc3
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of readline 8.3.3. The sha256 is the ghcr layer
+      digest
+      (https://ghcr.io/v2/homebrew/core/readline/blobs/sha256:fd72a581442e1826e1386b8620e6ca5b75d858ded59d9fe60b9e0e9001675dc3).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-readline-8.3.3-tab beside it.
+  - id: macos15-intel-readline-8.3.3-tab
+    file: readline--8.3.3.sequoia.bottle.json
+    sha256: 86415e7e5a61b66158887ad3dfdb493e0ca0edec994b706855c8ac7112aa71d3
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for readline--8.3.3.sequoia.bottle.tar.gz, filename
+      readline--8.3.3.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/readline manifest 8.3.3.sequoia.
+  - id: macos15-intel-gettext-1.0
+    file: gettext--1.0.sonoma.bottle.1.tar.gz
+    sha256: e0072004be0db53c5f501d6ab2b78b9219067243f8989c40604720751dd6bdc4
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of gettext 1.0. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/gettext/blobs/sha256:e0072004be0db53c5f501d6ab2b78b9219067243f8989c40604720751dd6bdc4).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-gettext-1.0-tab beside it.
+  - id: macos15-intel-gettext-1.0-tab
+    file: gettext--1.0.sonoma.bottle.json
+    sha256: 48212f4a8661111a913741f238170d96fa214d85a65b8ace0def98795026e17c
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for gettext--1.0.sonoma.bottle.1.tar.gz, filename
+      gettext--1.0.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/gettext manifest 1.0.sonoma.1.
+  - id: macos15-intel-ncurses-6.6
+    file: ncurses--6.6.sonoma.bottle.tar.gz
+    sha256: 3981626d4214e14e1d01528b4652e0c9ac470c0a63fc2c995b875cd39efd1976
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of ncurses 6.6. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/ncurses/blobs/sha256:3981626d4214e14e1d01528b4652e0c9ac470c0a63fc2c995b875cd39efd1976).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-ncurses-6.6-tab beside it.
+  - id: macos15-intel-ncurses-6.6-tab
+    file: ncurses--6.6.sonoma.bottle.json
+    sha256: 8f1afbcb9d5ffe191c8faf2bbbe3d130b62e64ec5ecee5e8ee9341641d58ffba
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for ncurses--6.6.sonoma.bottle.tar.gz, filename
+      ncurses--6.6.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/ncurses manifest 6.6.sonoma.
+  - id: macos15-intel-isl-0.28
+    file: isl--0.28.sequoia.bottle.tar.gz
+    sha256: dca49213f0e9bccffe590c7477de4455a0dfbb65ab542854b1c1f52abfa10213
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of isl 0.28. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/isl/blobs/sha256:dca49213f0e9bccffe590c7477de4455a0dfbb65ab542854b1c1f52abfa10213).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-isl-0.28-tab beside it.
+  - id: macos15-intel-isl-0.28-tab
+    file: isl--0.28.sequoia.bottle.json
+    sha256: 42208f5ac966dd958690316eb2c8132d56850b7553dd35c6d0e46dc22bcafa29
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for isl--0.28.sequoia.bottle.tar.gz, filename
+      isl--0.28.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/isl manifest 0.28.sequoia.
+  - id: macos15-intel-mpfr-4.2.2
+    file: mpfr--4.2.2.sequoia.bottle.tar.gz
+    sha256: ba4a1b8388386e6618de7c7e27199ae8de473373330f5773e2095567a71d76fd
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of mpfr 4.2.2. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/mpfr/blobs/sha256:ba4a1b8388386e6618de7c7e27199ae8de473373330f5773e2095567a71d76fd).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-mpfr-4.2.2-tab beside it.
+  - id: macos15-intel-mpfr-4.2.2-tab
+    file: mpfr--4.2.2.sequoia.bottle.json
+    sha256: 63052da72905605dd268169486bf95cc77b4a8877a993f550d7c670293be5ef2
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for mpfr--4.2.2.sequoia.bottle.tar.gz, filename
+      mpfr--4.2.2.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/mpfr manifest 4.2.2.sequoia.
+  - id: macos15-intel-libmpc-1.4.1
+    file: libmpc--1.4.1.sequoia.bottle.tar.gz
+    sha256: 6c035aa0556baf634ceda0edc4415b6f03d675568873b6ffec4b8c6146639f44
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of libmpc 1.4.1. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/libmpc/blobs/sha256:6c035aa0556baf634ceda0edc4415b6f03d675568873b6ffec4b8c6146639f44).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-libmpc-1.4.1-tab beside it.
+  - id: macos15-intel-libmpc-1.4.1-tab
+    file: libmpc--1.4.1.sequoia.bottle.json
+    sha256: f8f643234cc8d41e58ca192f649a7bee435f671326fdd80f0e4844df95dc3994
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for libmpc--1.4.1.sequoia.bottle.tar.gz, filename
+      libmpc--1.4.1.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/libmpc manifest 1.4.1.sequoia.
+  - id: macos15-intel-hwloc-2.14.0
+    file: hwloc--2.14.0.sonoma.bottle.tar.gz
+    sha256: df9fa8f78e8708e728184396d4721aca222186cd1c314dba20a04d4dccf956ea
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of hwloc 2.14.0. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/hwloc/blobs/sha256:df9fa8f78e8708e728184396d4721aca222186cd1c314dba20a04d4dccf956ea).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-hwloc-2.14.0-tab beside it.
+  - id: macos15-intel-hwloc-2.14.0-tab
+    file: hwloc--2.14.0.sonoma.bottle.json
+    sha256: f77014eada3e1dea7db50eb4f9d67fd923a9e72bc798e85c2d59e570fa8a1aa3
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for hwloc--2.14.0.sonoma.bottle.tar.gz, filename
+      hwloc--2.14.0.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/hwloc manifest 2.14.0.sonoma.
+  - id: macos15-intel-openssl-3-3.6.3
+    file: openssl@3--3.6.3.sequoia.bottle.2.tar.gz
+    sha256: 639e9bd5f9002411601529fd7cfd23043670c451b7fef9356fafb9556e9ade69
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of openssl@3 3.6.3. The sha256 is the ghcr layer
+      digest
+      (https://ghcr.io/v2/homebrew/core/openssl/3/blobs/sha256:639e9bd5f9002411601529fd7cfd23043670c451b7fef9356fafb9556e9ade69).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-openssl-3-3.6.3-tab beside it.
+  - id: macos15-intel-openssl-3-3.6.3-tab
+    file: openssl@3--3.6.3.sequoia.bottle.json
+    sha256: c28c443f9feebd7155c340d6e56268e32f7dc95531807f5abdc922e73b39da44
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for openssl@3--3.6.3.sequoia.bottle.2.tar.gz, filename
+      openssl@3--3.6.3.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/openssl/3 manifest
+      3.6.3.sequoia.2.
+  - id: macos15-intel-lz4-1.10.0
+    file: lz4--1.10.0.sequoia.bottle.1.tar.gz
+    sha256: f75cb29a4d25d37e1db38d95c5970cc45de7ec63ce43cfa881a877b424154a42
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of lz4 1.10.0. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/lz4/blobs/sha256:f75cb29a4d25d37e1db38d95c5970cc45de7ec63ce43cfa881a877b424154a42).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-lz4-1.10.0-tab beside it.
+  - id: macos15-intel-lz4-1.10.0-tab
+    file: lz4--1.10.0.sequoia.bottle.json
+    sha256: a69df598efc7a07f8bee05984798deada8f65ec5a601a156bbb6d35e73b601e8
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for lz4--1.10.0.sequoia.bottle.1.tar.gz, filename
+      lz4--1.10.0.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/lz4 manifest 1.10.0.sequoia.1.
+  - id: macos15-intel-xz-5.8.3
+    file: xz--5.8.3.sequoia.bottle.tar.gz
+    sha256: be9bd234f1e9ec28b25cd8ce0850ea841751cd337dffd6f104432c57cdc32c78
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of xz 5.8.3. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/xz/blobs/sha256:be9bd234f1e9ec28b25cd8ce0850ea841751cd337dffd6f104432c57cdc32c78).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-xz-5.8.3-tab beside it.
+  - id: macos15-intel-xz-5.8.3-tab
+    file: xz--5.8.3.sequoia.bottle.json
+    sha256: 84d34a4d96b93f45b9a1d12ba3837cf0b4bc8560193c4d3e1e3e87927aeec759
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for xz--5.8.3.sequoia.bottle.tar.gz, filename
+      xz--5.8.3.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/xz manifest 5.8.3.sequoia.
+  - id: macos15-intel-ccache-4.14
+    file: ccache--4.14.sonoma.bottle.tar.gz
+    sha256: 7de841855e44972bf8ab43408b7996d6dbfb15de7b08042e783d6d400538ac27
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of ccache 4.14. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/ccache/blobs/sha256:7de841855e44972bf8ab43408b7996d6dbfb15de7b08042e783d6d400538ac27).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-ccache-4.14-tab beside it.
+  - id: macos15-intel-ccache-4.14-tab
+    file: ccache--4.14.sonoma.bottle.json
+    sha256: c9331e1f36c99d3cfc35eb207269770facd85e44c68696204c01e9e41e352430
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for ccache--4.14.sonoma.bottle.tar.gz, filename
+      ccache--4.14.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/ccache manifest 4.14.sonoma.
+  - id: macos15-intel-coreutils-9.11
+    file: coreutils--9.11.sequoia.bottle.1.tar.gz
+    sha256: dc73c410c602bd1a311d70d3ba5a196d768ff0c89c64dd9db0635b8df52249f2
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of coreutils 9.11. The sha256 is the ghcr layer
+      digest
+      (https://ghcr.io/v2/homebrew/core/coreutils/blobs/sha256:dc73c410c602bd1a311d70d3ba5a196d768ff0c89c64dd9db0635b8df52249f2).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-coreutils-9.11-tab beside it.
+  - id: macos15-intel-coreutils-9.11-tab
+    file: coreutils--9.11.sequoia.bottle.json
+    sha256: 84af3a44182e49bfebe13aa1940e5be0e31716d76e221c334d0294db2ad5e156
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for coreutils--9.11.sequoia.bottle.1.tar.gz, filename
+      coreutils--9.11.sequoia.bottle.json. brew load_tab reads tags.sequoia.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/coreutils manifest 9.11.sequoia.1.
+  - id: macos15-intel-blake3-1.8.7
+    file: blake3--1.8.7.sonoma.bottle.tar.gz
+    sha256: c7611f7cd8e93ecbcf1b9e325e6dfdf2a7b5e2d451321b5e97d9028d17d6b854
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of blake3 1.8.7. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/blake3/blobs/sha256:c7611f7cd8e93ecbcf1b9e325e6dfdf2a7b5e2d451321b5e97d9028d17d6b854).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-blake3-1.8.7-tab beside it.
+  - id: macos15-intel-blake3-1.8.7-tab
+    file: blake3--1.8.7.sonoma.bottle.json
+    sha256: fa58860d2b4d1d4ae4c5f189dda1e414042d82efa42636ec804e338793749451
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for blake3--1.8.7.sonoma.bottle.tar.gz, filename
+      blake3--1.8.7.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/blake3 manifest 1.8.7.sonoma.
+  - id: macos15-intel-fmt-12.2.0
+    file: fmt--12.2.0.sonoma.bottle.tar.gz
+    sha256: 125d40bb96aec4f198a16252ec5358ba1c96243003e2f05d74826d867e012ddd
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of fmt 12.2.0. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/fmt/blobs/sha256:125d40bb96aec4f198a16252ec5358ba1c96243003e2f05d74826d867e012ddd).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-fmt-12.2.0-tab beside it.
+  - id: macos15-intel-fmt-12.2.0-tab
+    file: fmt--12.2.0.sonoma.bottle.json
+    sha256: 65a88a7d07ec8042c9e7d809c3f49ffc96d08a018f82f75c4e09d937977496aa
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for fmt--12.2.0.sonoma.bottle.tar.gz, filename
+      fmt--12.2.0.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/fmt manifest 12.2.0.sonoma.
+  - id: macos15-intel-hiredis-1.4.1
+    file: hiredis--1.4.1.sonoma.bottle.tar.gz
+    sha256: b14620a2482fbb380412ace6d8f86a6632e359beed6ed22b5305ce0be77268b9
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of hiredis 1.4.1. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/hiredis/blobs/sha256:b14620a2482fbb380412ace6d8f86a6632e359beed6ed22b5305ce0be77268b9).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-hiredis-1.4.1-tab beside it.
+  - id: macos15-intel-hiredis-1.4.1-tab
+    file: hiredis--1.4.1.sonoma.bottle.json
+    sha256: 6b53710c6fcb0490ed07ece32e2c2ae31409af6b75772313c6ef4cda5bc54ec2
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for hiredis--1.4.1.sonoma.bottle.tar.gz, filename
+      hiredis--1.4.1.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab
+      from this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/hiredis manifest 1.4.1.sonoma.
+  - id: macos15-intel-xxhash-0.8.3
+    file: xxhash--0.8.3.sonoma.bottle.tar.gz
+    sha256: e2355ea12831286d6858820e7fedcc3a044904f510ecc47d988698cd629a7ab0
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sonoma bottle of xxhash 0.8.3. The sha256 is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/xxhash/blobs/sha256:e2355ea12831286d6858820e7fedcc3a044904f510ecc47d988698cd629a7ab0).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-xxhash-0.8.3-tab beside it.
+  - id: macos15-intel-xxhash-0.8.3-tab
+    file: xxhash--0.8.3.sonoma.bottle.json
+    sha256: b7f8860c5b9917aaea668fd11451f7e11b3b95858aa512633180cdd4abcddd72
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for xxhash--0.8.3.sonoma.bottle.tar.gz, filename
+      xxhash--0.8.3.sonoma.bottle.json. brew load_tab reads tags.sonoma.tab from
+      this file to replace @@HOMEBREW_PREFIX@@ placeholders. Source is the
+      sh.brew.tab annotation on homebrew/core/xxhash manifest 0.8.3.sonoma.
+  - id: macos15-intel-automake-1.18.1_1
+    file: automake--1.18.1_1.sequoia.bottle.tar.gz
+    sha256: b903bd0af0e9b92893627e57a9f2ba912741665bd66585fd5439325f6e333927
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      x86_64 sequoia bottle of automake 1.18.1_1. Current automake 1.20 has
+      no Intel bottle, and the macOS MUSIC job runs autogen.sh. The sha256
+      is the ghcr layer digest
+      (https://ghcr.io/v2/homebrew/core/automake/blobs/sha256:b903bd0af0e9b92893627e57a9f2ba912741665bd66585fd5439325f6e333927).
+      That host requires a token, so CI uses the release copy. Install with
+      macos15-intel-automake-1.18.1_1-tab beside it.
+  - id: macos15-intel-automake-1.18.1_1-tab
+    file: automake--1.18.1_1.sequoia.bottle.json
+    sha256: 6de12698512ca39f6a6b064df5d2113d3773691a6ac5381cb4f2981e119b1300
+    upstream_url: ""
+    managed: true
+    consumers:
+      - ci/deps/install_macos15_intel_bottles.sh
+      - .github/workflows/wheels-template.yml
+      - azure-pipelines.yml
+      - .github/workflows/neuron-ci.yml
+    notes: >
+      Bottle tab for automake--1.18.1_1.sequoia.bottle.tar.gz, filename
+      automake--1.18.1_1.sequoia.bottle.json. brew load_tab reads
+      tags.sequoia.tab from this file to replace @@HOMEBREW_PREFIX@@
+      placeholders. Source is the sh.brew.tab annotation on
+      homebrew/core/automake manifest 1.18.1_1.sequoia.
   # --- P1: Windows installer toolchain ---
   - id: nsis-3.05
     file: nsis-3.05-setup.exe

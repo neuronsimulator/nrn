@@ -2,6 +2,7 @@ set(api_test_files
     data_change_counter.cpp
     deferred_unref.cpp
     diam3d_pending.cpp
+    double_handle.cpp
     global_scalar.cpp
     hh_sim.cpp
     kschan_symbol_changes.cpp
