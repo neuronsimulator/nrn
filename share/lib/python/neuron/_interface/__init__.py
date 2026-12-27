@@ -1181,6 +1181,18 @@ class _DoubleArray:
         self._prefix = tuple(prefix)
         self._ref = ref
 
+    def _key(self):
+        return (self._name, self._prefix, self._ref)
+
+    def __eq__(self, other):
+        """NEURON's: the same array and row, not the values (gap-115)."""
+        if not isinstance(other, _DoubleArray):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self):
+        return hash(self._key())
+
     def _index(self, idx):
         size = self._dims[len(self._prefix)]
         i = _array_index(idx, size, "indices must be integers, not {}")

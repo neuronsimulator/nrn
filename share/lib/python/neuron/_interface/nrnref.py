@@ -193,7 +193,7 @@ class NrnRef(abc.ABC):
             return NotImplemented
         if self._own_cell or other._own_cell:
             return False
-        return _address_or_none(self) == _address_or_none(other)
+        return _target(self) == _target(other)
 
     def __hash__(self):
         # Equal references can be found by different names (a child's 0 end is
@@ -237,13 +237,22 @@ class NrnRef(abc.ABC):
         return value
 
 
-def _address_or_none(ref):
+def _target(ref):
+    """What a reference holds, to compare it: its address, None if it no longer
+    has one, or the names it was made from where no address can be asked for: a
+    template's variable (gap-34), a whole array, an element past the end."""
     from ._facades import _ref_address
 
     try:
         return _ref_address(ref)
     except ValueError:
         return None
+    except (NotImplementedError, IndexError, TypeError):
+        cls = type(ref)
+        slots = [
+            slot for base in cls.__mro__ for slot in vars(base).get("__slots__", ())
+        ]
+        return (cls, *(getattr(ref, slot) for slot in slots))
 
 
 class _ScalarRef(NrnRef):
@@ -957,7 +966,6 @@ class NrnArrayPropertyRef(NrnRef):
     """
 
     __slots__ = ("_owner", "_name", "_size")
-    _own_cell = True
 
     def __reduce_ex__(self, protocol):
         # Pickles as its owner allows: NEURON pickles vec._ref_x (loading it

@@ -399,6 +399,8 @@ def _anchor(name, sec_ptr, x):
                 break
         else:
             symbol = _VOLTAGE_SYMBOL
+            if not _node_ptr_or_null(symbol, sec_ptr, x):
+                return symbol  # nodes are being moved: no answer to keep
         ANCHORS[name] = symbol
     return symbol
 

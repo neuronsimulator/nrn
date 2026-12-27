@@ -1387,14 +1387,6 @@ class Object(metaclass=_HocClassMeta):
                 )
             super().__setattr__(name, val)
             return
-        # A subclass with a per-instance __dict__ may carry ad-hoc Python
-        # attributes (a.bp = ...) unless the name is a real HOC property.
-        if type(self).__dictoffset__:  # also when a base class added the __dict__
-            methods = getattr(self, "_methods", None)
-            if methods is None or name not in methods:
-                object.__setattr__(self, name, val)
-                return
-
         # `delay` → `del` alias — see __dir__ comment above.
         actual_name = name
         if (
@@ -1404,6 +1396,14 @@ class Object(metaclass=_HocClassMeta):
             and "del" in self._methods
         ):
             actual_name = "del"
+
+        # Resolve the alias first. Otherwise a cold subclass puts delay in
+        # its Python dict and the current starts at the old HOC time.
+        if type(self).__dictoffset__:  # also when a base class added the __dict__
+            methods = getattr(self, "_methods", None)
+            if methods is None or actual_name not in methods:
+                object.__setattr__(self, name, val)
+                return
 
         # Allow setting scalar object properties (RANGEVAR or VAR doubles).
         # A user HOC template's VAR lives in its object dataspace, not behind
