@@ -30,6 +30,7 @@ foreach(
   sections.cpp
   stack_pops.cpp
   symbol_array_dims.cpp
+  symbol_is_public.cpp
   symbol_object_string.cpp
   template_property.cpp
   vclamp.cpp)
