@@ -1433,6 +1433,127 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
         Using pointers risks dereferencing invalid memory if the pointer is not valid.
         Prefer other strategies for memory safety.
 
+.. c:function:: nrn_DoubleHandle* nrn_double_handle_new(Symbol* sym, Section* sec, double x, int index)
+
+    A handle to a range variable's value that the caller keeps. A handle is what
+    NEURON's Python interface holds for ``seg._ref_v``: it follows the value when
+    NEURON moves its storage (``finitialize`` sorts it, an ``insert`` grows it), and
+    it reports that the value is gone once its storage is freed, where a ``double*``
+    would point at memory that is now another variable's or nobody's. It does not
+    keep the section, node or mechanism alive.
+
+    :param sym: Symbol of the range variable (e.g. ``v``, ``gnabar_hh``).
+    :param sec: The section. A deleted section is allowed while the caller
+        still holds a reference to it (:c:func:`nrn_section_ref`).
+    :param x: Normalized position along the section, from 0 to 1.
+    :param index: Element of an array variable, 0 for a scalar.
+    :returns: A new handle, to be released with :c:func:`nrn_double_handle_free`.
+        ``NULL`` if there is no such value: ``sym`` is not a range variable, the
+        section was deleted, ``x`` or ``index`` is out of range, the mechanism is not
+        inserted at ``x``, a ``POINTER`` is not set, or ``i_membrane_`` without
+        ``cvode.use_fast_imem(1)``. Also ``NULL`` if there is no memory for the
+        handle, and for every node of every section while NEURON frees or allocates
+        the nodes of one, as that can run code that calls this: a Python
+        finalizer, or a mechanism's ``init``.
+
+    None of these is a HOC error. The one thing that is reported as one, before
+    ``NULL`` is returned, is a loop of connected sections, which NEURON finds when it
+    sets up the tree to look up ``v``, ``i_membrane_`` or an ``extracellular``
+    variable at an end of a section.
+
+    ``v`` at ``x`` = 0 of a connected section is the voltage of the parent's node it
+    is connected to, so that handle lives as long as the parent's node.
+
+    For a ``POINTER`` variable the handle is to the value it points to now. A handle
+    to ``diam`` does not derive the diameters from 3-D points that were just added;
+    :c:func:`nrn_rangevar_get` does, and the handle then reads the result.
+
+    A handle to storage NEURON does not track, such as the extracellular
+    ``vext``, keeps the address it was given and has no lifetime:
+    :c:func:`nrn_double_handle_ptr` returns it for as long as the handle exists, as
+    a ``_ref_`` does in Python. The caller ties such a handle to the lifetime of
+    what owns the storage. In a section without ``extracellular`` that has a child
+    with it, ``vext`` is a placeholder that reads 0 and does not keep a write.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        nrn_DoubleHandle* h = nrn_double_handle_new(nrn_symbol("v"), soma, 0.5, 0);
+
+    **Python Equivalent:**
+
+    .. code-block:: python
+
+        ref = soma(0.5)._ref_v
+
+.. c:function:: double* nrn_double_handle_ptr(nrn_DoubleHandle* h)
+
+    The current address of the value ``h`` refers to, for reading and writing.
+
+    :param h: A handle from :c:func:`nrn_double_handle_new`.
+    :returns: The address, or ``NULL`` once the value's storage is gone (the
+        mechanism was uninserted, the node was freed by an ``nseg`` change, the
+        section was deleted), and also for a ``NULL`` ``h``. A
+        value that is ``NaN`` is not gone: its address is not ``NULL``.
+
+    The address can change when NEURON moves its storage. It stays valid while the
+    count at :c:func:`nrn_data_change_counter` is unchanged; when the count has
+    moved, call this again. A caller can therefore keep the address and the count
+    it saw, and read through the address without a function call until the count
+    changes.
+
+    A write through the address only stores the number. For a variable whose
+    assignment does more, such as ``diam``, use :c:func:`nrn_rangevar_set`.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_data_change_counter();
+        size_t seen = *changes;
+        double* p = nrn_double_handle_ptr(h);
+        // ... while p is not NULL and *changes == seen, *p is soma(0.5).v
+        if (*changes != seen) {
+            p = nrn_double_handle_ptr(h);
+            seen = *changes;
+        }
+
+.. c:function:: bool nrn_double_handle_push(nrn_DoubleHandle* h)
+
+    Push the handle itself onto the stack, for a function that takes a pointer
+    argument and keeps it (``Vector.record``, ``Vector.play``, ``NetCon``). What
+    that function keeps is a handle too, so it keeps following the value when
+    NEURON moves its storage.
+
+    :param h: A handle from :c:func:`nrn_double_handle_new`.
+    :returns: ``true`` on success. ``false``, with nothing pushed, once the value's
+        storage is gone (as NEURON refuses a dead pointer before a call), for a
+        ``NULL`` ``h`` or if the stack is full. A push is undone with
+        :c:func:`nrn_double_ptr_pop`.
+
+    Pushing copies the handle. What the called function keeps is its own copy, so
+    freeing ``h`` afterwards does not affect it, and it does not keep ``h`` alive.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        Object* vec = nrn_object_new(nrn_symbol("Vector"), 0);
+        if (nrn_double_handle_push(h)) {
+            nrn_method_call(vec, nrn_method_symbol(vec, "record"), 1);
+            nrn_object_unref(nrn_object_pop());  // record returns the vector
+        }
+
+.. c:function:: void nrn_double_handle_free(nrn_DoubleHandle* h)
+
+    Release a handle. This never reads or writes the model, so it is safe in a
+    finalizer, in a function that NEURON called back into, while a section's
+    storage is being freed and after the model is gone at exit. ``NULL`` is
+    accepted.
+
+    :param h: A handle from :c:func:`nrn_double_handle_new`, or ``NULL``.
+
 .. c:function:: void nrn_str_push(char** str)
 
     Push a string onto the stack.
