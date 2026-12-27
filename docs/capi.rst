@@ -2532,10 +2532,11 @@ Miscellaneous
 
 .. c:function:: int nrn_vector_capacity(const Object* vec)
 
-    Get the capacity (allocated size) of a vector object.
+    Get the number of elements in a Vector, as :meth:`Vector.size` does. Despite
+    the name, this is not the space set by :meth:`Vector.buffer_size`.
 
     :param vec: Pointer to the Vector object.
-    :returns: Capacity of the vector.
+    :returns: Number of elements.
 
     **Usage Pattern:**
 
@@ -2595,7 +2596,7 @@ Miscellaneous
         size_t seen = *changes;
         double* data = nrn_vector_data(vec);
         int n = nrn_vector_capacity(vec);
-        // ... while *changes == seen, data[0] to data[n - 1] are the Vector's
+        // While *changes == seen, data[0] to data[n - 1] are the Vector's elements.
 
 .. c:function:: double nrn_property_get(const Object* obj, const char* name)
 
