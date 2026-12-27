@@ -204,6 +204,51 @@ int main(void) {
                 "releasing the last reference calls unref(0)");
     ok &= check(hoc_value("logged_count", ok) == 1.0, "the Logged is freed");
 
+    // Names the template declares external are the top-level variables.
+    nrn_hoc_call(
+        "ext_x = -70\n"
+        "double ext_arr[3]\n"
+        "ext_arr[1] = 5\n"
+        "objref ext_obj, linked\n"
+        "ext_obj = new Vector(4)\n"
+        "begintemplate Linked\n"
+        "external ext_x, ext_arr, ext_obj\n"
+        "public own\n"
+        "proc init() { own = 3 }\n"
+        "endtemplate Linked\n"
+        "linked = new Linked()\n"
+        "func ext_x_value() { return ext_x }\n"
+        "func ext_arr_2() { return ext_arr[2] }\n"
+        "func ext_obj_is_nil() { return object_id(ext_obj) == 0 }\n");
+    Object* linked = nrn_symbol_object_get(nrn_symbol("linked"));
+    ok &= check(nrn_property_get(linked, "own") == 3.0, "get a member beside external names");
+    ok &= check(nrn_property_get(linked, "ext_x") == -70.0, "get external scalar");
+    nrn_property_set(linked, "ext_x", -65.0);
+    ok &= check(hoc_value("ext_x_value", ok) == -65.0, "set external scalar is seen by HOC");
+    nrn_property_push(linked, "ext_x");
+    ok &= check(*nrn_double_ptr_pop() == -65.0, "push external scalar pointer");
+    ok &= check(nrn_property_array_get(linked, "ext_arr", 1) == 5.0, "get external array element");
+    nrn_property_array_set(linked, "ext_arr", 2, 6.0);
+    ok &= check(hoc_value("ext_arr_2", ok) == 6.0, "set external array element is seen by HOC");
+    nrn_property_array_push(linked, "ext_arr", 2);
+    ok &= check(*nrn_double_ptr_pop() == 6.0, "push external array element pointer");
+    ok &= check(nrn_property_data_handle_is_valid(linked, "ext_arr", 2),
+                "valid external array element");
+    ok &= check(!nrn_property_data_handle_is_valid(linked, "ext_arr", 3),
+                "invalid external array element");
+    // The array's current size counts, not the size when the template was read.
+    nrn_hoc_call("double ext_arr[5]\next_arr[4] = 8\n");
+    ok &= check(nrn_property_array_get(linked, "ext_arr", 4) == 8.0,
+                "get an element of a resized external array");
+    Object* ext_obj = nrn_property_object_get(linked, "ext_obj");
+    ok &= check(ext_obj && ext_obj == nrn_symbol_object_get(nrn_symbol("ext_obj")),
+                "get external objref");
+    ok &= check(nrn_property_object_set(linked, "ext_obj", linked), "set external objref");
+    ok &= check(nrn_symbol_object_get(nrn_symbol("ext_obj")) == linked,
+                "set external objref is seen at the top level");
+    ok &= check(nrn_property_object_set(linked, "ext_obj", nullptr), "clear external objref");
+    ok &= check(hoc_value("ext_obj_is_nil", ok) == 1.0, "cleared external objref is nil in HOC");
+
     // Built-in classes have no HOC dataspace and no objref members.
     nrn_double_push(2);
     Object* builtin = nrn_object_new(nrn_symbol("Vector"), 1);

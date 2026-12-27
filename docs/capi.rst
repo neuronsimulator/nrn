@@ -2451,7 +2451,8 @@ Miscellaneous
     opaque pointer returns NaN.
 
     On an object of a HOC template (``begintemplate``), any double member can
-    be read, public or not, as from Python. A name that is not a double member,
+    be read, public or not, as from Python. A name the template declares
+    ``external`` is the top-level variable. A name that is not a double member,
     or an out-of-range index, returns NaN; the setters then do nothing. The same
     holds for :c:func:`nrn_property_array_get`, :c:func:`nrn_property_set`,
     :c:func:`nrn_property_array_set`, :c:func:`nrn_property_push`,
@@ -2652,7 +2653,8 @@ Miscellaneous
 .. c:function:: Object* nrn_property_object_get(const Object* obj, const char* name)
 
     Get the object held by an ``objref`` member of a HOC template object,
-    public or not.
+    public or not. A name the template declares ``external`` is the top-level
+    ``objref``, here and in :c:func:`nrn_property_object_set`.
 
     :param obj: Object of a HOC template (``begintemplate``).
     :param name: Name of the ``objref`` member.
