@@ -157,16 +157,18 @@ void nrnpy_prop_referr() {
 }
 
 static char* pysec_name(Section* sec) {
-    static char buf[512];
+    // A section name can have any length.
+    static std::string buf;
     if (sec->prop) {
         auto* ps = static_cast<NPySecObj*>(sec->prop->dparam[PROP_PY_INDEX].get<void*>());
-        buf[0] = '\0';
         if (ps->name_) {
-            Sprintf(buf, "%s", ps->name_);
+            buf = ps->name_;
         } else {
-            Sprintf(buf, "__nrnsec_%p", sec);
+            char unnamed[64];
+            std::snprintf(unnamed, sizeof(unnamed), "__nrnsec_%p", static_cast<void*>(sec));
+            buf = unnamed;
         }
-        return buf;
+        return buf.data();
     }
     return nullptr;
 }
@@ -525,7 +527,7 @@ static PyObject* NPySegObj_new(PyTypeObject* type, PyObject* args, PyObject* /* 
     if (x > 1.0 && x < 1.0001) {
         x = 1.0;
     }
-    if (x < 0. || x > 1.0) {
+    if (!(x >= 0. && x <= 1.0)) {  // also true for NaN
         PyErr_SetString(PyExc_ValueError, "segment position range is 0 <= x <= 1");
         return nullptr;
     }
