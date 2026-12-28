@@ -37,7 +37,10 @@ def write_spaced_wrapper(wrapper_path, real_python):
     )
     with open(wrapper_path, "w", encoding="ascii", newline="\n") as fh:
         fh.write(content)
-    os.chmod(wrapper_path, os.stat(wrapper_path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    os.chmod(
+        wrapper_path,
+        os.stat(wrapper_path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH,
+    )
 
 
 def fail(message, proc):
@@ -80,7 +83,11 @@ def main():
         )
         out = proc.stdout.decode("utf-8", "replace")
         expected_export = f'export NRN_PYTHONEXE="{spaced_python}"'
-        if proc.returncode != 0 or expected_export not in out or "export NRN_PYLIB=" not in out:
+        if (
+            proc.returncode != 0
+            or expected_export not in out
+            or "export NRN_PYLIB=" not in out
+        ):
             fail("nrnpyenv.sh failed with explicit spaced Python path", proc)
 
         # 2. Discovered via PATH (no explicit argument — mirrors issue #3825)
@@ -93,7 +100,11 @@ def main():
             stderr=subprocess.PIPE,
         )
         out = proc.stdout.decode("utf-8", "replace")
-        if proc.returncode != 0 or expected_export not in out or "export NRN_PYLIB=" not in out:
+        if (
+            proc.returncode != 0
+            or expected_export not in out
+            or "export NRN_PYLIB=" not in out
+        ):
             fail("nrnpyenv.sh failed when discovering spaced Python from PATH", proc)
 
         # 3. End-to-end launch via nrniv -pyexe with a spaced path
