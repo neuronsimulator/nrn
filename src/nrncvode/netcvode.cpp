@@ -946,11 +946,11 @@ Object** NetCvode::netconlist() {
         for (PreSyn* ps: *psl_) {
             bool b = false;
             if (ps->ssrc_) {
+                SecCellGuard precell(ps->ssrc_);
                 if (opre) {
                     // a cell hook may make a new object for each call
-                    b = nrn_sec2cell_equals(ps->ssrc_, opre);
+                    b = precell.obj == opre || nrn_sec2cell_equals(ps->ssrc_, opre);
                 } else {
-                    SecCellGuard precell(ps->ssrc_);
                     std::string s(hoc_object_name(precell.obj));
                     b = std::regex_search(s, spre);
                 }
@@ -972,10 +972,10 @@ Object** NetCvode::netconlist() {
                         target = p->ob;
                         postsec = p->sec;
                     }
+                    SecCellGuard postcell(postsec);
                     if (opost) {
-                        b = postsec && nrn_sec2cell_equals(postsec, opost);
+                        b = postcell.obj == opost || nrn_sec2cell_equals(postsec, opost);
                     } else {
-                        SecCellGuard postcell(postsec);
                         std::string s(hoc_object_name(postcell.obj));
                         b = std::regex_search(s, spost);
                     }

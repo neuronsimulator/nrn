@@ -102,8 +102,8 @@ Sections
         (before it returns) and :c:func:`nrn_section_owned_release`. It must not
         return ``NULL``, the string must stay valid until the next call, and a
         section's name must not change while it is owned (the ``_pysec`` lookup
-        is keyed by it). Keep it under 190 characters: core copies it into fixed
-        buffers. A section without a name must be named
+        is keyed by it). Keep it under 190 characters: BBSaveState reads it back
+        into a fixed buffer. A section without a name must be named
         ``__nrnsec_0x<address>``, as NEURON's Python module names it; such
         sections are left out of the ``_pysec`` lookup, as are names with
         ``<``. The lookup finds a name of one or two parts, ``soma`` or
@@ -113,6 +113,8 @@ Sections
     :param cell: Returns the owning cell with a new reference, or ``NULL``. Called
         for any section, so it must return ``NULL`` for sections it does not own.
     :param cell_equals: Returns nonzero if the section belongs to the given cell.
+        It is called for any section without a HOC cell, so it must return 0 for one
+        this interface does not own.
     :param error_msg: Buffer for a diagnostic if installation fails.
     :param error_msg_size: Size of ``error_msg``.
     :returns: ``true`` on success. ``false`` if a hook is ``NULL``, if different

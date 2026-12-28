@@ -1,4 +1,4 @@
-from neuron import h, nrn
+from neuron import h, hclass, nrn
 import gc
 import sys
 import tracemalloc
@@ -127,6 +127,30 @@ def test_netcon_celllist_hoc_cell():
         assert nc in list(cv.netconlist(hc1, "", ""))
         assert nc in list(cv.netconlist("", hc2, ""))
         assert nc in list(cv.netconlist("", "", ""))
+
+
+def test_netconlist_python_cells():
+    """CVode.netconlist finds a cell given as an object, for a Python class and for a Python
+    subclass of a HOC template"""
+    cv = h.CVode()
+    h("begintemplate NetconlistCell\nendtemplate NetconlistCell")
+
+    class PythonCell:
+        pass
+
+    class TemplateCell(hclass(h.NetconlistCell)):
+        pass
+
+    for cell_class in PythonCell, TemplateCell:
+        cell, other = cell_class(), cell_class()
+        soma = h.Section(name="soma", cell=cell)
+        syn = h.ExpSyn(soma(0.5))
+        nc = h.NetCon(soma(0.5)._ref_v, syn, sec=soma)
+        assert list(cv.netconlist(cell, "", "")) == [nc]
+        assert list(cv.netconlist("", cell, "")) == [nc]
+        assert len(cv.netconlist(other, "", "")) == 0
+        assert len(cv.netconlist("", other, "")) == 0
+        del nc, syn, soma
 
 
 def test_new_builtin_instance_does_not_leak():
