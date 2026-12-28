@@ -50,6 +50,11 @@ def test_ecs_segments_located_once(ecs_model, monkeypatch):
     assert sorted(searches) == ["k", "na"]
 
 
+def _replace_last_point(h, sec):
+    sec.pt3dremove(1)
+    sec.pt3dadd(50, 0, 0, 1)
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -58,7 +63,7 @@ def test_ecs_segments_located_once(ecs_model, monkeypatch):
         lambda h, sec: setattr(sec, "nseg", 5),
         lambda h, sec: sec.pt3dchange(1, 30, 40, 0, 6),
         lambda h, sec: sec.pt3dadd(30, 30, 0, 3),
-        lambda h, sec: sec.pt3dremove(1) and sec.pt3dadd(50, 0, 0, 1),
+        _replace_last_point,
     ],
     ids=["L", "diam", "nseg", "pt3dchange", "pt3dadd", "pt3dremove"],
 )
@@ -78,6 +83,22 @@ def test_ecs_pointers_follow_changes(ecs_model, change, finitialize):
         instance._pointers_key = None
         assert kept == instance._segment_pointers()
         assert len(kept[0]) == dend.nseg + 1
+
+
+def test_ecs_current_scale_follows_faraday(ecs_model):
+    """A new h.FARADAY changes the kept current scale factors"""
+
+    h, dend, ecs, all_species = ecs_model
+    h.finitialize(-65)
+    instances = [s[ecs]._extracellular() for s in all_species]
+    before = [instance._segment_pointers()[3] for instance in instances]
+    faraday = h.FARADAY
+    try:
+        h.FARADAY = 2 * faraday
+        for instance, old in zip(instances, before):
+            assert instance._segment_pointers()[3] == [x / 2 for x in old]
+    finally:
+        h.FARADAY = faraday
 
 
 @pytest.mark.parametrize("finitialize", [True, False])
