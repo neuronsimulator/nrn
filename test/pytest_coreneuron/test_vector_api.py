@@ -1,5 +1,6 @@
 import sys
 import numpy as np
+import pytest
 from neuron import h, hoc, numpy_element_ref as npyref
 
 
@@ -649,3 +650,18 @@ def test_vector_medfltr_windows():
     default = h.Vector(values)
     default.medfltr()
     assert default.to_python() == expected(3)
+
+
+def test_dot_sizes():
+    x = h.Vector([1, 2, 3])
+    assert x.dot(h.Vector([4, 5, 6])) == 32.0
+    # extra elements of the argument are ignored
+    assert x.dot(h.Vector([4, 5, 6, 7])) == 32.0
+    assert h.Vector().dot(h.Vector()) == 0.0
+    assert h.Vector().dot(h.Vector([1])) == 0.0
+
+    # an argument that is too small used to be read past its end
+    for y in ([4], [4, 5], []):
+        with pytest.raises(RuntimeError, match="too small"):
+            x.dot(h.Vector(y))
+    assert x.to_python() == [1, 2, 3]
