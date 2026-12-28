@@ -51,15 +51,26 @@ TEST_CASE("Test return code of execerror", "[NEURON][execerror]") {
     REQUIRE(hoc_oc("execerror(\"test error\")") > 0);
 }
 
-TEST_CASE("SaveState after delete_section without finitialize", "[NEURON][SaveState]") {
+TEST_CASE("SaveState rejects a pending structure change", "[NEURON][SaveState]") {
     REQUIRE(hoc_oc("create a, b\n"
-                   "finitialize(-65)\n"
-                   "b delete_section()\n"
                    "objref ss\n"
                    "ss = new SaveState()\n"
+                   "finitialize(-65)\n"
                    "ss.save()\n"
-                   "ss.restore()\n"
-                   "a delete_section()\n") == 0);
+                   "ss.restore()\n") == 0);
+    SECTION("delete_section") {
+        REQUIRE(hoc_oc("b delete_section()\n") == 0);
+    }
+    SECTION("insert") {
+        REQUIRE(hoc_oc("a insert pas\n") == 0);
+    }
+    REQUIRE(hoc_oc("ss.save()\n") > 0);
+    REQUIRE(hoc_oc("ss.restore()\n") > 0);
+    // the edit is realized by finitialize
+    REQUIRE(hoc_oc("finitialize(-65)\n"
+                   "ss.save()\n"
+                   "ss.restore()\n") == 0);
+    REQUIRE(hoc_oc("forall delete_section()\n") == 0);
 }
 
 #if HAVE_IV
