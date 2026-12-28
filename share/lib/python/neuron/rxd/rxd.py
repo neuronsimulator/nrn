@@ -691,10 +691,11 @@ def _update_node_data(force=False, newspecies=False):
         # TODO: merge this with the 3d/hybrid case?
         if initializer.is_initialized():
             nsegs_changed = 0
+            geo_cache = {}
             for sr in _species_get_all_species():
                 s = sr()
                 if s is not None:
-                    nsegs_changed += s._update_node_data()
+                    nsegs_changed += s._update_node_data(geo_cache=geo_cache)
 
                     # re-register ions for extracellular species in case new
                     # sections have been added within the ecs region

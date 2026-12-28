@@ -206,7 +206,7 @@ class Section1D(rxdsection.RxDSection):
         # call only after roots are set
         node._diffs[self._offset : self._offset + self.nseg] = self._diff
 
-    def _update_node_data(self):
+    def _update_node_data(self, geo_cache=None):
         nseg_changed = False
         if self._sec is None:
             self._delete()
@@ -218,11 +218,24 @@ class Section1D(rxdsection.RxDSection):
             nseg_changed = True
         volumes, surface_area, diffs = node._get_data()
         geo = self._region._geometry
-        volumes[self._offset : self._offset + self._nseg] = geo.volumes1d(self)
-        surface_area[self._offset : self._offset + self._nseg] = geo.surface_areas1d(
-            self
-        )
-        self._neighbor_areas = geo.neighbor_areas1d(self)
+        if geo_cache is not None:
+            key = (id(geo), self._sec)
+            cached = geo_cache.get(key)
+            if cached is None:
+                cached = (
+                    geo.volumes1d(self),
+                    geo.surface_areas1d(self),
+                    geo.neighbor_areas1d(self),
+                )
+                geo_cache[key] = cached
+            vols, sas, nareas = cached
+        else:
+            vols = geo.volumes1d(self)
+            sas = geo.surface_areas1d(self)
+            nareas = geo.neighbor_areas1d(self)
+        volumes[self._offset : self._offset + self._nseg] = vols
+        surface_area[self._offset : self._offset + self._nseg] = sas
+        self._neighbor_areas = nareas
         if nseg_changed:
             volumes[(self._offset - self.species._num_roots) : self._offset] = 0
             self._init_diffusion_rates()
