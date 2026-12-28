@@ -1,4 +1,5 @@
 #include <../../nrnconf.h>
+#include <algorithm>
 #include <vector>
 #include <cmath>
 
@@ -223,6 +224,25 @@ void OcFullMatrix::solv(Vect* in, Vect* out, bool use_lu) {
     auto v1 = Vect2VEC(in);
     auto v2 = Vect2VEC(out);
     v2 = lu_->solve(v1);
+}
+
+int OcFullMatrix::solv_if_full_rank(Vect* in, Vect* out, double tol) {
+    if (!in || !out || nrow() != ncol() || in->size() != nrow() || out->size() != ncol()) {
+        return -1;
+    }
+    lu_ = std::make_unique<Eigen::FullPivLU<decltype(m_)>>(m_);
+    if (lu_->rank() != nrow()) {
+        return -1;
+    }
+    Eigen::VectorXd rhs = Vect2VEC(in);
+    Eigen::VectorXd sol = lu_->solve(rhs);
+    Eigen::VectorXd residual = m_ * sol - rhs;
+    const double scale = std::max(1.0, rhs.lpNorm<Eigen::Infinity>());
+    if (residual.lpNorm<Eigen::Infinity>() > tol * scale) {
+        return -1;
+    }
+    Vect2VEC(out) = sol;
+    return 0;
 }
 
 double OcFullMatrix::det(int* e) const {
