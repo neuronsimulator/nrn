@@ -29,6 +29,10 @@ Object** DataVec::new_vect(GLabel* gl) const {
 
 double gr_getline(void* v) {
     TRY_GUI_REDIRECT_ACTUAL_DOUBLE("Graph.getline", v);
+    if (!hoc_usegui) {
+        // No GUI: the Graph has no C++ object (gr_cons returns NULL).
+        return -1.;
+    }
     Graph* g = (Graph*) v;
     GlyphIndex i, cnt;
     cnt = g->count();
