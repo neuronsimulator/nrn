@@ -1554,7 +1554,7 @@ class _ExtracellularSpecies(_SpeciesMathable):
 
         One h.finitialize() asks for these several times. Finding them reads the
         3D points of every section, so they are kept until the model changes."""
-        key = (_structure_change_cnt.value, _diam_change_cnt.value)
+        key = (_structure_change_cnt.value, _diam_change_cnt.value, h.FARADAY)
         # a change that NEURON has not processed yet is not in the counts
         pending = _v_structure_change.value or h.diam_changed
         if self._pointers_key == key and not pending:
