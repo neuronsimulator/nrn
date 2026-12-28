@@ -557,18 +557,34 @@ static Object** nc_synlist(void* v) {
     return po;
 }
 
+namespace {
+// nrn_sec2cell returns either a live HOC cell Object* (refcount >= 1) or a
+// freshly allocated temporary PythonObject wrapper (refcount == 0). Unref the
+// temporary wrapper on scope exit so neither the HOC Object nor its strong
+// Python reference leaks.
+struct SecCellGuard {
+    Object* obj;
+    explicit SecCellGuard(Section* sec)
+        : obj(sec ? nrn_sec2cell(sec) : nullptr) {}
+    ~SecCellGuard() {
+        if (obj && obj->refcount == 0) {
+            hoc_obj_unref(obj);
+        }
+    }
+    SecCellGuard(const SecCellGuard&) = delete;
+    SecCellGuard& operator=(const SecCellGuard&) = delete;
+};
+}  // namespace
+
 static Object** nc_postcelllist(void* v) {
     NetCon* d = (NetCon*) v;
     OcList* o;
     Object** po = newoclist(1, o);
-    Object* cell = nullptr;
-    if (d->target_ && d->target_->sec) {
-        cell = nrn_sec2cell(d->target_->sec);
-    }
-    if (cell && net_cvode_instance->psl_)
+    SecCellGuard cell(d->target_ ? d->target_->sec : nullptr);
+    if (cell.obj && net_cvode_instance->psl_)
         for (const PreSyn* ps: *net_cvode_instance->psl_) {
             for (const auto& nc: ps->dil_) {
-                if (nc->obj_ && nc->target_ && nrn_sec2cell_equals(nc->target_->sec, cell)) {
+                if (nc->obj_ && nc->target_ && nrn_sec2cell_equals(nc->target_->sec, cell.obj)) {
                     o->append(nc->obj_);
                 }
             }
@@ -580,14 +596,11 @@ static Object** nc_precelllist(void* v) {
     NetCon* d = (NetCon*) v;
     OcList* o;
     Object** po = newoclist(1, o);
-    Object* cell = nullptr;
-    if (d->src_ && d->src_->ssrc_) {
-        cell = nrn_sec2cell(d->src_->ssrc_);
-    }
-    if (cell && net_cvode_instance->psl_)
+    SecCellGuard cell(d->src_ ? d->src_->ssrc_ : nullptr);
+    if (cell.obj && net_cvode_instance->psl_)
         for (PreSyn* ps: *net_cvode_instance->psl_) {
             for (const auto& nc: ps->dil_) {
-                if (nc->obj_ && nc->src_ && ps->ssrc_ && nrn_sec2cell_equals(ps->ssrc_, cell)) {
+                if (nc->obj_ && nc->src_ && ps->ssrc_ && nrn_sec2cell_equals(ps->ssrc_, cell.obj)) {
                     o->append(nc->obj_);
                 }
             }
@@ -933,11 +946,11 @@ Object** NetCvode::netconlist() {
         for (PreSyn* ps: *psl_) {
             bool b = false;
             if (ps->ssrc_) {
-                Object* precell = nrn_sec2cell(ps->ssrc_);
+                SecCellGuard precell(ps->ssrc_);
                 if (opre) {
-                    b = precell == opre;
+                    b = precell.obj == opre;
                 } else {
-                    std::string s(hoc_object_name(precell));
+                    std::string s(hoc_object_name(precell.obj));
                     b = std::regex_search(s, spre);
                 }
             } else if (ps->osrc_) {
@@ -951,19 +964,18 @@ Object** NetCvode::netconlist() {
             }
             if (b) {
                 for (const auto& d: ps->dil_) {
-                    Object* postcell = nullptr;
                     Object* target = nullptr;
+                    Section* postsec = nullptr;
                     if (d->target_) {
                         Point_process* p = d->target_;
                         target = p->ob;
-                        if (p->sec) {
-                            postcell = nrn_sec2cell(p->sec);
-                        }
+                        postsec = p->sec;
                     }
+                    SecCellGuard postcell(postsec);
                     if (opost) {
-                        b = postcell == opost;
+                        b = postcell.obj == opost;
                     } else {
-                        std::string s(hoc_object_name(postcell));
+                        std::string s(hoc_object_name(postcell.obj));
                         b = std::regex_search(s, spost);
                     }
                     if (b) {
