@@ -5,13 +5,20 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
 using std::cerr;
 using std::endl;
 
-extern "C" void modl_reg() {}
+// ptrtest.mod and ppptrtest.mod, compiled into this executable.
+extern "C" void _ptrtest_reg();
+extern "C" void _ppptrtest_reg();
+extern "C" void modl_reg() {
+    _ptrtest_reg();
+    _ppptrtest_reg();
+}
 
 // make_mechanism registers a mechanism for the rest of the process, and LeakSanitizer reports
 // that registration (common_register in hocmech.cpp) as leaked at exit. Only an ASan build reads
@@ -44,10 +51,30 @@ static double* value_ptr(Symbol* sym, Section* sec, double x) {
     return nrn_double_ptr_pop();
 }
 
+// What the freeprobe instances of grown_sec see as an nseg change allocates its
+// nodes: an instance's init procedure runs as its node is allocated.
+static Section* grown_sec;
+static Section* other_sec;  // a section whose nodes stay
+static int grown;           // the nodes allocated so far
+static bool grown_null = true;
+
+// ptr_or_null_grow(), called as a node of grown_sec is allocated.
+static void grow_probe() {
+    if (grown_sec) {
+        ++grown;
+        Symbol* v = nrn_symbol("v");
+        grown_null &= nrn_rangevar_ptr_or_null(v, other_sec, 0.5) == nullptr;
+        for (int i = 0; i < 5; ++i) {
+            grown_null &= nrn_rangevar_ptr_or_null(v, grown_sec, (i + 0.5) / 5) == nullptr;
+        }
+    }
+    nrn_hoc_ret();
+    nrn_double_push(0.0);
+}
+
 // What the freeprobe instances in freed_sec see as an nseg change frees its
 // nodes: an instance's unref procedure runs as its node is freed.
 static Section* freed_sec;
-static Section* other_sec;  // a section whose nodes stay
 static int freed_nseg;
 static std::vector<int> freed;  // the nodes freed so far
 static int asked_unfreed;       // asks for a node not freed yet
@@ -101,6 +128,17 @@ int main(void) {
     ok &= check(hoc_read(soma, "v(0.3)") == -61.5, "a write to v through it is the value");
 
     // NULL for what the count doesn't cover or there is no value for.
+    nrn_mechanism_insert(soma, nrn_symbol("ptrtest"));
+    ok &= check(nrn_rangevar_ptr_or_null(nrn_symbol("out_ptrtest"), soma, 0.5) != nullptr,
+                "ptrtest's plain variable: an address");
+    ok &= check(nrn_rangevar_ptr_or_null(nrn_symbol("src_ptrtest"), soma, 0.5) == nullptr,
+                "a POINTER: NULL");
+    ok &= check(nrn_symbol_is_array(nrn_symbol("arr_ptrtest")) &&
+                    nrn_rangevar_ptr_or_null(nrn_symbol("arr_ptrtest"), soma, 0.5) == nullptr,
+                "an array: NULL");
+    for (double x: {std::numeric_limits<double>::quiet_NaN(), -0.5, 1.5}) {
+        ok &= check(nrn_rangevar_ptr_or_null(v, soma, x) == nullptr, "NaN or outside 0-1: NULL");
+    }
     ok &= check(nrn_rangevar_ptr_or_null(nrn_symbol("diam"), soma, 0.5) == nullptr, "diam: NULL");
     ok &= check(nrn_rangevar_ptr_or_null(nrn_symbol("i_membrane_"), soma, 0.5) == nullptr,
                 "i_membrane_: NULL");
@@ -127,27 +165,40 @@ int main(void) {
     // freeing an instance can run code (here a template's unref procedure, in
     // Python a finalizer). That code gets NULL for every node of the section,
     // also for the nodes not freed yet, and of every other section.
+    // Allocating an instance runs code too (the template's init), with the same
+    // NULL.
     constexpr int fun_bltin = 280;  // a C function HOC calls
     nrn_register_function(probe, "ptr_or_null_probe", fun_bltin);
+    nrn_register_function(grow_probe, "ptr_or_null_grow", fun_bltin);
     nrn_hoc_call(
         "proc free_probe() { ptr_or_null_probe($1) }\n"  // a template can't see C functions
+        "proc grow_probe() { ptr_or_null_grow() }\n"
         "begintemplate FreeProbe\n"
         "public node\n"
-        "external free_probe\n"
+        "external free_probe, grow_probe\n"
         "node = 0\n"
+        "proc init() { grow_probe() }\n"
         "proc unref() { if ($1 == 0) { free_probe(node) } }\n"
         "endtemplate FreeProbe\n"
         "{make_mechanism(\"freeprobe\", \"FreeProbe\", \"node\")}\n");
     Section* cut = nrn_section_new("cut");
-    nrn_nseg_set(cut, 5);
     nrn_mechanism_insert(cut, nrn_symbol("freeprobe"));
+    other_sec = soma;
+    grown_sec = cut;
+    nrn_nseg_set(cut, 5);
+    grown_sec = nullptr;
+    ok &= check(grown == 4, "code ran as each new node was allocated");
+    ok &= check(grown_null, "while an nseg change allocates nodes: NULL for each of them and soma");
     for (int i = 0; i < 5; ++i) {
         nrn_rangevar_set(nrn_symbol("node_freeprobe"), cut, (i + 0.5) / 5, i);
         nrn_rangevar_set(v, cut, (i + 0.5) / 5, -60.0 - i);
     }
+    Symbol* node = nrn_symbol("node_freeprobe");
+    ok &= check(nrn_rangevar_get_or_nan(node, cut, 0.5) == 2.0 &&
+                    nrn_rangevar_ptr_or_null(node, cut, 0.5) == nullptr,
+                "a value in an object: NULL");
     nrn_hoc_call("{keep_nseg_parm(0)}\n");
     freed_sec = cut;
-    other_sec = soma;
     freed_nseg = 5;
     nrn_nseg_set(cut, 1);
     freed_sec = nullptr;
