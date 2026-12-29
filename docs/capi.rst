@@ -140,6 +140,11 @@ Sections
     its name after the last dot (all of a name without a dot), which must not
     be empty and must differ from the other sections' in the cell.
 
+    If other hooks are installed when NEURON's Python interface creates its first
+    Section, its Sections are created without an owner, as by
+    :c:func:`nrn_section_new`: their names lack the cell prefix, and NEURON does
+    not see their cell.
+
 .. c:function:: bool nrn_section_owner_hooks_clear(char* error_msg, size_t error_msg_size)
 
     Remove the installed section owner hooks, whoever installed them, so that
@@ -150,6 +155,10 @@ Sections
     :returns: ``true`` on success. ``false`` while any owned section exists (by
         any provider).
 
+    Do not replace the hooks of NEURON's Python interface in a process that will
+    create more Python Sections: the interface does not notice, and the new hooks
+    are called with its owner values.
+
 .. c:function:: Section* nrn_section_new_owned(void* owner)
 
     Create a section owned by an object of the calling interface. It has no HOC
@@ -157,7 +166,7 @@ Sections
     :c:func:`nrn_section_owner_hooks_set`.
 
     :param owner: Opaque pointer to the owning object, stored with the section.
-    :returns: The new section, or ``NULL`` if ``owner`` is ``NULL``, the hooks
+    :returns: The new section, or ``NULL`` if ``owner`` is ``NULL`` or the hooks
         installed are not the ones from :c:func:`nrn_section_owner_hooks_set`.
 
     Call :c:func:`nrn_section_owned_release` when the owner is destroyed.
