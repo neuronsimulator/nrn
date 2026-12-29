@@ -185,6 +185,7 @@ callback to bbss_early when needed.
 #endif
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "netcon.h"
 #include "nrniv_mf.h"
@@ -666,6 +667,23 @@ static void bbss_restore_abandon() {
     nrn_binq_enqueue_error_handler = 0;
 }
 
+// Abandons the restore on every way out that did not reach bbss_restore_done.
+struct RestoreGuard {
+    RestoreGuard() = default;
+    ~RestoreGuard() {
+        bbss_restore_abandon();
+    }
+    RestoreGuard(const RestoreGuard&) = delete;
+    RestoreGuard& operator=(const RestoreGuard&) = delete;
+};
+
+// for the arrays counts() allocates with malloc
+struct Free {
+    void operator()(int* p) const {
+        free(p);
+    }
+};
+
 static double restore(void* v) {
     usebin_ = 0;
     BBSaveState* ss = (BBSaveState*) v;
@@ -714,7 +732,7 @@ static void mixed_cells_reset();
 static void* pycell_of(Object* ho);
 
 static double save_test(void* v) {
-    int *gids, *sizes;
+    int *gids = nullptr, *sizes = nullptr;
     BBSaveState* ss = (BBSaveState*) v;
     usebin_ = 0;
     if (nrnmpi_myid == 0) {  // save global time
@@ -730,34 +748,33 @@ static double save_test(void* v) {
     nrnmpi_barrier();
 
     int len = ss->counts(&gids, &sizes);
+    std::unique_ptr<int, Free> gids_owner(gids), sizes_owner(sizes);
     for (int i = 0; i < len; ++i) {
         char fn[200];
         Sprintf(fn, "bbss_out/tmp.%d.%d", gids[i], nrnmpi_myid);
         FScope scope(ss, new BBSS_TxtFileOut(fn));
         ss->gidobj(gids[i]);
     }
-    if (len) {
-        free(gids);
-        free(sizes);
-    }
     return 0.;
 }
 
 static double save_test_bin(void* v) {  // only for whole cells
-    int len, *gids, *sizes, global_size;
-    char* buf;
+    int len, *gids = nullptr, *sizes = nullptr, global_size;
     char fname[100];
     FILE* f;
     usebin_ = 1;
     void* ref = bbss_buffer_counts(&len, &gids, &sizes, &global_size);
+    // freed here if a HOC error stops the save
+    std::unique_ptr<BBSaveState> ref_owner(static_cast<BBSaveState*>(ref));
+    std::unique_ptr<int, Free> gids_owner(gids), sizes_owner(sizes);
+    std::vector<char> buf;
     if (nrnmpi_myid == 0) {  // save global time
-        buf = new char[global_size];
-        bbss_save_global(ref, buf, global_size);
+        buf.resize(global_size);
+        bbss_save_global(ref, buf.data(), global_size);
         Sprintf(fname, "binbufout/global.%d", global_size);
         nrn_assert(f = fopen(fname, "w"));
-        fwrite(buf, sizeof(char), global_size, f);
+        fwrite(buf.data(), sizeof(char), global_size, f);
         fclose(f);
-        delete[] buf;
 
         Sprintf(fname, "binbufout/global.size");
         nrn_assert(f = fopen(fname, "w"));
@@ -765,24 +782,19 @@ static double save_test_bin(void* v) {  // only for whole cells
         fclose(f);
     }
     for (int i = 0; i < len; ++i) {
-        buf = new char[sizes[i]];
-        bbss_save(ref, gids[i], buf, sizes[i]);
+        buf.resize(sizes[i]);
+        bbss_save(ref, gids[i], buf.data(), sizes[i]);
         Sprintf(fname, "binbufout/%d.%d", gids[i], sizes[i]);
         nrn_assert(f = fopen(fname, "w"));
-        fwrite(buf, sizeof(char), sizes[i], f);
+        fwrite(buf.data(), sizeof(char), sizes[i], f);
         fclose(f);
-        delete[] buf;
 
         Sprintf(fname, "binbufout/%d.size", gids[i]);
         nrn_assert(f = fopen(fname, "w"));
         fprintf(f, "%d\n", sizes[i]);
         fclose(f);
     }
-    if (len) {
-        free(gids);
-        free(sizes);
-    }
-    bbss_save_done(ref);
+    bbss_save_done(ref_owner.release());
     return 0.;
 }
 
@@ -850,9 +862,15 @@ void bbss_restore(void* bbss, int gid, int ngroup, char* buffer, int sz) {
     usebin_ = 1;
     BBSaveState* ss = (BBSaveState*) bbss;
     FScope scope(ss, new BBSS_BufferIn(buffer, sz));
-    for (int i = 0; i < ngroup; ++i) {
-        ss->gidobj(gid);
-        t = nrn_threads->_t;
+    try {
+        for (int i = 0; i < ngroup; ++i) {
+            ss->gidobj(gid);
+            t = nrn_threads->_t;
+        }
+    } catch (...) {
+        // the caller will not get to bbss_restore_done
+        bbss_restore_abandon();
+        throw;
     }
 }
 void bbss_save_done(void* bbss) {
@@ -894,7 +912,6 @@ static void bbss_remove_delivered() {
 }
 
 void bbss_restore_done(void* bbss) {
-    restore_begun = false;
     if (bbss) {
         BBSaveState* ss = (BBSaveState*) bbss;
         delete ss;
@@ -934,11 +951,12 @@ void bbss_restore_done(void* bbss) {
     bbss_queuecheck();
 #endif
     nrn_binq_enqueue_error_handler = 0;
+    restore_begun = false;  // last: an error above still abandons
 }
 
 static double restore_test(void* v) {
     usebin_ = 0;
-    int *gids, *sizes;
+    int *gids = nullptr, *sizes = nullptr;
     BBSaveState* ss = (BBSaveState*) v;
     // restore global time
     BBSS_IO* io = new BBSS_TxtFileIn("in/tmp");
@@ -946,8 +964,10 @@ static double restore_test(void* v) {
     nrn_threads->_t = t;
     delete io;
 
+    RestoreGuard guard;
     bbss_restore_begin();
     int len = ss->counts(&gids, &sizes);
+    std::unique_ptr<int, Free> gids_owner(gids), sizes_owner(sizes);
     for (int i = 0; i < len; ++i) {
         char fn[200];
         Sprintf(fn, "in/tmp.%d", gids[i]);
@@ -958,19 +978,15 @@ static double restore_test(void* v) {
             ss->gidobj(gids[i]);
         }
     }
-    if (len) {
-        free(gids);
-        free(sizes);
-    }
     bbss_restore_done(0);
     return 0.;
 }
 
 static double restore_test_bin(void* v) {  // assumes whole cells
     usebin_ = 1;
-    int len, *gids, *sizes, global_size, npiece, sz;
+    int len, *gids = nullptr, *sizes = nullptr, global_size, npiece, sz;
     void* ref;
-    char* buf;
+    std::vector<char> buf;
     char fname[100];
     FILE* f;
 
@@ -979,7 +995,7 @@ static double restore_test_bin(void* v) {  // assumes whole cells
     nrn_assert(fscanf(f, "%d\n", &sz) == 1);
     fclose(f);
     global_size = sz;
-    buf = new char[sz];
+    buf.resize(sz);
 
     Sprintf(fname, "binbufin/global.%d", global_size);
     f = fopen(fname, "r");
@@ -987,12 +1003,15 @@ static double restore_test_bin(void* v) {  // assumes whole cells
         printf("%d fail open for read %s\n", nrnmpi_myid, fname);
     }
     assert(f);
-    nrn_assert(fread(buf, sizeof(char), global_size, f) == global_size);
+    nrn_assert(fread(buf.data(), sizeof(char), global_size, f) == global_size);
     fclose(f);
-    bbss_restore_global(NULL, buf, global_size);
-    delete[] buf;
+    RestoreGuard guard;
+    bbss_restore_global(NULL, buf.data(), global_size);
 
     ref = bbss_buffer_counts(&len, &gids, &sizes, &global_size);
+    // freed here if a HOC error stops the restore
+    std::unique_ptr<BBSaveState> ref_owner(static_cast<BBSaveState*>(ref));
+    std::unique_ptr<int, Free> gids_owner(gids), sizes_owner(sizes);
 
     for (int i = 0; i < len; ++i) {
         npiece = 1;
@@ -1005,24 +1024,19 @@ static double restore_test_bin(void* v) {  // assumes whole cells
         //	printf("%d note sz=%d size=%d\n", nrnmpi_myid, sz, sizes[i]);
         //}
 
-        buf = new char[sz];
+        buf.resize(sz);
         Sprintf(fname, "binbufin/%d.%d", gids[i], sz);
         f = fopen(fname, "r");
         if (!f) {
             printf("%d fail open for read %s\n", nrnmpi_myid, fname);
         }
         assert(f);
-        nrn_assert(fread(buf, sizeof(char), sz, f) == sz);
+        nrn_assert(fread(buf.data(), sizeof(char), sz, f) == sz);
         fclose(f);
-        bbss_restore(ref, gids[i], npiece, buf, sz);
-        delete[] buf;
+        bbss_restore(ref, gids[i], npiece, buf.data(), sz);
     }
 
-    if (len) {
-        free(gids);
-        free(sizes);
-    }
-    bbss_restore_done(ref);
+    bbss_restore_done(ref_owner.release());
     return 0.;
 }
 
@@ -1662,6 +1676,7 @@ int BBSaveState::counts(int** gids, int** cnts) {
         throw;
     }
     delete f;
+    f = nullptr;
     return gidcnt;
 }
 
