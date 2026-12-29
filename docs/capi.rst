@@ -1397,6 +1397,19 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
     Used to determine if special array access methods are needed.
     For example, :class:`VClamp` objects have an array of ``amp`` values.
 
+.. c:function:: bool nrn_symbol_is_public(const Symbol* sym)
+
+    Check if a member of a class is public.
+
+    :param sym: Symbol of a member, from the class's :c:func:`nrn_symbol_table`
+        or from :c:func:`nrn_method_symbol`.
+    :returns: ``true`` for a name a HOC template declares ``public`` and for the
+        members of built-in classes. ``false`` for a template's other names,
+        including those it declares ``external``, and for ``NULL``.
+
+    Python's ``dir(obj)`` lists only public members. Top-level symbols are not
+    declared ``public``, so for them the result has no meaning.
+
 .. c:function:: void nrn_double_push(double val)
 
     Push a double value onto the NEURON execution stack.
