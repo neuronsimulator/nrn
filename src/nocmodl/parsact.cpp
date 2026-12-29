@@ -989,18 +989,23 @@ void watchstmt(Item* par1, Item* dir, Item* par2, Item* flag, int blocktype) {
     }
     Sprintf(buf, "\nstatic double _watch%d_cond(Point_process* _pnt) {\n", watch_seen_);
     lappendstr(procfunc, buf);
-    vectorize_substitute(lappendstr(procfunc, ""),
-                         "  Datum* _ppvar; Datum* _thread{};\n"
-                         "  NrnThread* _nt{static_cast<NrnThread*>(_pnt->_vnt)};\n");
-    Sprintf(buf,
-            "  auto* const _prop = _pnt->_prop;\n"
-            "  _nrn_mechanism_cache_instance _ml_real{_prop};\n"
-            "  auto* const _ml = &_ml_real;\n"
-            "  size_t _iml{};\n"
-            "  _ppvar = _nrn_mechanism_access_dparam(_prop);\n"
-            "  v = NODEV(_pnt->node);\n"
-            "	return ");
-    lappendstr(procfunc, buf);
+    // The condition may call a FUNCTION. If not vectorized, that reads the file scope _ml.
+    // If vectorized, it is passed _threadargs_, which includes _globals.
+    vectorize_substitute(
+        lappendstr(procfunc,
+                   "  neuron::legacy::set_globals_from_prop(_pnt->_prop, _ml_real, _ml, _iml);\n"
+                   "  _ppvar = _nrn_mechanism_access_dparam(_pnt->_prop);\n"),
+        "  _nrn_mechanism_cache_instance _ml_real{_pnt->_prop};\n"
+        "  auto* const _ml = &_ml_real;\n"
+        "  size_t const _iml{};\n"
+        "  Datum* _ppvar = _nrn_mechanism_access_dparam(_pnt->_prop);\n"
+        "  NrnThread* _nt = static_cast<NrnThread*>(_pnt->_vnt);\n"
+        "  Datum* _thread = _nt->_ml_list[_mechtype]->_thread;\n"
+        "  double* _globals = nullptr;\n"
+        "  if (gind != 0 && _thread != nullptr) { _globals = _thread[_gth].get<double*>(); }\n");
+    lappendstr(procfunc,
+               "  v = NODEV(_pnt->node);\n"
+               "	return ");
     movelist(par1, par2, procfunc);
     movelist(dir->next, par2, procfunc);
     if (SYM(dir)->name[0] == '<') {
