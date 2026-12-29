@@ -1328,15 +1328,29 @@ bool is_hoc_template(const Object* obj) {
     return !(obj->ctemplate->sym->subtype & (CPLUSOBJECT | JAVAOBJECT));
 }
 
+// The symbol of member `name` of a HOC template's object; `data` becomes the
+// data it indexes. A name the template declares `external` has no storage in
+// the object: its symbol links to the top-level one.
+Symbol* template_member(const Object* obj, const char* name, Objectdata*& data) {
+    data = obj->u.dataspace;
+    Symbol* sym = hoc_table_lookup(name, obj->ctemplate->symtable);
+    if (sym && sym->cpublic == 2 && (sym->type == VAR || sym->type == OBJECTVAR)) {
+        data = hoc_top_level_data;
+        return sym->u.sym;
+    }
+    return sym;
+}
+
 // Element i of a HOC template's double member, public or not (as the Python
 // interface allows), or nullptr if `name` is not one or i is out of range.
 double* template_var(const Object* obj, const char* name, int i) {
-    Symbol* sym = hoc_table_lookup(name, obj->ctemplate->symtable);
+    Objectdata* data;
+    Symbol* sym = template_member(obj, name, data);
     if (!sym || sym->type != VAR || i < 0 ||
-        static_cast<size_t>(i) >= hoc_total_array_data(sym, obj->u.dataspace)) {
+        static_cast<size_t>(i) >= hoc_total_array_data(sym, data)) {
         return nullptr;
     }
-    return obj->u.dataspace[sym->u.oboff].pval + i;
+    return data[sym->u.oboff].pval + i;
 }
 
 // The slot of a HOC template's objref member, or nullptr if `name` is not one.
@@ -1344,11 +1358,12 @@ Object** template_objref(const Object* obj, const char* name) {
     if (!is_hoc_template(obj)) {
         return nullptr;
     }
-    Symbol* sym = hoc_table_lookup(name, obj->ctemplate->symtable);
+    Objectdata* data;
+    Symbol* sym = template_member(obj, name, data);
     if (!sym || sym->type != OBJECTVAR) {
         return nullptr;
     }
-    return obj->u.dataspace[sym->u.oboff].pobj;
+    return data[sym->u.oboff].pobj;
 }
 }  // namespace
 
