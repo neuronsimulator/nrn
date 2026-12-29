@@ -957,11 +957,14 @@ Segments
 
 .. c:function:: int nrn_rangevar_set_all(Symbol* sym, Section* sec, double value, char* error_msg, size_t error_msg_size)
 
-    Set a scalar range variable to ``value`` in every segment of ``sec``, as
-    ``sec.gnabar_hh = value`` does in Python and HOC: for ``v``, both end nodes
-    too (the end connected to a parent is a node of the parent), and a
-    ``diam`` write updates the section's area and 3-d points. One call in place
-    of one :c:func:`nrn_rangevar_set_nothrow` per segment.
+    Set a scalar range variable to ``value`` in every segment of ``sec``, with
+    the broadcast semantics of a Python or HOC section assignment such as
+    ``sec.gnabar_hh = value``, but with all relevant targets validated before
+    any write and failures returned through an error buffer. For ``v``, both
+    end nodes are written too (the end connected to a parent is a node of the
+    parent), and a ``diam`` write updates the section's area and 3-d points.
+    One call takes the place of one :c:func:`nrn_rangevar_set_nothrow` per
+    segment.
 
     Every node to be written is checked first; on error nothing is written and
     the message says what failed. Errors are the variable not being in some
