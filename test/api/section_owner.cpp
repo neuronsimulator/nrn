@@ -5,6 +5,7 @@
 // _pysec and section_owner(). The hooks here are plain C functions.
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -101,6 +102,46 @@ static double call_double(const char* func, bool& ok) {
 
 static double hoc_value(const char* name) {
     return *nrn_symbol_dataptr(nrn_symbol(name));
+}
+
+// As Python's delete_section(sec=sec): push, delete_section, then HOC's
+// pop_section, which (unlike nrn_section_pop) accepts a deleted section.
+static void delete_section(Section* sec) {
+    nrn_section_push(sec);
+    nrn_function_call(nrn_symbol("delete_section"), 0);
+    nrn_double_pop();
+    nrn_function_call(nrn_symbol("pop_section"), 0);
+    nrn_double_pop();
+}
+
+// Sections from nrn_section_new, which have a symbol that delete_section frees,
+// and owned sections, which have none: made together, the owned ones deleted by
+// HOC and then released, or only released.
+static void section_cycle() {
+    Section* plain = nrn_section_new("cycle_plain");
+    Section* deleted = nrn_section_new_owned(&owner_a);
+    Section* released = nrn_section_new_owned(&owner_a);
+    delete_section(deleted);
+    delete_section(plain);
+    nrn_section_owned_release(released);
+    nrn_section_owned_release(deleted);
+}
+
+// nrn_mallinfo(0) is the heap in use, where it counts bytes (see
+// section_new_delete.cpp).
+static double heap_in_use() {
+    nrn_double_push(0);
+    nrn_function_call(nrn_symbol("nrn_mallinfo"), 1);
+    return nrn_double_pop();
+}
+
+static bool heap_in_use_is_exact() {
+    static void* volatile block;
+    double const before = heap_in_use();
+    block = std::malloc(4096);
+    double const with_block = heap_in_use();
+    std::free(block);
+    return with_block - before >= 4096 && heap_in_use() == before;
 }
 
 int main(void) {
@@ -446,6 +487,41 @@ int main(void) {
     nrn_hoc_call("pc_bbss.gid_clear()\nobjref nc_bbss, pc_bbss\n");
     nrn_section_owned_release(owned);
     nrn_hoc_call("objref mix_cell\n");
+
+    // With the hooks installed, a section from nrn_section_new is still not
+    // owned: releasing it does nothing, and HOC deletes it, which frees its
+    // symbol. An owned section made after it, which may get the same memory, has
+    // its own name and is released as usual.
+    double const sections = call_double("section_count", ok);
+    Section* made = nrn_section_new("made");
+    nrn_section_owned_release(made);
+    ok &= check(nrn_section_is_active(made) && std::strcmp(nrn_secname(made), "made") == 0,
+                "releasing a section that is not owned leaves it");
+    nrn_section_ref(made);
+    delete_section(made);
+    owned = nrn_section_new_owned(&owner_a);
+    ok &= check(!nrn_section_is_active(made) && std::strcmp(nrn_secname(made), "") == 0 &&
+                    nrn_section_owner_get(made) == nullptr,
+                "the deleted section has no name and no owner");
+    ok &= check(std::strcmp(nrn_secname(owned), "cellA.soma") == 0, "the owned one has its name");
+    nrn_section_unref(made);
+    nrn_section_owned_release(owned);
+    bool const exact = heap_in_use_is_exact();
+    for (int i = 0; i < 50; ++i) {
+        section_cycle();
+    }
+    double const before = heap_in_use();
+    for (int i = 0; i < 500; ++i) {
+        section_cycle();
+    }
+    double const growth = heap_in_use() - before;
+    if (!exact) {
+        cerr << "SKIP: nrn_mallinfo gives no heap size on this platform/runtime" << endl;
+    } else if (growth != 0) {
+        ok &= check(false, "creating, deleting and releasing sections uses no memory");
+        cerr << "the heap grew by " << growth << " bytes" << endl;
+    }
+    ok &= check(call_double("section_count", ok) == sections, "no section is left");
 
     // With no owned section left the hooks can be cleared, and then replaced.
     ok &= check(nrn_section_owner_hooks_clear(err, sizeof(err)), "clear the hooks");
