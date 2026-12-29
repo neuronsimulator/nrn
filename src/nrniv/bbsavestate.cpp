@@ -652,7 +652,7 @@ static void bbss_restore_begin() {
     }
 }
 
-// A restore that a HOC error stops (in counts or apply) puts back the settings
+// A restore that a HOC error stops puts back the settings
 // bbss_restore_begin changed, as bbss_restore_done does for one that finishes.
 // The event queue it cleared stays clear.
 static void bbss_restore_abandon() {
@@ -667,7 +667,9 @@ static void bbss_restore_abandon() {
     nrn_binq_enqueue_error_handler = 0;
 }
 
-// Abandons the restore on every way out that did not reach bbss_restore_done.
+namespace {
+// Abandons the restore on every way out of a scope, unless bbss_restore_done
+// has finished it.
 struct RestoreGuard {
     RestoreGuard() = default;
     ~RestoreGuard() {
@@ -683,6 +685,7 @@ struct Free {
         free(p);
     }
 };
+}  // namespace
 
 static double restore(void* v) {
     usebin_ = 0;
@@ -691,6 +694,7 @@ static double restore(void* v) {
     ss->f->d(1, t);
     nrn_threads->_t = t;  // single thread assumption here
 
+    RestoreGuard guard;
     bbss_restore_begin();
     ss->apply(ss->f);
     bbss_restore_done(0);
@@ -912,6 +916,7 @@ static void bbss_remove_delivered() {
 }
 
 void bbss_restore_done(void* bbss) {
+    RestoreGuard guard;  // a HOC error below abandons the restore
     if (bbss) {
         BBSaveState* ss = (BBSaveState*) bbss;
         delete ss;
@@ -951,7 +956,7 @@ void bbss_restore_done(void* bbss) {
     bbss_queuecheck();
 #endif
     nrn_binq_enqueue_error_handler = 0;
-    restore_begun = false;  // last: an error above still abandons
+    restore_begun = false;  // finished: nothing for the guard to abandon
 }
 
 static double restore_test(void* v) {

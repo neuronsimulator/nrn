@@ -34,8 +34,10 @@ void check_restore_is_over() {
 struct TemporaryDirectory {
     TemporaryDirectory()
         : previous(fs::current_path()) {
-        fs::remove_all(path);
-        fs::create_directory(path);
+        // create_directory is false for one that exists, another process's included
+        for (int i = 0; path.empty() || !fs::create_directory(path); ++i) {
+            path = fs::temp_directory_path() / ("nrn_test_bbsavestate_" + std::to_string(i));
+        }
         fs::current_path(path);
     }
     ~TemporaryDirectory() {
@@ -43,7 +45,7 @@ struct TemporaryDirectory {
         fs::remove_all(path);
     }
     fs::path previous;
-    fs::path path{fs::temp_directory_path() / "nrn_test_bbsavestate"};
+    fs::path path;
 };
 
 double soma_v() {
@@ -80,10 +82,9 @@ struct Model {
                        "fadvance()\n") == 0);
     }
     ~Model() {
-        hoc_oc(
-            "bbss_cvode.queue_mode(0)\n"
-            "bbss_pc.gid_clear()\n"
-            "objref bbss_cell, bbss_pc, bbss_nc, bbss, bbss_cvode\n");
+        CHECK(hoc_oc("bbss_cvode.queue_mode(0)\n"
+                     "bbss_pc.gid_clear()\n"
+                     "objref bbss_cell, bbss_pc, bbss_nc, bbss, bbss_cvode\n") == 0);
     }
 };
 }  // namespace
@@ -164,13 +165,21 @@ TEST_CASE("BBSaveState after a save or restore that stops on an error", "[NEURON
     }
 
     SECTION("restore_test without a cell's file") {
+        // counts succeeds, so the object holds its state until it is freed
+        const char* const new_bbss = "objref bbss\nbbss = new BBSaveState()\n";
+        REQUIRE(hoc_oc("bbss.save_test()\n") == 0);
+        REQUIRE(hoc_oc(new_bbss) == 0);
         fs::create_directory("in");
-        std::ofstream("in/tmp") << "0.025\n";
-        REQUIRE(hoc_oc("objref bbss\nbbss = new BBSaveState()\n") == 0);
+        fs::copy_file("bbss_out/tmp", "in/tmp");
+        REQUIRE(hoc_oc("finitialize(-70)\n") == 0);
         REQUIRE(hoc_oc("bbss.restore_test()\n") > 0);
         check_restore_is_over();
-        // counts succeeded: the object holds its state until it is freed
-        REQUIRE(hoc_oc("objref bbss\nbbss = new BBSaveState()\n") == 0);
+        REQUIRE(hoc_oc(new_bbss) == 0);
+        // restore_test's file for a cell: the number of pieces, then each piece
+        std::ofstream("in/tmp.0") << "1\n" << std::ifstream("bbss_out/tmp.0.0").rdbuf();
+        REQUIRE(hoc_oc("bbss.restore_test()\n") == 0);
+        check_restore_is_over();
+        CHECK(std::abs(soma_v() - saved_v) < 1e-10);
     }
 
     SECTION("restore from a truncated file") {
