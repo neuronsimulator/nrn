@@ -10,6 +10,7 @@
 #include "nrnmpi.h"
 #include "nrnmpiuse.h"
 #include "ocfunc.h"
+#include "ocmisc.h"
 #include "ocjump.h"
 #include "parse.hpp"
 #include "nrn_ansi.h"
@@ -19,9 +20,12 @@
 #include <exception>
 #include <cstdio>
 #include <limits>
+#include <new>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 /// A public face of hoc_Item
 struct nrn_Item: public hoc_Item {};
@@ -45,6 +49,11 @@ struct SymbolTableIterator {
     Symbol* current;
 };
 
+/// A data_handle<double> the caller keeps (see nrn_double_handle_new)
+struct nrn_DoubleHandle {
+    neuron::container::data_handle<double> handle;
+};
+
 /****************************************
  * Connections to the rest of NEURON
  ****************************************/
@@ -59,6 +68,7 @@ extern Object* hoc_newobj1(Symbol*, int);
 extern void hoc_unref_defer();
 extern std::tuple<int, const char**> nrn_mpi_setup(int argc, const char** argv);
 extern std::size_t nrn_kschan_symbols_changed;
+extern int nrn_nodes_changing;
 
 extern "C" {
 
@@ -106,18 +116,51 @@ void nrn_stdout_redirect(int (*myprint)(int, char*)) {
  * Sections
  ****************************************/
 
+namespace {
+// The symbols nrn_section_new made for sections not yet deleted. They are in no
+// symbol table, so nothing else frees them.
+std::unordered_set<Symbol*> section_new_symbols;
+// hoc_top_level_data slots of deleted ones, for the next nrn_section_new.
+std::vector<int> section_new_free_slots;
+}  // namespace
+
 Section* nrn_section_new(char const* const name) {
-    auto* symbol = new Symbol;
+    auto* symbol = new Symbol{};
     auto pitm = new hoc_Item*;
     symbol->name = strdup(name);
     symbol->type = 1;
-    symbol->u.oboff = 0;
-    symbol->arayinfo = 0;
-    hoc_install_object_data_index(symbol);
+    // Called from a template method, the install below works on the object's
+    // data, so such a section is neither tracked nor given a free slot.
+    bool const top_level = !hoc_thisobject;
+    if (top_level && !section_new_free_slots.empty()) {
+        symbol->u.oboff = section_new_free_slots.back();
+        section_new_free_slots.pop_back();
+    } else {
+        hoc_install_object_data_index(symbol);
+    }
+    if (top_level) {
+        section_new_symbols.insert(symbol);
+    }
     hoc_top_level_data[symbol->u.oboff].psecitm = pitm;
     new_sections(nullptr, symbol, pitm, 1);
     return (*pitm)->element.sec;
 }
+
+}  // extern "C"
+
+void nrn_section_new_symbol_free(Symbol* sym) {
+    if (!section_new_symbols.erase(sym)) {
+        return;  // HOC declared it and keeps it
+    }
+    auto& data = hoc_top_level_data[sym->u.oboff];
+    delete data.psecitm;
+    data.psecitm = nullptr;
+    section_new_free_slots.push_back(sym->u.oboff);
+    free(sym->name);
+    delete sym;
+}
+
+extern "C" {
 
 void nrn_section_connect(Section* child_sec, double child_x, Section* parent_sec, double parent_x) {
     nrn_pushsec(child_sec);
@@ -278,6 +321,10 @@ int nrn_segment_mechanisms(Section* const sec,
     return count;
 }
 
+const size_t* nrn_data_change_counter(void) {
+    return &nrn_data_changed;
+}
+
 double nrn_rangevar_get(Symbol* sym, Section* sec, double x) {
     if (sym->u.rng.type == MORPHOLOGY && sec->recalc_area_) {
         // As HOC's sec.diam(x): derive diam from the 3-d points first if that
@@ -329,13 +376,15 @@ namespace {
 // does (nrnpy_rangepointer takes the array index directly, where
 // nrn_rangepointer reads it from the interpreter stack). Returns nullptr and
 // writes a message instead of raising a HOC error. The handle is invalid on
-// failure.
+// failure. Without derive_diam, a diam still waiting to be derived from the 3-d
+// points is left as it is, as a Python _ref_diam leaves it.
 neuron::container::data_handle<double> rangevar_handle(Symbol* sym,
                                                        Section* sec,
                                                        double x,
                                                        int index,
                                                        char* error_msg,
-                                                       size_t error_msg_size) {
+                                                       size_t error_msg_size,
+                                                       bool derive_diam = true) {
     auto fail = [&](const std::string& message) -> neuron::container::data_handle<double> {
         if (error_msg && error_msg_size) {
             std::strncpy(error_msg, message.c_str(), error_msg_size - 1);
@@ -376,7 +425,7 @@ neuron::container::data_handle<double> rangevar_handle(Symbol* sym,
     if (!handle.holds<double*>()) {
         return fail(std::string(sym->name) + ": opaque pointer has no numeric value");
     }
-    if (sym->u.rng.type == MORPHOLOGY && sec->recalc_area_) {
+    if (derive_diam && sym->u.rng.type == MORPHOLOGY && sec->recalc_area_) {
         nrn_area_ri(sec);
     }
     return neuron::container::data_handle<double>(handle);
@@ -853,6 +902,41 @@ void nrn_double_ptr_push(double* addr) {
 
 double* nrn_double_ptr_pop(void) {
     return hoc_pxpop();
+}
+
+nrn_DoubleHandle* nrn_double_handle_new(Symbol* sym, Section* sec, double x, int index) {
+    try {
+        // Code that freeing or allocating nodes runs (a Python finalizer, a
+        // mechanism's init) gets NULL for every node.
+        if (nrn_nodes_changing || !sec || !sec->prop || !sec->pnode || !(x >= 0.0 && x <= 1.0)) {
+            return nullptr;
+        }
+        // An init that raised an error leaves a section with nodes missing.
+        if (!sec->pnode[node_index(sec, x)]) {
+            return nullptr;
+        }
+        auto handle = rangevar_handle(sym, sec, x, index, nullptr, 0, false);
+        return handle ? new (std::nothrow) nrn_DoubleHandle{std::move(handle)} : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+double* nrn_double_handle_ptr(nrn_DoubleHandle* h) {
+    return h ? static_cast<double*>(h->handle) : nullptr;
+}
+
+bool nrn_double_handle_push(nrn_DoubleHandle* h) {
+    // Check for a full stack here: the HOC error hoc_push raises for it resets the interpreter.
+    if (!h || !static_cast<double*>(h->handle) || hoc_stack_size() >= hoc_nstack) {
+        return false;
+    }
+    hoc_push(h->handle);
+    return true;
+}
+
+void nrn_double_handle_free(nrn_DoubleHandle* h) {
+    delete h;
 }
 
 void nrn_str_push(char** str) {

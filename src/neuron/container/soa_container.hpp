@@ -17,6 +17,9 @@
 
 namespace neuron::container {
 namespace detail {
+// Counts each change that can move or free a container's storage, for
+// nrn_data_change_counter. Defined in container.cpp.
+void note_data_change();
 template <typename T, typename... Ts>
 inline constexpr bool type_in_pack_v = std::disjunction_v<std::is_same<T, Ts>...>;
 // https://stackoverflow.com/a/67106430
@@ -304,6 +307,7 @@ struct field_data {
             m_data_ptr[0] = nullptr;
             defer_delete(std::move(m_data_ptr));
         }
+        ::neuron::container::detail::note_data_change();
     }
 
     [[nodiscard]] data_type* const* data_ptrs() const {
@@ -727,6 +731,10 @@ struct soa {
      */
     soa& operator=(soa const&) = delete;
 
+    ~soa() {
+        detail::note_data_change();  // pointers into the storage dangle from here
+    }
+
     /**
      * @brief Get the size of the container.
      *
@@ -772,6 +780,7 @@ struct soa {
             [](auto const& tag, auto& vec, int field_index, int array_dim) {
                 vec.shrink_to_fit();
             });
+        detail::note_data_change();
     }
 
   private:
@@ -808,6 +817,7 @@ struct soa {
             [new_size = old_size - 1](auto const& tag, auto& vec, int field_index, int array_dim) {
                 vec.resize(new_size * array_dim);
             });
+        detail::note_data_change();  // the last row moved into row i
     }
 
     friend struct state_token<Storage>;
@@ -1098,6 +1108,7 @@ struct soa {
             // applied a non-trivial permutation to it, then we need to call the
             // callback if it exists (to invalidate any caches based on the old
             // sort order).
+            detail::note_data_change();
             if (m_sorted && m_unsorted_callback) {
                 m_unsorted_callback();
             }
@@ -1182,6 +1193,7 @@ struct soa {
         // Update the pointer-to-row-number in m_indices so it refers to the
         // same thing as index
         m_indices.back() = static_cast<non_owning_identifier_without_container>(index);
+        detail::note_data_change();  // the storage may have been reallocated
         return index;
     }
 

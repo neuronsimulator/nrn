@@ -7,6 +7,16 @@
 #include <cstddef>
 #include <optional>
 
+// For nrn_data_change_counter. A plain size_t: the storage changes on the
+// thread that changes the model.
+std::size_t nrn_data_changed{};
+
+namespace neuron::container::detail {
+void note_data_change() {
+    ++nrn_data_changed;
+}
+}  // namespace neuron::container::detail
+
 namespace {
 void invalidate_cache() {
     neuron::cache::model.reset();
