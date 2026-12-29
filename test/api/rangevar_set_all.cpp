@@ -21,6 +21,8 @@ extern "C" void modl_reg() {
     _ptrtest_reg();
 }
 
+constexpr double pi = 3.14159265358979323846;
+
 static bool check(bool cond, const char* msg) {
     if (!cond) {
         cerr << "FAIL: " << msg << endl;
@@ -101,7 +103,10 @@ int main(void) {
     ok &= check(nrn_rangevar_set_all(g, nullptr, 1.0, err, sizeof(err)) != 0 &&
                     std::strstr(err, "deleted") != nullptr,
                 "null section");
-    ok &= check(nrn_rangevar_set_all(nrn_symbol("soma"), dend, 1.0, err, sizeof(err)) != 0 &&
+    ok &= check(nrn_rangevar_set_all(nullptr, dend, 1.0, err, sizeof(err)) != 0 &&
+                    std::strstr(err, "not a range variable") != nullptr,
+                "null symbol");
+    ok &= check(nrn_rangevar_set_all(nrn_symbol("finitialize"), dend, 1.0, err, sizeof(err)) != 0 &&
                     std::strstr(err, "not a range variable") != nullptr,
                 "not a range variable");
     ok &= check(all_equal(g, dend, 5, 0.0003), "failed calls wrote nothing");
@@ -141,7 +146,7 @@ int main(void) {
     nrn_section_unref(gone);
 
     // Without a buffer, or with one of length 0, only the status is returned.
-    Symbol* not_range = nrn_symbol("soma");
+    Symbol* not_range = nrn_symbol("finitialize");
     ok &= check(nrn_rangevar_set_all(not_range, dend, 1.0, nullptr, 0) != 0, "NULL buffer");
     ok &= check(nrn_rangevar_set_all(not_range, dend, 1.0, nullptr, sizeof(err)) != 0,
                 "NULL buffer with a length");
@@ -172,12 +177,12 @@ int main(void) {
     Symbol* diam = nrn_symbol("diam");
     double const L = 100.0;  // the default length
     // Computes the area with the old diam, so that it is current before the write.
-    ok &= check(std::abs(hoc_area(dend, 0.5) - M_PI * 500.0 * L / 5) < 1e-6, "area before");
+    ok &= check(std::abs(hoc_area(dend, 0.5) - pi * 500.0 * L / 5) < 1e-6, "area before");
     ok &= check(nrn_rangevar_set_all(diam, dend, 2.5, err, sizeof(err)) == 0 &&
                     all_equal(diam, dend, 5, 2.5),
                 "diam");
     for (int i = 0; i < 5; ++i) {
-        ok &= check(std::abs(hoc_area(dend, (i + 0.5) / 5) - M_PI * 2.5 * L / 5) < 1e-9,
+        ok &= check(std::abs(hoc_area(dend, (i + 0.5) / 5) - pi * 2.5 * L / 5) < 1e-9,
                     "area follows diam");
     }
 
@@ -188,7 +193,7 @@ int main(void) {
     nrn_hoc_call("{pt3dadd(0, 0, 0, 10) pt3dadd(50, 0, 0, 15) pt3dadd(100, 0, 0, 20)}\n");
     nrn_section_pop();
     // Computes the geometry from the tapered points, so that it is current.
-    ok &= check(std::abs(hoc_area(rod, 0.25) - M_PI * 4.0 * 50.0) > 1.0, "area of the taper");
+    ok &= check(std::abs(hoc_area(rod, 0.25) - pi * 4.0 * 50.0) > 1.0, "area of the taper");
     ok &= check(rod->npt3d == 3 && rod->pt3d[0].d == 10.f && rod->pt3d[2].d == 20.f,
                 "tapered 3-d points");
     ok &= check(nrn_rangevar_set_all(diam, rod, 4.0, err, sizeof(err)) == 0,
@@ -197,7 +202,7 @@ int main(void) {
         ok &= check(rod->pt3d[i].d == 4.f, "every 3-d point has the diam");
     }
     for (double x: {0.25, 0.75}) {
-        ok &= check(std::abs(hoc_area(rod, x) - M_PI * 4.0 * 50.0) < 1e-9,
+        ok &= check(std::abs(hoc_area(rod, x) - pi * 4.0 * 50.0) < 1e-9,
                     "area follows diam with 3-d points");
         ok &= check(nrn_rangevar_get(diam, rod, x) == 4.0, "diam read back from 3-d points");
     }
