@@ -60,7 +60,7 @@ for last; do true; done
 # if the last argument begins with --NEURON_HOME=
 if [[ $last == "--NEURON_HOME="* ]] ; then
 last=${last#"--NEURON_HOME="}
-export PATH=/cygdrive/${last//:/}/mingw/usr/bin:/cygdrive/${last//:/}/mingw/mingw64/bin:$PATH
+export PATH="/cygdrive/${last//:/}/mingw/usr/bin:/cygdrive/${last//:/}/mingw/mingw64/bin:$PATH"
 # remove the last argument
 set -- "${@:1:$(($#-1))}"
 fi
@@ -84,7 +84,7 @@ function trypy {
         PYTHON=`$WHICH "$c"`
         # if python.exe not in PATH then cygcheck may not find the library
         PYTHON=`cygpath -U "$PYTHON"`
-        export PATH=`dirname "$PYTHON"`:"$PATH"
+        export PATH="$(dirname "$PYTHON"):$PATH"
         PYTHON=`basename "$PYTHON"`
       fi
     fi
@@ -123,6 +123,7 @@ function try_python {
     fi
     return 1
   fi
+  ver_and_path=${ver_and_path%$'\r'}
   full_path=${ver_and_path#* }
   version=${ver_and_path%" ${full_path}"}
   major="${version%%.*}"
@@ -237,7 +238,7 @@ if [ -z "${PYTHON}" -a "${OS}" = "Windows_NT" -a -n "${APPDATA}" ]; then
   trypy "${smenu}" "Anaconda3 (64-bit)" "Anaconda Prompt (anaconda3).lnk" activate.bat
   # Anaconda3 2020 may need more PATH for numpy to work.
   if test "$PYTHON" != "" ; then
-    if ! $PYTHON -c 'import numpy' >& /dev/null ; then
+    if ! "$PYTHON" -c 'import numpy' >& /dev/null ; then
       # first item added in trypy
       a="`echo $PATH | sed 's/:.*//'`"
       export PATH="$PATH:$a/Library/mingw-w64/bin:$a/Library/usr/bin:$a/Library/bin:$a/Scripts:$a/bin:$a/condabin"
@@ -287,11 +288,11 @@ if type -P uname > /dev/null ; then
   kernel_name=`uname`
 fi
 if test "$kernel_name" = "Darwin" ; then
-  python_path=`$WHICH $PYTHON`
-  pyexedir=`dirname $python_path`
+  python_path=$($WHICH "$PYTHON")
+  pyexedir=$(dirname "$python_path")
   # Get the python lib dir in an official way, working with virtualenv
-  PYLIB=$($python_path -S -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')
-  for path in $PYLIB/libpython*.dylib; do
+  PYLIB=$("$python_path" -S -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')
+  for path in "$PYLIB"/libpython*.dylib; do
     if test -f "$path"; then
       nrn_pylib="$path"
       break
@@ -303,7 +304,7 @@ if test "$kernel_name" = "Darwin" ; then
     nrnpylib_provenance="sysconfig LIBDIR"
   fi
   if test "$nrn_pylib" = "" ; then
-    nrn_pylib=$($python_path -c '
+    nrn_pylib=$("$python_path" -c '
 try:
   from neuron import h
   shlib=h.libpython_path()
@@ -319,9 +320,9 @@ except:
   if test "$nrn_pylib" = "" ; then
     DYLD_PRINT_LIBRARIES=1
     export DYLD_PRINT_LIBRARIES
-    nrn_pylib=`$PYTHON -S -c 'quit()' 2>&1 | sed -n 's/^dyld: loaded: //p' | sed -n /libpython/p`
+    nrn_pylib=$("$PYTHON" -S -c 'quit()' 2>&1 | sed -n 's/^dyld: loaded: //p' | sed -n /libpython/p)
     if test "$nrn_pylib" = "" ; then
-      nrn_pylib=`$PYTHON -S -c 'quit()' 2>&1 | sed -n 's/^dyld: loaded: //p' | sed -n 2p`
+      nrn_pylib=$("$PYTHON" -S -c 'quit()' 2>&1 | sed -n 's/^dyld: loaded: //p' | sed -n 2p)
     fi
     unset DYLD_PRINT_LIBRARIES
     if test "$nrn_pylib" != "" ; then
@@ -337,7 +338,7 @@ except:
   export PYLIB_DARWIN
 fi
 
-$PYTHON << 'here'
+"$PYTHON" << 'here'
 ###########################################
 
 import sys, os, site
@@ -405,7 +406,7 @@ def nrnpylib_darwin_helper():
           print ("# nrn_pylib from lsof: %s" % line)
           candidate = line.strip()
           # verify the file defines a PyRun_SimpleString
-          cmd = r'nm %s | grep PyRun_SimpleString' % candidate
+          cmd = r'nm "%s" | grep PyRun_SimpleString' % candidate
           try:
             f = os.popen(cmd)
             i=0
@@ -421,7 +422,7 @@ def nrnpylib_darwin_helper():
   else: # figure it out from the os path
     p = os.path.sep.join(os.__file__.split(os.path.sep)[:-1])
     name = "libpython%d.%d" % (sys.version_info[0], sys.version_info[1])
-    cmd = r'find %s -name %s\*.dylib' % (p, name)
+    cmd = r'find "%s" -name %s\*.dylib' % (p, name)
     print ('# %s'%cmd)
     f = os.popen(cmd)
     libs = []
@@ -429,7 +430,7 @@ def nrnpylib_darwin_helper():
       libs.append(line.strip())
     if len(libs) == 0: # try again searching the parent folder
       p = os.path.sep.join(os.__file__.split(os.path.sep)[:-2])
-      cmd = r'find %s -name %s\*.dylib' % (p, name)
+      cmd = r'find "%s" -name %s\*.dylib' % (p, name)
       print ('# %s'%cmd)
       f = os.popen(cmd)
       for line in f:
@@ -539,7 +540,7 @@ def nrnpylib_linux():
   else: # figure it out from the os path
     p = os.path.sep.join(os.__file__.split(os.path.sep)[:-1])
     name = "libpython%d.%d" % (sys.version_info[0], sys.version_info[1])
-    cmd = r'find %s -name %s\*.so' % (p, name)
+    cmd = r'find "%s" -name %s\*.so' % (p, name)
     print ('# %s'%cmd)
     f = os.popen(cmd)
     libs = []
@@ -547,7 +548,7 @@ def nrnpylib_linux():
       libs.append(line.strip())
     if len(libs) == 0: # try again searching the parent folder
       p = os.path.sep.join(os.__file__.split(os.path.sep)[:-2])
-      cmd = r'find %s -name %s\*.so' % (p, name)
+      cmd = r'find "%s" -name %s\*.so' % (p, name)
       print ('# %s'%cmd)
       f = os.popen(cmd)
       for line in f:
