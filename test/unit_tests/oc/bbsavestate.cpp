@@ -36,7 +36,7 @@ struct TemporaryDirectory {
         : previous(fs::current_path()) {
         // create_directory is false for one that exists, another process's included
         for (int i = 0; path.empty() || !fs::create_directory(path); ++i) {
-            path = fs::temp_directory_path() / ("nrn_test_bbsavestate_" + std::to_string(i));
+            path = previous / ("nrn_test_bbsavestate_" + std::to_string(i));
         }
         fs::current_path(path);
     }
