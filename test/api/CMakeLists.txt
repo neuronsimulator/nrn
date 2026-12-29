@@ -23,6 +23,7 @@ set(api_test_files
     raw_hoc_errors.cpp
     runtime_pythonobject_marshaling.cpp
     section_change_counter.cpp
+    section_new_delete.cpp
     section_owner.cpp
     section_tree.cpp
     sectionlist_iterator_deleted.cpp

@@ -67,6 +67,7 @@ Section* nrnpy_pysecname2sec(const char* name) {  // could be Cell part or Sec
                 hoc_acterror(
                     name,
                     " is an overloaded second part name for multiple sections created in python");
+                return NULL;
             }
             nrn_parsing_pysec_ = NULL; /* done */
             assert(search->second.first == SECTYPE);
@@ -177,8 +178,29 @@ void nrnpy_pysecname2sec_add(Section* sec) {
     }
 }
 
-static bool decrement(CellorSec& cs) {
+// A section named name other than gone, which is going: an overloaded name
+// keeps a count of its sections, not the sections.
+static Section* other_with_name(const std::string& name, Section* gone) {
+    hoc_Item* qsec;
+    ITERATE(qsec, section_list) {
+        Section* sec = hocSEC(qsec);
+        if (sec != gone && sec->prop && sec->prop->dparam[PROP_PY_INDEX].get<void*>() &&
+            name == secname(sec)) {
+            return sec;
+        }
+    }
+    return nullptr;
+}
+
+// gone, one of the sections of an overloaded name, is going. When one is left
+// the name is that section's again. Returns true if none is left.
+static bool decrement(CellorSec& cs, const std::string& name, Section* gone) {
     cs.second = (void*) ((size_t) cs.second - 1);
+    if ((size_t) cs.second == 1) {
+        if (Section* sec = other_with_name(name, gone)) {
+            cs = CellorSec(SECTYPE, sec);
+        }
+    }
     return cs.second ? false : true;
 }
 
@@ -216,7 +238,7 @@ void nrnpy_pysecname2sec_remove(Section* sec) {
                 }
             } else {
                 assert(css.first == OVERLOADCOUNT);
-                if (decrement(css)) {
+                if (decrement(css, name, sec)) {
                     n2s->erase(its);
                     if (n2s->empty()) {
                         delete n2s;
@@ -235,7 +257,7 @@ void nrnpy_pysecname2sec_remove(Section* sec) {
         if (cs.first == SECTYPE) {
             n2cs.erase(it);
         } else if (cs.first == OVERLOADCOUNT) {
-            if (decrement(cs)) {
+            if (decrement(cs, name, sec)) {
                 n2cs.erase(it);
             }
         } else {

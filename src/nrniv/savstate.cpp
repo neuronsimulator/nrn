@@ -272,6 +272,9 @@ void SaveState::ssi_def() {
 bool SaveState::check(bool warn) {
     hoc_Item* qsec;
     int isec;
+    if (tree_changed || v_structure_change) {
+        hoc_execerror("SaveState:", "Stored state inconsistent with current neuron structure");
+    }
     if (nsec_ != section_count) {
         if (warn) {
             fprintf(stderr,

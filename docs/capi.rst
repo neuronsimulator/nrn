@@ -72,6 +72,12 @@ Sections
     in HOC (i.e., they do not occupy the HOC namespace). The returned Section pointer is used
     in subsequent operations to reference the Section.
 
+    Deleting the Section with HOC's ``delete_section`` releases the memory this function
+    allocated for it (its Symbol, name and item). It is not released for a Section created
+    while a template method is running, one unnamed with ``SectionRef.unname()`` (HOC then
+    refuses to delete it, and after ``SectionRef.rename()`` deletes it without releasing
+    this memory), or one removed any other way.
+
     :param name: Name of the new Section (must be unique within the model).
     :returns: Pointer to the newly created Section object.
 
@@ -103,25 +109,36 @@ Sections
         (before it returns) and :c:func:`nrn_section_owned_release`. It must not
         return ``NULL``, the string must stay valid until the next call, and a
         section's name must not change while it is owned (the ``_pysec`` lookup
-        is keyed by it). Keep it under 190 characters: core copies it into fixed
-        buffers. A section without a name must be named
+        is keyed by it). Keep it under 190 characters: BBSaveState reads it back
+        into a fixed buffer. A section without a name must be named
         ``__nrnsec_0x<address>``; such
-        sections are left out of the ``_pysec`` lookup.
+        sections are left out of the ``_pysec`` lookup, as are names with
+        ``<``. The lookup finds a name of one or two parts, ``soma`` or
+        ``cell.soma``, each a HOC name with an optional ``[index]``; it does
+        not find a name of more parts, such as ``layer.cell.soma``, or a name
+        that more than one section has.
     :param cell: Returns the owning cell with a new reference, or ``NULL``. Called
         for any section, so it must return ``NULL`` for sections it does not own.
     :param cell_equals: Returns nonzero if the section belongs to the given cell.
+        It is called for any section without a HOC cell, so it must return 0 for one
+        this interface does not own.
     :param error_msg: Buffer for a diagnostic if installation fails.
     :param error_msg_size: Size of ``error_msg``.
     :returns: ``true`` on success. ``false`` if a hook is ``NULL``, if different
         hooks are already installed (see :c:func:`nrn_section_owner_hooks_clear`).
 
     The hooks are used by :func:`secname`, :func:`section_owner`,
-    :meth:`ParallelContext.gid2cell`, :meth:`NetCon.precell` and
-    ``precelllist``, :meth:`CVode.statename`, the ``_pysec`` name lookup and
+    :meth:`ParallelContext.gid2cell`, :meth:`NetCon.precell`,
+    :meth:`NetCon.precelllist` and :meth:`NetCon.postcelllist`,
+    :meth:`CVode.netconlist`,
+    :meth:`CVode.statename`, the ``_pysec`` name lookup and
     :class:`BBSaveState`. They must not raise HOC errors. :class:`BBSaveState`
-    saves an owned section's cell only if it is a ``PythonObject``; for any other
-    cell, including a HOC cell that also has HOC sections, the save stops with a
-    HOC error.
+    saves an owned section's cell only if it is a ``PythonObject`` known to an
+    installed Python provider; for no cell or any other cell, including a
+    point process or a HOC cell that also has HOC sections, the save stops
+    with a HOC error. It knows each section of a Python cell by the part of
+    its name after the last dot (all of a name without a dot), which must not
+    be empty and must differ from the other sections' in the cell.
 
 .. c:function:: bool nrn_section_owner_hooks_clear(char* error_msg, size_t error_msg_size)
 
