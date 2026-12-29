@@ -235,7 +235,7 @@ class Section1D(rxdsection.RxDSection):
         # remove ref to this section -- at exit weakref.ref might be none
         if self._sec:
             if self._sec in _rxd_sec_lookup:
-                sec_list = [s for s in _rxd_sec_lookup[self._sec] if s != self]
+                sec_list = [s for s in _rxd_sec_lookup[self._sec] if s is not self]
                 if sec_list == []:
                     del _rxd_sec_lookup[self._sec]
                 else:
@@ -247,17 +247,11 @@ class Section1D(rxdsection.RxDSection):
         if self._nseg < 0:
             return
 
-        # node data is removed here in case references to sec remains
+        # node data removal is queued and compacted lazily in node._compact()
         if hasattr(self, "_num_roots"):
             self._nseg += self._num_roots
             self._offset -= self._num_roots
         node._remove(self._offset, self._offset + self._nseg + 1)
-
-        # shift offset to account for deleted sec
-        for secs in _rxd_sec_lookup.values():
-            for s in secs:
-                if s._offset > self._offset:
-                    s._offset -= self._nseg + 1
 
         # mark memory as free'd
         self._nseg = -1

@@ -680,8 +680,10 @@ def _setup_units(force=False):
 
 def _update_node_data(force=False, newspecies=False):
     global last_diam_change_cnt, last_structure_change_cnt
+    compacted = node._consume_compacted_flag()
     if (
-        last_diam_change_cnt != _diam_change_count.value
+        compacted
+        or last_diam_change_cnt != _diam_change_count.value
         or _structure_change_count.value != last_structure_change_cnt
         or force
     ):
@@ -702,7 +704,7 @@ def _update_node_data(force=False, newspecies=False):
                         for ecs in s._extracellular_instances.values():
                             ecs._ion_register()
 
-            if nsegs_changed or newspecies:
+            if nsegs_changed or newspecies or compacted:
                 section1d._purge_cptrs()
                 for sr in _species_get_all_species():
                     s = sr()
