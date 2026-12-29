@@ -50,34 +50,47 @@ double soma_v() {
     REQUIRE(hoc_oc("bbss_cell.soma { hoc_ac_ = v(.5) }\n") == 0);
     return hoc_ac_;
 }
-}  // namespace
-
-TEST_CASE("BBSaveState after a save or restore that stops on an error", "[NEURON][bbsavestate]") {
-    TemporaryDirectory dir;
-    static bool model_built = false;
-    if (!model_built) {
-        model_built = true;
-        // BBSaveState needs the source of a gid to be in a cell object
-        REQUIRE(hoc_oc("begintemplate BBSSCell\n"
-                       "public soma, connect2target\n"
-                       "create soma\n"
-                       "objref nil\n"
-                       "proc init() { soma { insert hh } }\n"
-                       "proc connect2target() { soma $o2 = new NetCon(&v(.5), $o1) }\n"
-                       "endtemplate BBSSCell\n") == 0);
-        REQUIRE(hoc_oc("objref bbss_cell, bbss_pc, bbss_nc, bbss_nil, bbss, bbss_cvode\n"
-                       "bbss_cell = new BBSSCell()\n"
+// A spike source with gid 0 in a cell object, which BBSaveState needs, and the
+// bin queue on. Freed with the test, whose sections share the process.
+struct Model {
+    Model() {
+        static bool defined = false;
+        if (!defined) {
+            defined = true;
+            REQUIRE(hoc_oc("begintemplate BBSSCell\n"
+                           "public soma, connect2target\n"
+                           "create soma\n"
+                           "objref nil\n"
+                           "proc init() { soma { insert hh } }\n"
+                           "proc connect2target() { soma $o2 = new NetCon(&v(.5), $o1) }\n"
+                           "endtemplate BBSSCell\n"
+                           "objref bbss_cell, bbss_pc, bbss_nc, bbss_nil, bbss, bbss_cvode\n") ==
+                    0);
+        }
+        REQUIRE(hoc_oc("bbss_cell = new BBSSCell()\n"
                        "bbss_pc = new ParallelContext()\n"
                        "bbss_pc.set_gid2node(0, bbss_pc.id)\n"
                        "bbss_cell.connect2target(bbss_nil, bbss_nc)\n"
                        "bbss_pc.cell(0, bbss_nc)\n"
                        "bbss = new BBSaveState()\n"
-                       "bbss_cvode = new CVode()\n") == 0);
+                       "bbss_cvode = new CVode()\n"
+                       "bbss_cvode.queue_mode(1)\n"
+                       "bbss_pc.set_maxstep(10)\n"
+                       "finitialize(-65)\n"
+                       "fadvance()\n") == 0);
     }
-    REQUIRE(hoc_oc("bbss_cvode.queue_mode(1)\n"
-                   "bbss_pc.set_maxstep(10)\n"
-                   "finitialize(-65)\n"
-                   "fadvance()\n") == 0);
+    ~Model() {
+        hoc_oc(
+            "bbss_cvode.queue_mode(0)\n"
+            "bbss_pc.gid_clear()\n"
+            "objref bbss_cell, bbss_pc, bbss_nc, bbss, bbss_cvode\n");
+    }
+};
+}  // namespace
+
+TEST_CASE("BBSaveState after a save or restore that stops on an error", "[NEURON][bbsavestate]") {
+    TemporaryDirectory dir;
+    Model model;
     const double saved_v = soma_v();
 
     SECTION("counts leaves no BBSS_IO behind") {
@@ -176,6 +189,4 @@ TEST_CASE("BBSaveState after a save or restore that stops on an error", "[NEURON
         REQUIRE(hoc_oc("bbss.restore(\"state\")\n") == 0);
         CHECK(std::abs(soma_v() - saved_v) < 1e-10);
     }
-
-    REQUIRE(hoc_oc("bbss_cvode.queue_mode(0)\n") == 0);
 }
