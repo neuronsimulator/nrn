@@ -2,9 +2,12 @@
 // nrn_rangevar_set_all writes a scalar range variable in every segment of a
 // section, as sec.name = value does in Python, and reports errors instead of
 // raising them. On error it writes nothing.
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <iostream>
+#include <string>
 #include "neuronapi.h"
 #include "cabcode.h"
 #include "ocnotify.h"
@@ -32,6 +35,23 @@ static bool all_equal(Symbol* sym, Section* sec, int nseg, double value) {
         }
     }
     return true;
+}
+
+static double range_get(const char* name, Section* sec, double x, int index) {
+    double value = std::nan("");
+    char err[256]{};
+    nrn_rangevar_get_nothrow(nrn_symbol(name), sec, x, index, &value, err, sizeof(err));
+    return value;
+}
+
+// area(x) of HOC, which first recomputes the geometry if it is out of date.
+static double hoc_area(Section* sec, double x) {
+    nrn_section_push(sec);
+    nrn_double_push(x);
+    nrn_function_call(nrn_symbol("area"), 1);
+    double const value = nrn_double_pop();
+    nrn_section_pop();
+    return value;
 }
 
 // Sets v in a section when the watched value is freed, as Python code run by a
@@ -80,17 +100,107 @@ int main(void) {
                 "i_membrane_ is refused");
     ok &= check(nrn_rangevar_set_all(g, nullptr, 1.0, err, sizeof(err)) != 0 &&
                     std::strstr(err, "deleted") != nullptr,
-                "no section");
+                "null section");
     ok &= check(nrn_rangevar_set_all(nrn_symbol("soma"), dend, 1.0, err, sizeof(err)) != 0 &&
                     std::strstr(err, "not a range variable") != nullptr,
                 "not a range variable");
     ok &= check(all_equal(g, dend, 5, 0.0003), "failed calls wrote nothing");
 
+    // An array range variable is refused, and no element is written.
+    Section* ext = nrn_section_new("ext");
+    nrn_nseg_set(ext, 3);
+    nrn_mechanism_insert(ext, nrn_symbol("extracellular"));
+    for (const char* name: {"xg", "vext"}) {
+        double const before0 = range_get(name, ext, 0.5, 0);
+        double const before1 = range_get(name, ext, 0.5, 1);
+        std::string const expected = std::string(name) + ": missing index";
+        ok &= check(nrn_rangevar_set_all(nrn_symbol(name), ext, 7.0, err, sizeof(err)) != 0 &&
+                        expected == err,
+                    "an array range variable is refused");
+        ok &= check(before0 != 7.0 && before1 != 7.0, "the array does not already hold 7");
+        for (int i = 0; i < 3; ++i) {
+            double const x = (i + 0.5) / 3;
+            ok &= check(range_get(name, ext, x, 0) == before0 &&
+                            range_get(name, ext, x, 1) == before1,
+                        "no array element was written");
+        }
+    }
+
+    // A deleted section that the caller still holds a reference to.
+    Section* gone = nrn_section_new("gone");
+    nrn_section_ref(gone);
+    nrn_section_push(gone);
+    nrn_hoc_call("{delete_section()}\n");
+    nrn_section_pop();
+    ok &= check(!nrn_section_is_active(gone), "gone is deleted");
+    for (Symbol* sym: {v, g, nrn_symbol("diam")}) {
+        ok &= check(nrn_rangevar_set_all(sym, gone, 1.0, err, sizeof(err)) != 0 &&
+                        std::strcmp(err, "section was deleted") == 0,
+                    "a deleted section is reported");
+    }
+    nrn_section_unref(gone);
+
+    // Without a buffer, or with one of length 0, only the status is returned.
+    Symbol* not_range = nrn_symbol("soma");
+    ok &= check(nrn_rangevar_set_all(not_range, dend, 1.0, nullptr, 0) != 0, "NULL buffer");
+    ok &= check(nrn_rangevar_set_all(not_range, dend, 1.0, nullptr, sizeof(err)) != 0,
+                "NULL buffer with a length");
+    ok &= check(nrn_rangevar_set_all(g, dend, 0.0003, nullptr, 0) == 0,
+                "success with a NULL buffer");
+    ok &= check(nrn_rangevar_set_all(g, dend, 0.0003, nullptr, sizeof(err)) == 0,
+                "success with a NULL buffer with a length");
+    std::array<char, 32> buf;
+    auto const untouched_from = [&buf](std::size_t n) {
+        return std::all_of(buf.begin() + n, buf.end(), [](char c) { return c == '#'; });
+    };
+    buf.fill('#');
+    ok &= check(nrn_rangevar_set_all(not_range, dend, 1.0, buf.data(), 0) != 0 && untouched_from(0),
+                "a buffer of length 0 is not written on failure");
+    ok &= check(nrn_rangevar_set_all(g, dend, 0.0003, buf.data(), 0) == 0 && untouched_from(0),
+                "a buffer of length 0 is not written on success");
+
+    // A message that does not fit is cut, terminated, and stays in the length.
+    ok &= check(nrn_rangevar_set_all(not_range, dend, 1.0, buf.data(), 8) != 0 &&
+                    std::memcmp(buf.data(), "not a r", 8) == 0 && untouched_from(8),
+                "a message cut to 8 bytes");
+    buf.fill('#');
+    ok &= check(nrn_rangevar_set_all(not_range, dend, 1.0, buf.data(), 1) != 0 && buf[0] == '\0' &&
+                    untouched_from(1),
+                "a message cut to the terminator");
+
     // diam: as sec.diam = value, area follows.
     Symbol* diam = nrn_symbol("diam");
+    double const L = 100.0;  // the default length
+    // Computes the area with the old diam, so that it is current before the write.
+    ok &= check(std::abs(hoc_area(dend, 0.5) - M_PI * 500.0 * L / 5) < 1e-6, "area before");
     ok &= check(nrn_rangevar_set_all(diam, dend, 2.5, err, sizeof(err)) == 0 &&
                     all_equal(diam, dend, 5, 2.5),
                 "diam");
+    for (int i = 0; i < 5; ++i) {
+        ok &= check(std::abs(hoc_area(dend, (i + 0.5) / 5) - M_PI * 2.5 * L / 5) < 1e-9,
+                    "area follows diam");
+    }
+
+    // With 3-d points, their diameters and the area follow too.
+    Section* rod = nrn_section_new("rod");
+    nrn_nseg_set(rod, 2);
+    nrn_section_push(rod);
+    nrn_hoc_call("{pt3dadd(0, 0, 0, 10) pt3dadd(50, 0, 0, 15) pt3dadd(100, 0, 0, 20)}\n");
+    nrn_section_pop();
+    // Computes the geometry from the tapered points, so that it is current.
+    ok &= check(std::abs(hoc_area(rod, 0.25) - M_PI * 4.0 * 50.0) > 1.0, "area of the taper");
+    ok &= check(rod->npt3d == 3 && rod->pt3d[0].d == 10.f && rod->pt3d[2].d == 20.f,
+                "tapered 3-d points");
+    ok &= check(nrn_rangevar_set_all(diam, rod, 4.0, err, sizeof(err)) == 0,
+                "diam with 3-d points");
+    for (int i = 0; i < rod->npt3d; ++i) {
+        ok &= check(rod->pt3d[i].d == 4.f, "every 3-d point has the diam");
+    }
+    for (double x: {0.25, 0.75}) {
+        ok &= check(std::abs(hoc_area(rod, x) - M_PI * 4.0 * 50.0) < 1e-9,
+                    "area follows diam with 3-d points");
+        ok &= check(nrn_rangevar_get(diam, rod, x) == 4.0, "diam read back from 3-d points");
+    }
 
     // As HOC's sec.diam = value, the geometry is not updated before the write,
     // so a diam of 0 can be written and then repaired.
