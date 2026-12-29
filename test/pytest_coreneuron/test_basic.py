@@ -553,6 +553,66 @@ def test_help():
     assert h.__doc__.startswith("\n\nneuron.h\n====")
 
 
+def test_hocobject_not_iterator():
+    import collections.abc
+    import pytest
+
+    s1 = h.Section(name="iter_s1")
+    s2 = h.Section(name="iter_s2")
+    vec = h.Vector([1, 2])
+    lst = h.List()
+    lst.append(vec)
+    sl = h.SectionList([s1, s2])
+    iclamp = h.IClamp(s1(0.5))
+    ref = h.ref(1)
+
+    for obj in (vec, lst, sl, iclamp, ref, h, h.Vector):
+        assert not isinstance(obj, collections.abc.Iterator)
+        with pytest.raises(TypeError):
+            next(obj)
+
+    # Iterators returned by iter() and h.allsec() are proper Iterators
+    assert list(iter(vec)) == [1.0, 2.0]
+    assert list(iter(lst)) == [vec]
+
+    sl_it = iter(sl)
+    assert isinstance(sl_it, collections.abc.Iterator)
+    assert iter(sl_it) is sl_it
+    assert next(sl_it) == s1
+    assert next(sl_it) == s2
+    with pytest.raises(StopIteration):
+        next(sl_it)
+    with pytest.raises(TypeError):
+        len(sl_it)
+
+    # Nested SectionList iteration works independently
+    pairs = [(a, b) for a in sl for b in sl]
+    assert len(pairs) == 4
+
+    # h.allsec() returns an iterator supporting both next() and for loops
+    allsec_it = h.allsec()
+    assert isinstance(allsec_it, collections.abc.Iterator)
+    assert iter(allsec_it) is allsec_it
+    first = next(allsec_it)
+    rest = list(allsec_it)
+    assert {s1, s2}.issubset({first, *rest})
+    with pytest.raises(TypeError):
+        len(h.allsec())
+
+    # Template iteration returns independent iterators (supports nested loops)
+    v2 = h.Vector([3])
+    t_it = iter(h.Vector)
+    assert isinstance(t_it, collections.abc.Iterator)
+    assert iter(t_it) is t_it
+    outer = []
+    for a in h.Vector:
+        inner = list(h.Vector)
+        outer.append((a, len(inner)))
+    assert len(outer) >= 2
+    assert all(n == len(outer) for _, n in outer)
+    del v2, iclamp, sl, lst, vec, s1, s2
+
+
 if __name__ == "__main__":
     set_quiet(False)
     test_soma()
