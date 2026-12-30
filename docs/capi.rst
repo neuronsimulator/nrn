@@ -505,6 +505,32 @@ Sections
     limitation of NEURON, not of the count
     (`#3989 <https://github.com/neuronsimulator/nrn/issues/3989>`_).
 
+    A destructor is the usual way such code gets to run. Here NEURON holds the
+    only reference to a Python callable:
+
+    .. code-block:: python
+
+        from neuron import n
+
+        class Recorder:
+            def __call__(self):
+                pass
+
+            def __del__(self):
+                # Runs in the middle of ``s.nseg = 1``: do not touch segments here.
+                print("freed")
+
+        s = n.Section("s")
+        s.nseg = 3
+        nc = n.NetCon(s(5 / 6)._ref_v, None, sec=s)
+        nc.record(Recorder())
+        s.nseg = 1  # prints "freed"
+
+    The ``nseg`` change frees the node at ``s(5 / 6)``. The NetCon was watching
+    that node's voltage, so its source is deleted. That drops the last reference
+    to the callable, and Python runs ``__del__`` at once, before the change is
+    finished.
+
     A caller that keeps a ``Section*`` to check again later must hold a
     reference to it (:c:func:`nrn_section_ref`) for as long as it keeps the
     pointer. Once the count moves, the Section may be deleted, and without a
