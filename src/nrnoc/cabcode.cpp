@@ -1524,7 +1524,7 @@ void nrn_change_nseg(Section* sec, int n) {
             ++nrn_sections_changed;
         }
         ++nrn_data_changed;
-        node_alloc(sec, (short) n + 1);
+        Node** const old_nodes = node_alloc(sec, (short) n + 1);
         tree_changed = 1;
         diam_changed = 1;
         sec->recalc_area_ = 1;
@@ -1536,6 +1536,11 @@ void nrn_change_nseg(Section* sec, int n) {
                 NRN_IGNORE(prop_alloc(&(pnd[i]->prop), MORPHOLOGY, pnd[i]));
                 NRN_IGNORE(prop_alloc(&(pnd[i]->prop), CAP, pnd[i]));
             }
+        // Last, and sec is not used after it: this can run Python, which can read,
+        // change or delete the section.
+        if (old_nodes) {
+            node_destruct(old_nodes, nold);
+        }
         if (nold) {
             ++nrn_sections_changed;
         }
