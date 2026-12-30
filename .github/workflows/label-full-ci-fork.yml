@@ -1,0 +1,58 @@
+name: Label Check full CI on fork approval
+
+# Runs from the default branch after "Label Check full CI on approval"
+# completes. The fork workflow cannot add the label. This job reads reviews
+# through the API and adds Check full CI when one of them is approved.
+# It does not check out pull-request code. A fork that removes the review
+# workflow never starts this job; the label can still be added by hand.
+# Same-repository reviews are labeled by the review workflow itself.
+
+on:
+  workflow_run:
+    workflows: ["Label Check full CI on approval"]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    if: github.event.workflow_run.event == 'pull_request_review' && github.event.workflow_run.head_repository.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Add Check full CI when a fork review is approved
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const head = context.payload.workflow_run.head_repository;
+            const headName = head.full_name;
+            const baseName = `${context.repo.owner}/${context.repo.repo}`;
+            if (headName === baseName) {
+              return;
+            }
+            const branch = context.payload.workflow_run.head_branch;
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              head: `${head.owner.login}:${branch}`,
+              state: "open",
+            });
+            for (const pr of pulls) {
+              const reviews = await github.paginate(github.rest.pulls.listReviews, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: pr.number,
+              });
+              const approved = reviews.some((review) => review.state === "APPROVED");
+              if (!approved) {
+                continue;
+              }
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                labels: ["Check full CI"],
+              });
+            }

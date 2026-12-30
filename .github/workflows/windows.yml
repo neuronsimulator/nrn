@@ -1,8 +1,10 @@
 name: Windows Installer
 
 concurrency:
-  # Don't cancel on master, creating a PR when a push workflow is already going will cancel the push workflow in favour of the PR workflow
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.number && github.head_ref || github.ref_name }}
+  # Don't cancel on master, creating a PR when a push workflow is already going will cancel the push workflow in favour of the PR workflow.
+  # An unrelated label gets its own group so it does not cancel another run.
+  # Adding Check full CI uses the normal group and starts the installer on this commit.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.number && github.head_ref || github.ref_name }}${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'Check full CI' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 on:
@@ -19,10 +21,14 @@ on:
       - master
       - release/**
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches:
       - master
       - release/**
-# TODO : https://github.com/neuronsimulator/nrn/issues/1063
+# Documentation-only diffs are decided by ci/ci_slow_gate.sh.
+# Do not enable paths-ignore. Issue 1063: a skipped workflow never reports
+# its result. The installer is not a required check; the gate still skips
+# the build when the diff is documentation only.
 #    paths-ignore:
 #      - '**.md'
 #      - '**.rst'
@@ -31,8 +37,17 @@ env:
   MSYS2_ROOT: C:\msys64
 
 jobs:
+  plan:
+    uses: ./.github/workflows/ci-plan.yml
+
   WindowsInstaller:
     name: Windows installer
+    needs: plan
+    # release.yml calls this workflow. That run's event is workflow_dispatch,
+    # not workflow_call, so both are always built. A failed plan must not
+    # skip a release installer; always() keeps this job reachable.
+    # On a pull request the installer runs only with Check full CI.
+    if: always() && (github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || (needs.plan.outputs.build == 'true' && needs.plan.outputs.full == 'true'))
     runs-on: windows-latest
     timeout-minutes: 45
 

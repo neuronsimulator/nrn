@@ -1,0 +1,37 @@
+name: Label Check full CI on approval
+
+# An approval turns Check full CI on for a pull request in this repository.
+# The label can also be added by itself, so a dev release can build the full
+# wheel set before anyone has approved. Removing the label is manual.
+#
+# A fork review runs with a read-only token, so this job cannot add the label
+# there. The default-branch workflow_run does that from the reviews API and
+# does not check out pull-request code.
+
+on:
+  pull_request_review:
+    types: [submitted, edited]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    if: github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Add Check full CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$PR" --add-label "Check full CI" --repo "$GITHUB_REPOSITORY"
+
+  fork-note:
+    if: github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fork reviews cannot add the label
+        run: echo "Fork pull requests cannot add labels with the default token. The default-branch workflow adds Check full CI from the reviews API and does not check out pull-request code."

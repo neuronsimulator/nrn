@@ -1,8 +1,10 @@
 name: NEURON Code Coverage
 
 concurrency:
-  # Don't cancel on master, creating a PR when a push workflow is already going will cancel the push workflow in favour of the PR workflow
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.number && github.head_ref || github.ref_name }}
+  # Don't cancel on master, creating a PR when a push workflow is already going will cancel the push workflow in favour of the PR workflow.
+  # An unrelated label gets its own group so it does not cancel another run.
+  # Adding Check full CI uses the normal group and starts coverage on this commit.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.number && github.head_ref || github.ref_name }}${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'Check full CI' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 on:
@@ -12,10 +14,13 @@ on:
       - master
       - release/**
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches:
       - master
       - release/**
-# TODO : https://github.com/neuronsimulator/nrn/issues/1063
+# Documentation-only diffs are decided by ci/ci_slow_gate.sh.
+# Do not enable paths-ignore. Issue 1063: a skipped workflow never reports
+# Code Coverage, so the pull request cannot merge.
 #    paths-ignore:
 #      - '**.md'
 #      - '**.rst'
@@ -32,10 +37,17 @@ env:
   CCACHE_DIR: ${{ github.workspace }}/ccache
 
 jobs:
+  plan:
+    uses: ./.github/workflows/ci-plan.yml
+
   coverage:
+    needs: plan
+    if: needs.plan.outputs.build == 'true' && needs.plan.outputs.full == 'true'
     runs-on: ubuntu-22.04
 
-    name: Code Coverage
+    # Not "Code Coverage". A skipped job with that name would be reported,
+    # and a skipped required check does not block the merge.
+    name: Run code coverage
 
     timeout-minutes: 90
 
@@ -297,3 +309,16 @@ jobs:
           verbose: true
           # token: ${{ contains(github.head_ref, 'dependabot/') && secrets.CODECOV_TOKEN || '' }}
           token: ${{ secrets.CODECOV_TOKEN }}
+
+      - name: Publish Code Coverage
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            conclusion=success
+          else
+            conclusion=failure
+          fi
+          bash ci/ci_publish_check.sh "Code Coverage" "$conclusion" "Code coverage" "Job status: ${{ job.status }}."
+          test "$conclusion" = "success"

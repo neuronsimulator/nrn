@@ -1,0 +1,92 @@
+name: CI plan
+
+# Called by the build workflows. Decides whether this commit builds, whether
+# the slow set is included, and whether a documentation-only diff carries the
+# previous green checks. The NEURON CI matrix is generated here because a
+# job-level if cannot read matrix context: it is evaluated before the matrix
+# expands. Omitting a row is what keeps an unlabeled pull request off the
+# macOS runners. An empty include is invalid, so this always emits the Ubuntu
+# rows even when the build jobs are skipped.
+
+on:
+  workflow_call:
+    outputs:
+      carry:
+        description: Documentation-only diff with green checks on the previous commit
+        value: ${{ jobs.plan.outputs.carry }}
+      build:
+        description: Run the build jobs
+        value: ${{ jobs.plan.outputs.build }}
+      full:
+        description: Include the slow set
+        value: ${{ jobs.plan.outputs.full }}
+      matrix:
+        description: NEURON CI matrix JSON
+        value: ${{ jobs.plan.outputs.matrix }}
+
+permissions:
+  contents: read
+  checks: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      carry: ${{ steps.gate.outputs.carry }}
+      build: ${{ steps.gate.outputs.build }}
+      full: ${{ steps.gate.outputs.full }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Check out gate scripts
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Decide carry, build, and full
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # Read the payload in the shell. A push event has no pull_request
+          # object, and a job if does not short-circuit those lookups.
+          export EVENT_ACTION="$(jq -r '.action // empty' "$GITHUB_EVENT_PATH")"
+          export LABEL_NAME="$(jq -r '.label.name // empty' "$GITHUB_EVENT_PATH")"
+          pr_head="$(jq -r '.pull_request.head.sha // empty' "$GITHUB_EVENT_PATH")"
+          if [ -n "$pr_head" ]; then
+            export HEAD_SHA="$pr_head"
+          else
+            export HEAD_SHA="$GITHUB_SHA"
+          fi
+          export BEFORE_SHA="$(jq -r '.before // empty' "$GITHUB_EVENT_PATH")"
+          export BASE_SHA="$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH")"
+          if jq -e --arg n "Check full CI" 'any(.pull_request.labels[]?; .name == $n)' "$GITHUB_EVENT_PATH" >/dev/null; then
+            export HAS_FULL_LABEL=true
+          else
+            export HAS_FULL_LABEL=false
+          fi
+          if [ ! -f ci/ci_slow_gate.sh ]; then
+            echo "carry=false" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          bash ci/ci_slow_gate.sh
+
+      - name: Generate the NEURON CI matrix
+        id: matrix
+        env:
+          FULL_CI: ${{ steps.gate.outputs.full }}
+        run: |
+          if [ -f ci/neuron_ci_matrix.py ]; then
+            json=$(python3 ci/neuron_ci_matrix.py)
+          else
+            json='{"include":[{"os":"ubuntu-22.04","config":{"build_mode":"cmake"}}]}'
+          fi
+          {
+            echo 'matrix<<END_MATRIX'
+            printf '%s\n' "$json"
+            echo 'END_MATRIX'
+          } >> "$GITHUB_OUTPUT"
