@@ -83,7 +83,9 @@ def test_geometry1d_matches_reference(neuron_nosave_instance):
             ref_sa = _reference_surface_areas1d(sec)
             ref_border = _reference_surface_areas1d(sec, scale=numpy.pi, diam_scale=0.5)
 
-            numpy.testing.assert_allclose(_volumes1d(sec), ref_vol, rtol=1e-12, atol=1e-14)
+            numpy.testing.assert_allclose(
+                _volumes1d(sec), ref_vol, rtol=1e-12, atol=1e-14
+            )
             numpy.testing.assert_allclose(
                 _surface_areas1d(sec), ref_sa, rtol=1e-12, atol=1e-14
             )
