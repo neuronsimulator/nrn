@@ -4,6 +4,7 @@
 #include <cstring>
 #include <exception>
 #include <optional>
+#include <stdexcept>
 
 #include <InterViews/resource.h>
 #include <nrnoc2iv.h>
@@ -22,7 +23,7 @@
 
 namespace nb = nanobind;
 
-static neuron::unique_cstr nrnpyerr_str();
+static neuron::unique_cstr nrnpyerr_str(PyObject* base = PyExc_Exception);
 static nb::object nrnpy_pyCallObject(nb::callable, nb::object);
 static PyObject* main_module;
 static PyObject* main_namespace;
@@ -605,8 +606,8 @@ static Object* pickle2po(const std::vector<char>& s) {
 /** Full python traceback error message returned as string.
  *  Caller should free the return value if not NULL
  **/
-static neuron::unique_cstr nrnpyerr_str() {
-    if (PyErr_Occurred() && PyErr_ExceptionMatches(PyExc_Exception)) {
+static neuron::unique_cstr nrnpyerr_str(PyObject* base) {
+    if (PyErr_Occurred() && PyErr_ExceptionMatches(base)) {
         PyObject *ptype, *pvalue, *ptraceback;
         PyErr_Fetch(&ptype, &pvalue, &ptraceback);
         PyErr_NormalizeException(&ptype, &pvalue, &ptraceback);
@@ -650,30 +651,32 @@ std::vector<char> call_picklef(const std::vector<char>& fname, int narg) {
     // hoc stack with types double, char*, hoc Vector, and PythonObject
     // callable return must be pickleable.
     setpickle();
-    nb::bytes ps(fname.data(), fname.size());
+    try {
+        nb::bytes ps(fname.data(), fname.size());
 
-    auto callable = nb::borrow<nb::callable>(loads(ps));
-    assert(callable);
+        auto callable = nb::borrow<nb::callable>(loads(ps));
+        assert(callable);
 
-    nb::list args{};
-    for (int i = 0; i < narg; ++i) {
-        nb::object arg = nb::steal(nrnpy_hoc_pop("call_picklef"));
-        args.append(arg);
-    }
-    args.reverse();  // since top of hoc stack was last arg before the for loop.
-    // C API so a Python exception is a null object, not nanobind::python_error.
-    nb::object result = nrnpy_pyCallObject(callable, nb::tuple(args));
-    if (!result) {
-        auto mes = nrnpyerr_str();
-        if (mes.is_valid()) {
-            Fprintf(stderr, fmt::format("{}\n", mes.c_str()).c_str());
-            hoc_execerror("PyObject method call failed:", nullptr);
+        nb::list args{};
+        for (int i = 0; i < narg; ++i) {
+            nb::object arg = nb::steal(nrnpy_hoc_pop("call_picklef"));
+            args.append(arg);
         }
-        if (PyErr_Occurred()) {
-            PyErr_Print();
+        args.reverse();  // since top of hoc stack was last arg before the for loop.
+        // C API so a Python exception is a null object, not nanobind::python_error.
+        nb::object result = nrnpy_pyCallObject(callable, nb::tuple(args));
+        if (result) {
+            return pickle(result.ptr());
         }
+    } catch (nb::python_error& e) {
+        // From loads or dumps. Do not call e.what(), see hocobj_call.
+        e.restore();
     }
-    return pickle(result.ptr());
+    // Any exception of the job, including KeyboardInterrupt and SystemExit, is an error
+    // for the caller. The ParallelContext method that ran the job turns this into a
+    // hoc_execerror that starts with the name of the method.
+    auto mes = nrnpyerr_str(PyExc_BaseException);
+    throw std::runtime_error(mes.is_valid() ? mes.c_str() : "Python exception");
 }
 
 #include "nrnmpi.h"
