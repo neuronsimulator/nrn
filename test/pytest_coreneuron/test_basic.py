@@ -553,6 +553,35 @@ def test_help():
     assert h.__doc__.startswith("\n\nneuron.h\n====")
 
 
+def test_point_process_code_and_file():
+    import pytest
+
+    mt = h.MechanismType(1)
+    for name in ("IClamp", "ExpSyn", "AlphaSynapse"):
+        mt.select(name)
+        pp_cls = getattr(h, name)
+        assert pp_cls.code == mt.code()
+        assert pp_cls.file == mt.file()
+        assert "POINT_PROCESS" in pp_cls.code
+        assert "code" in dir(pp_cls)
+        assert "file" in dir(pp_cls)
+
+    soma = h.Section(name="pp_code_soma")
+    ic = h.IClamp(soma(0.5))
+    assert ic.code == h.IClamp.code
+    assert ic.file == h.IClamp.file
+    assert "code" in dir(ic)
+    assert "file" in dir(ic)
+
+    # Non-point-process HOC objects should not gain .code or .file
+    for obj in (h.Vector(), h.List(), h):
+        with pytest.raises(AttributeError):
+            _ = obj.code
+        with pytest.raises(AttributeError):
+            _ = obj.file
+    del ic, soma
+
+
 if __name__ == "__main__":
     set_quiet(False)
     test_soma()

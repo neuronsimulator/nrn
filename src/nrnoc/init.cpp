@@ -192,6 +192,22 @@ void hoc_reg_nmodl_filename(int mechtype, const char* filename) {
     nrn_nmodl_filename_[mechtype] = filename;
 }
 
+const char* nrn_point_process_nmodl_text(int pointtype) {
+    if (pointtype > 0 && pointsym[pointtype]) {
+        int mechtype = pointsym[pointtype]->subtype;
+        return nrn_nmodl_text_[mechtype] ? nrn_nmodl_text_[mechtype] : "";
+    }
+    return nullptr;
+}
+
+const char* nrn_point_process_nmodl_filename(int pointtype) {
+    if (pointtype > 0 && pointsym[pointtype]) {
+        int mechtype = pointsym[pointtype]->subtype;
+        return nrn_nmodl_filename_[mechtype] ? nrn_nmodl_filename_[mechtype] : "";
+    }
+    return nullptr;
+}
+
 void add_nrn_has_net_event(int mechtype) {
     ++nrn_has_net_event_cnt_;
     nrn_has_net_event_ = (int*) erealloc(nrn_has_net_event_, nrn_has_net_event_cnt_ * sizeof(int));
