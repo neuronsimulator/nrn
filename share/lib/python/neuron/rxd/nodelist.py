@@ -1,5 +1,6 @@
 from .rxdException import RxDException
 from .node import Node
+from copy import copy
 import types
 from collections import abc
 from typing import Union, Callable, Any, Iterable, Iterator
@@ -103,7 +104,8 @@ class NodeList(list):
     @property
     def diff(self) -> list[float]:
         """Returns the diffusion constant of the Node objects in the NodeList as an iterable."""
-        return [node.diff for node in self]
+        # Anisotropic coefficients can be views into the solver's diffusion grid.
+        return [copy(node.d) for node in self]
 
     @diff.setter
     def diff(self, value: Union[float, Iterable[float]]) -> None:
@@ -111,14 +113,14 @@ class NodeList(list):
         if hasattr(value, "__len__"):
             if len(value) == len(self):
                 for node, val in zip(self, value):
-                    node.diff = val
+                    node.d = val
                 return
             else:
                 raise RxDException(
                     "diff must either be a scalar or an iterable of the same length as the NodeList"
                 )
         for node in self:
-            node.diff = value
+            node.d = value
 
     def include_flux(self, *args: Any, **kwargs: Any) -> None:
         for node in self:

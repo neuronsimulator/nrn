@@ -1,3 +1,60 @@
+import numpy
+import pytest
+
+
+def test_nodelist_diff(neuron_nosave_instance):
+    h, rxd, _ = neuron_nosave_instance
+    sec = h.Section()
+    sec.nseg = 3
+    cyt = rxd.Region([sec])
+    species = rxd.Species(cyt, d=1)
+    h.finitialize()
+    nodes = species.nodes
+
+    assert nodes.diff == [1, 1, 1]
+    nodes.diff = 2
+    assert [node.d for node in nodes] == [2, 2, 2]
+    nodes.diff = [1, 2, 3]
+    assert nodes.diff == [1, 2, 3]
+
+    with pytest.raises(rxd.RxDException):
+        nodes.diff = [4, 5]
+    assert nodes.diff == [1, 2, 3]
+
+
+def test_nodelist_diff_3d(neuron_nosave_instance):
+    h, rxd, _ = neuron_nosave_instance
+    sec = h.Section()
+    sec.L = 5
+    sec.diam = 2
+    rxd.set_solve_type(dimension=3)
+    cyt = rxd.Region([sec], dx=0.75)
+    species = rxd.Species(cyt, d=1)
+    h.finitialize()
+    nodes = species.nodes
+
+    nodes[-1:].diff = [(2, 3, 4)]
+    values = nodes.diff
+    assert list(values[0]) == [1, 1, 1]
+    assert list(values[-1]) == [2, 3, 4]
+    values[-1][0] = 5
+    assert list(nodes[-1].d) == [2, 3, 4]
+
+
+def test_nodelist_diff_extracellular(neuron_nosave_instance):
+    h, rxd, _ = neuron_nosave_instance
+    ecs = rxd.Extracellular(-10, -10, -10, 10, 10, 10, dx=10)
+    species = rxd.Species(ecs, d=1)
+    nodes = species.nodes
+
+    with pytest.warns(UserWarning, match="whole extracellular grid"):
+        nodes[:1].diff = 2
+    assert nodes.diff == [2] * len(nodes)
+    with pytest.warns(UserWarning, match="whole extracellular grid"):
+        nodes[:1].diff = [numpy.array([2, 3, 4])]
+    assert list(nodes[-1].d) == [2, 3, 4]
+
+
 def test_only_nodes(neuron_instance):
     """Test to make sure node lists only contain nodes"""
 
@@ -98,3 +155,44 @@ def test_different_regions(neuron_nosave_instance):
     k = rxd.Species([ecs, cyt], name="k", charge=1)
     nd = k.nodes(sec)
     assert abs(nd.x[0] - 0.5) < 1e-12
+
+
+@pytest.mark.filterwarnings("ignore:Changing the diffusion coefficient")
+@pytest.mark.parametrize("access", ["node", "species", "region"])
+@pytest.mark.parametrize("reuse", ["assigned", "returned"])
+def test_extracellular_d_reused_array(neuron_nosave_instance, access, reuse):
+    """An array changed in place and assigned again must reach the solver."""
+    h, rxd, _ = neuron_nosave_instance
+    ecs = rxd.Extracellular(-10, -10, -10, 10, 10, 10, dx=10)
+    species = rxd.Species(ecs, d=0, initial=lambda node: float(node._i == 0))
+    node = species.nodes[0]
+    h.finitialize(-65)
+    target = {"node": node, "species": species, "region": species[ecs]}[access]
+
+    d = numpy.zeros(3)
+    target.d = d
+    if reuse == "returned":
+        d = target.d
+    d[:] = 5
+    target.d = d
+    assert list(node.d) == [5, 5, 5]
+
+    before = node.value
+    h.fadvance()
+    assert node.value < before
+
+
+@pytest.mark.filterwarnings("ignore:Changing the diffusion coefficient")
+def test_extracellular_d_invalid(neuron_nosave_instance):
+    """Invalid coefficients are rejected and leave the previous value in place."""
+    h, rxd, _ = neuron_nosave_instance
+    ecs = rxd.Extracellular(-10, -10, -10, 10, 10, 10, dx=10)
+    species = rxd.Species(ecs, d=1)
+    node = species.nodes[0]
+
+    for value in ([5, 5], [1, 2, 3, 4]):
+        with pytest.raises(rxd.RxDException):
+            node.d = value
+    with pytest.raises(ValueError):
+        node.d = "abc"
+    assert node.d == 1

@@ -749,7 +749,7 @@ class Node3D(Node):
         """Gets the value associated with this Node."""
         sp = self._speciesref()._intracellular_instances[self._r]
         if hasattr(sp, "_dgrid"):
-            return sp._dgrid[self._index]
+            return sp._dgrid[:, self._index]
         return sp._d
 
     @d.setter
@@ -837,21 +837,15 @@ class NodeExtracellular(Node):
     @property
     def d(self):
         """Gets the diffusion rate within the compartment."""
-        return self._speciesref()._d
+        return self._speciesref()._extracellular_instances[self._r].d
 
     @d.setter
     def d(self, value):
         """Sets the diffusion rate within the compartment."""
-        from . import rxd
-
         warnings.warn(
             "Changing the diffusion coefficient for an extracellular node changes diffusion coefficients for the whole extracellular grid."
         )
-        # TODO: Replace zero with Parallel_grids id (here an in insert call)
-        if hasattr(value, "__len__"):
-            set_diffusion(0, self._grid_id, numpy.array(value, dtype=float), 1)
-        else:
-            set_diffusion(0, self._grid_id, numpy.repeat(float(value), 3), 1)
+        self._speciesref()._extracellular_instances[self._r].d = value
 
     @property
     def value(self):
