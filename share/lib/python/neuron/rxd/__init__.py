@@ -1,4 +1,4 @@
-from .rxdException import RxDException
+from .rxdException import RxDException, RxDWarning
 
 from . import rxd, constants, export
 from .species import Species, Parameter, State

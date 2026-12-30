@@ -1,4 +1,4 @@
-from .rxdException import RxDException
+from .rxdException import RxDException, RxDWarning
 import weakref
 from . import species, rxdmath, rxd, initializer
 from .rangevar import RangeVar
@@ -244,7 +244,8 @@ class Rate(GeneralizedReaction):
                         self,
                         [r._name for r in self._regions],
                         [r._name for r in self._species()._regions],
-                    )
+                    ),
+                    RxDWarning,
                 )
 
         # Note: This finds the sections where the all involved species exists

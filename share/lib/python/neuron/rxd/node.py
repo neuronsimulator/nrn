@@ -4,7 +4,7 @@ from . import region, constants, species
 from . import rxdsection, rxdmath
 import numpy
 import weakref
-from .rxdException import RxDException
+from .rxdException import RxDException, RxDWarning
 import warnings
 import ctypes
 from typing import Any
@@ -344,7 +344,8 @@ class Node(object):
         elif len(args) == 1 and isinstance(args[0], Callable):
             source = args[0]
             warnings.warn(
-                "Adding a python callback may slow down execution. Consider using a Rate and Parameter."
+                "Adding a python callback may slow down execution. Consider using a Rate and Parameter.",
+                RxDWarning,
             )
         elif len(args) == 2:
             try:
@@ -845,7 +846,8 @@ class NodeExtracellular(Node):
         from . import rxd
 
         warnings.warn(
-            "Changing the diffusion coefficient for an extracellular node changes diffusion coefficients for the whole extracellular grid."
+            "Changing the diffusion coefficient for an extracellular node changes diffusion coefficients for the whole extracellular grid.",
+            RxDWarning,
         )
         # TODO: Replace zero with Parallel_grids id (here an in insert call)
         if hasattr(value, "__len__"):

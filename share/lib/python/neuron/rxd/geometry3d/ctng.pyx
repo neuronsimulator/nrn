@@ -5,7 +5,7 @@ import itertools
 cimport numpy
 from numpy import linalg
 cimport cython
-from neuron.rxd.rxdException import RxDException
+from neuron.rxd.rxdException import RxDException, RxDWarning
 import neuron
 
 
@@ -354,7 +354,7 @@ cdef tuple _process_regular_source(object source, double dx, dict soma_secs, dic
                 soma_segment_dict.update(new_objects)
             else:
                 import warnings
-                warnings.warn('soma stack ignored; using centroid instead')
+                warnings.warn('soma stack ignored; using centroid instead', RxDWarning)
                 branches.append(sec)
                 parent_sec_name.append(None)
         else:

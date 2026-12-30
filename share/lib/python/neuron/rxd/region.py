@@ -1,4 +1,4 @@
-from .rxdException import RxDException
+from .rxdException import RxDException, RxDWarning
 from neuron import h
 from typing import Optional, Any, Union
 
@@ -479,7 +479,8 @@ class Extracellular:
             alpha = State(**params)
             ecs_alpha = None
             warnings.warn(
-                "Dynamic changes to the volume fraction does not change the concentrations of species already in the region."
+                "Dynamic changes to the volume fraction does not change the concentrations of species already in the region.",
+                RxDWarning,
             )
         elif hasattr(volume_fraction, "_extracellular_regions") or hasattr(
             volume_fraction, "_extracellular"
@@ -508,7 +509,8 @@ class Extracellular:
                 alpha = volume_fraction
                 ecs_alpha = None
                 warnings.warn(
-                    "Dynamic changes to the volume fraction does not change the concentrations of species already in the region."
+                    "Dynamic changes to the volume fraction does not change the concentrations of species already in the region.",
+                    RxDWarning,
                 )
 
         elif callable(volume_fraction):
@@ -881,7 +883,8 @@ class Region(object):
             self._secs = [secs]
         if not secs:
             warnings.warn(
-                "Warning: No sections. Region 'secs' should be a list of NEURON sections."
+                "Warning: No sections. Region 'secs' should be a list of NEURON sections.",
+                RxDWarning,
             )
         from nrn import Section
 
@@ -935,7 +938,8 @@ class Region(object):
                 and self.geometry._surface_fraction == 0
             ):
                 warnings.warn(
-                    f'{self.name} is in the "i" region with a surface_fraction of 0 and will not have currents added'
+                    f'{self.name} is in the "i" region with a surface_fraction of 0 and will not have currents added',
+                    RxDWarning,
                 )
         else:
             raise RxDException("Cannot set nrn_region now; model already instantiated")

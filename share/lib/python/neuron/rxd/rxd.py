@@ -7,7 +7,7 @@ import numpy
 import ctypes
 import atexit
 from . import options
-from .rxdException import RxDException
+from .rxdException import RxDException, RxDWarning
 from .._windows_cxx import (
     MSVC_CXX_MISSING,
     _apply_vc_env,
@@ -1456,7 +1456,8 @@ def _compile_reactions():
                     s = r._species()
                     if s._id in creg._params_ids:
                         warn(
-                            f"Parameters values are fixed, {r!r} will not change the value of {s!r}"
+                            f"Parameters values are fixed, {r!r} will not change the value of {s!r}",
+                            RxDWarning,
                         )
                         continue
                     species_id = creg._species_ids[s._id]
@@ -1467,7 +1468,8 @@ def _compile_reactions():
                                 rate_str = localize_index(creg, r._rate[reg()][0])
                             except KeyError:
                                 warn(
-                                    f"Species not on the region specified, {r!r} will be ignored.\n"
+                                    f"Species not on the region specified, {r!r} will be ignored.\n",
+                                    RxDWarning,
                                 )
                                 continue
                             operator = (
@@ -1484,7 +1486,8 @@ def _compile_reactions():
                             break
                     except KeyError:
                         warn(
-                            f"Species not on the region specified, {r!r} will be ignored.\n"
+                            f"Species not on the region specified, {r!r} will be ignored.\n",
+                            RxDWarning,
                         )
                         continue
 
@@ -1528,7 +1531,8 @@ def _compile_reactions():
                             rate_str = localize_index(creg, r._rate[reg()][0])
                         except KeyError:
                             warn(
-                                f"Species not on the region specified, {r!r} will be ignored.\n"
+                                f"Species not on the region specified, {r!r} will be ignored.\n",
+                                RxDWarning,
                             )
                             continue
                         fxn_string += f"\n\trate = {rate_str};"

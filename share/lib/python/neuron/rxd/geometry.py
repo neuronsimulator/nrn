@@ -2,7 +2,7 @@
 import warnings
 import numpy
 from neuron import h, nrn
-from .rxdException import RxDException
+from .rxdException import RxDException, RxDWarning
 from itertools import groupby
 from typing import Union, Callable
 
@@ -417,7 +417,7 @@ class ScalableBorder(RxDGeometry):
 class ConstantArea(RxDGeometry):
     def __init__(self, area=1, perim=1, on_cell_surface=False):
         # TODO: fix this
-        warnings.warn("ConstantArea probably not right")
+        warnings.warn("ConstantArea probably not right", RxDWarning)
         self.volumes1d = constant_function(area)
         self.surface_areas1d = (
             _always_0 if not on_cell_surface else constant_function(area)
