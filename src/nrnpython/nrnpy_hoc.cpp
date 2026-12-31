@@ -72,6 +72,8 @@ extern NRN_DLLSYM int section_object_seen;
 extern NRN_DLLSYM Symbol* nrn_child_sym;
 extern int nrn_secref_nchild(Section*);
 extern bool nrn_sectionref_is_parent_sym(const Symbol*);
+extern const char* nrn_point_process_nmodl_text(int pointtype);
+extern const char* nrn_point_process_nmodl_filename(int pointtype);
 static void pyobject_in_objptr(Object**, PyObject*);
 static double nrnpy_call_func_(Object*, double);
 static int nrnpy_call_obj_method_(Object*, const char*, Object*);
@@ -1129,6 +1131,16 @@ PyObject* toplevel_get(PyObject* subself, const char* n) {
 }
 
 // Returns a new reference.
+static int point_process_pointtype(const PyHocObject* self) {
+    cTemplate* ct = nullptr;
+    if (self->type_ == PyHoc::HocObject && self->ho_) {
+        ct = self->ho_->ctemplate;
+    } else if (self->type_ == PyHoc::HocFunction && self->sym_ && self->sym_->type == TEMPLATE) {
+        ct = self->sym_->u.ctemplate;
+    }
+    return (ct && ct->is_point_ > 0) ? ct->is_point_ : 0;
+}
+
 static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
     // TODO: This function needs refactoring; there are too many exit points
     PyHocObject* self = (PyHocObject*) subself;
@@ -1189,6 +1201,9 @@ static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
             } else if (is_obj_type(self->ho_, "RangeVarPlot") ||
                        is_obj_type(self->ho_, "PlotShape")) {
                 PyDict_SetItemString(dict.ptr(), "plot", Py_None);
+            } else if (point_process_pointtype(self) > 0) {
+                PyDict_SetItemString(dict.ptr(), "code", Py_None);
+                PyDict_SetItemString(dict.ptr(), "file", Py_None);
             }
             return dict.release().ptr();
         } else if (strncmp(n, "_ref_", 5) == 0) {
@@ -1246,6 +1261,16 @@ static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
             return PyObject_CallFunctionObjArgs(rvp_plot, (PyObject*) self, nullptr);
         } else if (is_obj_type(self->ho_, "PlotShape") && strcmp(n, "plot") == 0) {
             return PyObject_CallFunctionObjArgs(plotshape_plot, (PyObject*) self, nullptr);
+        } else if (strcmp(n, "code") == 0 || strcmp(n, "file") == 0) {
+            int pt = point_process_pointtype(self);
+            if (pt > 0) {
+                const char* txt = (strcmp(n, "code") == 0) ? nrn_point_process_nmodl_text(pt)
+                                                           : nrn_point_process_nmodl_filename(pt);
+                if (txt) {
+                    return PyUnicode_FromString(txt);
+                }
+            }
+            return PyObject_GenericGetAttr((PyObject*) subself, pyname);
         } else if (strcmp(n, "__doc__") == 0) {
             if (setup_doc_system()) {
                 nb::object docobj;
