@@ -2298,6 +2298,9 @@ static double v_meansqerr(void* v1) {
 static double v_dot(void* v1) {
     Vect* x = (Vect*) v1;
     Vect* y = vector_arg(1);
+    if (x->size() > y->size()) {
+        hoc_execerror("Vector", "Vector argument to .dot() too small\n");
+    }
     return std::inner_product(x->begin(), x->end(), y->begin(), 0.);
 }
 

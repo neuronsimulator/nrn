@@ -6597,8 +6597,9 @@ Vector
 
         Description:
             Return the dot (inner) product of ``vec`` and ``vec1``. 
+            It is an error if ``vec1`` has fewer elements than ``vec``. Extra elements of ``vec1`` are ignored.
 
-            Equivalent to ``np.dot(vec, vec1)``.
+            Equivalent to ``np.dot(vec, vec1)`` when the sizes are equal.
 
     .. tab:: HOC
 
@@ -6611,6 +6612,7 @@ Vector
 
         Description:
             Return the dot (inner) product of ``vec`` and ``vec1``. 
+            It is an error if ``vec1`` has fewer elements than ``vec``. Extra elements of ``vec1`` are ignored.
 
     .. tab:: MATLAB
 
@@ -6623,6 +6625,7 @@ Vector
 
         Description:
             Return the dot (inner) product of ``vec`` and ``vec1``. 
+            It is an error if ``vec1`` has fewer elements than ``vec``. Extra elements of ``vec1`` are ignored.
 
 ----
 
