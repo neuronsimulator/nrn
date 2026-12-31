@@ -178,6 +178,7 @@ NRN_DLLSYM bool nrn_symbol_object_set(Symbol* sym, Object* obj);
 NRN_DLLSYM const char* nrn_symbol_str_get(const Symbol* sym);
 NRN_DLLSYM bool nrn_symbol_str_set(Symbol* sym, const char* value);
 NRN_DLLSYM bool nrn_symbol_is_array(const Symbol* sym);
+NRN_DLLSYM bool nrn_symbol_is_public(const Symbol* sym);
 NRN_DLLSYM void nrn_double_push(double val);
 NRN_DLLSYM double nrn_double_pop(void);
 NRN_DLLSYM void nrn_double_ptr_push(double* addr);

@@ -1146,6 +1146,11 @@ bool nrn_symbol_is_array(const Symbol* sym) {
     return sym->arayinfo != nullptr;
 }
 
+bool nrn_symbol_is_public(const Symbol* sym) {
+    // 0 is private and 2 is `external`, a link to a top-level symbol.
+    return sym && sym->cpublic == 1;
+}
+
 void nrn_symbol_push(Symbol* sym) {
     hoc_pushpx(sym->u.pval);
 }
