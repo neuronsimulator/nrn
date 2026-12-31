@@ -575,7 +575,8 @@ Node::~Node() {
 
 // Nonzero while a section's nodes are freed or allocated. Both can run code (a
 // Python finalizer, a mechanism's init), and nrn_double_handle_new gives it NULL
-// for every node: pnode has gaps, and a child's 0 end can be a freed node.
+// for every node: pnode can have gaps (while a section is deleted, or while a
+// mechanism's init runs as nseg grows).
 int nrn_nodes_changing{};
 namespace {
 struct NodesChanging {
@@ -649,7 +650,7 @@ static Node* node_clone(Node* nd1) {
     return nd2;
 }
 
-static void node_realloc(Section* sec, short nseg) {
+static Node** node_realloc(Section* sec, short nseg) {
     Node **pn1, **pn2;
     int n1, n2, i1, i2;
     double x;
@@ -712,43 +713,40 @@ printf("i.e. x1=%g in the range %g to %g\n", x1, x2-1./n2, x2);
         }
         /* Some of the pn1 were not used */
     }
-    node_destruct(pn1, n1 + 1);
     for (i2 = 0; i2 < nseg; ++i2) {
         pn2[i2]->sec_node_index_ = i2;
+        pn2[i2]->sec = sec;
     }
 #if EXTRACELLULAR
     if (sec->pnode[sec->nnode - 1]->extnode) {
         extcell_2d_alloc(sec);
     }
 #endif
+    return pn1;
 }
 
 #endif
 
 /* allocate node vectors for a section list */
-void node_alloc(Section* sec, short nseg) {
+// Gives the section nseg new nodes and returns the array of its old ones (null
+// entries were reused), for the caller to free with node_destruct when it is done
+// with the section: freeing a node can run Python, which can change the section.
+Node** node_alloc(Section* sec, short nseg) {
     NodesChanging const changing;
-    int i;
 #if KEEP_NSEG_PARM
-    if (keep_nseg_parm_ && (nseg > 0) && sec->pnode) {
-        node_realloc(sec, nseg);
-    } else
-#endif
-    {
-        node_free(sec);
-        if (nseg == 0) {
-            return;
-        }
-        sec->pnode = new Node* [nseg] {};
-        sec->nnode = nseg;
-        for (i = 0; i < nseg; ++i) {
-            sec->pnode[i] = new Node{};
-            sec->pnode[i]->sec_node_index_ = i;
-        }
+    if (keep_nseg_parm_ && sec->pnode) {
+        return node_realloc(sec, nseg);
     }
-    for (i = 0; i < nseg; ++i) {
+#endif
+    Node** const old_nodes = sec->pnode;
+    sec->pnode = new Node* [nseg] {};
+    sec->nnode = nseg;
+    for (int i = 0; i < nseg; ++i) {
+        sec->pnode[i] = new Node{};
+        sec->pnode[i]->sec_node_index_ = i;
         sec->pnode[i]->sec = sec;
     }
+    return old_nodes;
 }
 
 void section_order(void) /* create a section order consistent */
