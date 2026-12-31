@@ -371,6 +371,10 @@ def _bind_mech_func(mech_obj, name, full_name):
         # crossings under this lock; an atomic call would make them one.
         with HOC_LOCK:
             setdata(mech_obj._x, sec=seg._sec)
+            # A gc pass on the way there can have moved mech_obj to another x.
+            while mech_obj._seen != _storage_changes[0]:
+                mech_obj._check_valid()
+                setdata(mech_obj._x, sec=seg._sec)
             fn = getattr(n, full_name)
             return fn(*args, sec=seg._sec)
 

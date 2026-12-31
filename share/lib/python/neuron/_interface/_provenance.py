@@ -1,2 +1,2 @@
 """Exported from myneuron by scripts/export_to_nrn.py; do not edit here."""
-SOURCE_COMMIT = "d87e99f3eeb0e302780317ce745b4d084f360bb8"
+SOURCE_COMMIT = "b6ec4122d37a27a3831e447b28a31ee7051d67c6"
