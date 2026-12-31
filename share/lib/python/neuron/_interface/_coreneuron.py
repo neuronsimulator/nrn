@@ -5,8 +5,9 @@ nrncore_psolve() for its argument string. Both go through function pointers
 that NEURON's Python module sets (nrnpy_hoc.cpp); while they are NULL,
 coreneuron.enable = True is silently ignored and NEURON simulates the model
 itself. As NEURON's, the hooks read the "neuron.coreneuron" module only if it
-has been imported, and print a Python error instead of raising it (the core
-just sees CoreNEURON as disabled). A pointer someone else set is left alone.
+has been imported, and print a Python error instead of raising it (if
+enable raises, pc.psolve simulates nothing and returns -1). A pointer someone
+else set is left alone.
 """
 
 import ctypes

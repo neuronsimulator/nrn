@@ -343,6 +343,7 @@ READ_ONLY_FUNCTIONS = frozenset(
         "z3d",
         "arc3d",
         "diam3d",
+        "spine3d",
     }
 )
 # By HOC class name: Vector and List are built-in, and cannot be redefined.
@@ -588,7 +589,7 @@ def _push_args(args, state):
       temp_strs — ctypes string objects that must stay alive until the call completes.
       seg_sec   — Section extracted from any Segment argument (for section-context
                   calls); None if no Segment was in args.
-    *state*, a list the caller made before the call, becomes
+    *state*, a fresh `[0]` the caller made before the call, becomes
     [count, descriptors]: ``_pop_args(state)`` pops the arguments still on the
     stack (before the call, or restored by a failed nothrow call), releasing
     their object references. Never call it after a successful call: the callee
@@ -602,27 +603,31 @@ def _push_args(args, state):
     # count in *state* rises right before each push, as in pass 2 below, so
     # the caller's ``_pop_args(state)`` rolls back whatever was pushed.
     n = len(args)
-    if n == 1 and (a0 := args[0]).__class__ in (float, int):
-        v0 = float(a0)
-        state[:] = [0, _DOUBLE_DESCS[1]]
+    if n == 1 and (type(args[0]) is float or type(args[0]) is int):
+        v0 = float(args[0])
+        state.append(_DOUBLE_DESCS[1])
         try:
             state[0] = 1
             _nrn_double_push(v0)
         except BaseException:
             _pop_args(state)
             raise
-        return [], None
+        return (), None
     if n > _MAX_ARGS:
         raise RuntimeError(
             "hocobj_call error: hoc_execerror: Stack too deep. "
             "Increase with -NSTACK stacksize option"
         )
+    have_int = False
     for arg in args:
-        if type(arg) is not float and type(arg) is not int:
-            break
+        if type(arg) is not float:
+            if type(arg) is not int:
+                break
+            have_int = True
     else:
-        values = [float(arg) for arg in args]
-        state[:] = [0, _DOUBLE_DESCS[n] if n < 8 else (("double", None),) * n]
+        # Exact floats are already validated. Convert every int before pushing.
+        values = [float(arg) for arg in args] if have_int else args
+        state.append(_DOUBLE_DESCS[n] if n < 8 else (("double", None),) * n)
         try:
             for value in values:
                 state[0] += 1
@@ -630,7 +635,7 @@ def _push_args(args, state):
         except BaseException:
             _pop_args(state)
             raise
-        return [], None
+        return (), None
 
     temp_strs = []
     seg_sec = None

@@ -51,7 +51,6 @@ from .api import (
     _as_double,
     _nrn_property_element_ptr,
     _nrn_rangevar_handle_str,
-    _nrn_symbol_is_array,
     symbol_array_dims,
     _PACKAGE,
 )
@@ -148,22 +147,12 @@ def _subscripts(idx):
 def _flat_index(indices, dims):
     """Position of the element at *indices* in HOC's row-major storage of an
     array of shape *dims*."""
+    if len(dims) == 1:
+        return indices[0]
     flat = 0
     for i, d in zip(indices, dims):
         flat = flat * d + i
     return flat
-
-
-def _sequence_index(idx, size, type_message):
-    """As _array_index, but a negative index counts from the end.
-
-    For a range variable array (``seg.xg[-1]``), which NEURON indexes as a
-    Python sequence.
-    """
-    i = _as_index(idx, type_message)
-    if i < 0:
-        i += size
-    return i if 0 <= i < size else None
 
 
 _UNKNOWN_ADDRESS = object()
@@ -463,18 +452,19 @@ class NrnRangeVarRef(NrnRef):
     def _element(self, idx):
         # NEURON's element pointer indexes relative to itself:
         # seg._ref_xg[0][1] is xg[1], and seg._ref_xg[1][-1] is xg[0].
-        offset = _as_index(idx, "indices must be integers, not {}")
         name = self._name.decode("utf-8")
         length = _PACKAGE.sections._get_symbol_info(name)[3]
-        if not 0 <= self._index + offset < length:
+        if not 0 <= self._index + idx < length:
             raise IndexError(
                 f"{name}[{self._index}] next_array_element({idx}): out of range"
             )
-        return offset
+        return idx
 
     # A gc pass (any Python call may run one) can free or move storage: the
     # count is compared last, with nothing between it and the access.
     def __getitem__(self, idx):
+        if type(idx) is not int:  # __index__ can delete this node
+            idx = _as_index(idx, "indices must be integers, not {}")
         if self._index is not None:
             offset, at = self._element(idx), _STALE
             while at[0] != _storage_changes[0]:
@@ -488,8 +478,11 @@ class NrnRangeVarRef(NrnRef):
         return at[1].value
 
     def __setitem__(self, idx, value):
-        if value.__class__ is not float and value.__class__ is not int:
-            value = _as_double(value)  # user code may run: before the checks
+        if type(idx) is not int:
+            idx = _as_index(idx, "indices must be integers, not {}")
+        if type(value) is not float and type(value) is not int:
+            self[idx]  # NEURON checks before it calls __float__
+            value = _as_double(value)  # user code may run: before the access
         if self._index is not None:
             offset, at = self._element(idx), _STALE
             while at[0] != _storage_changes[0]:
@@ -542,6 +535,8 @@ class _NodeRangeVarRef(NrnRangeVarRef):
             raise RuntimeError(err.value.decode("utf-8", "replace"))
 
     def _access(self, idx, *value):
+        if type(idx) is not int:
+            idx = _as_index(idx, "indices must be integers, not {}")
         seg = self._segment(ValueError, "Invalid data_handle")
         name = self._name.decode("utf-8")
         try:
@@ -558,7 +553,12 @@ class _NodeRangeVarRef(NrnRangeVarRef):
         return self._access(idx)
 
     def __setitem__(self, idx, value):
-        self._access(idx, _as_double(value))
+        if type(idx) is not int:
+            idx = _as_index(idx, "indices must be integers, not {}")
+        if type(value) is not float and type(value) is not int:
+            self[idx]  # NEURON checks before it calls __float__
+            value = _as_double(value)
+        self._access(idx, value)
 
 
 class NrnRangeArrayRef(NrnRef):
@@ -584,8 +584,11 @@ class NrnRangeArrayRef(NrnRef):
         return _symbol_info(self._name.encode("utf-8"))[3]
 
     def _resolve(self, idx):
-        i = _sequence_index(idx, len(self), "indices must be integers, not {}")
-        if i is None:
+        i = _as_index(idx, "indices must be integers, not {}")
+        size = len(self)  # after any __index__ callback
+        if i < 0:
+            i += size
+        if not 0 <= i < size:
             raise IndexError(self._name)
         return i
 
@@ -715,7 +718,7 @@ class NrnObjectPropertyRef(_ObjectMemberRef):
         return _property_array_get_checked(obj._obj, self._name, int(self._idx))
 
     def _set(self, value):
-        if value.__class__ is not float and value.__class__ is not int:
+        if type(value) is not float and type(value) is not int:
             value = _as_double(value)  # user code may run: before the checks
         obj = self._owner()
         if self._idx is None:
@@ -885,14 +888,13 @@ def _double_array_data(name, dims):
     Looked up on every access: redeclaring the array reallocates it.
     """
     sym = _top_level_symbol(name.encode("utf-8"))
-    if not sym or not _nrn_symbol_is_array(sym):
-        raise TypeError(f"'{name}' is no longer an array")
     current = symbol_array_dims(sym)
+    if not current:
+        raise TypeError(f"'{name}' is no longer an array")
     if current != dims:
         raise TypeError(f"'{name}' was redeclared with dimensions {current}")
     data = _nrn_symbol_dataptr(sym)
-    address = ctypes.cast(data, ctypes.c_void_p).value
-    if not address:
+    if not data:
         raise RuntimeError(f"no data pointer for HOC array '{name}'")
     return data
 

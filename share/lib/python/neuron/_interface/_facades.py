@@ -11,6 +11,9 @@ import sys
 import types
 from importlib.machinery import ModuleSpec
 
+from .api import HOC_LOCK, _nrn_double_ptr_pop_address, _nrn_stack_type
+from .nrnref import NrnArrayPropertyRef, NrnRangeArrayRef, NrnRef
+
 _NAMES = ("hoc", "nrn", "_neuron_section")
 
 
@@ -148,11 +151,6 @@ def _ref_address(ref):
     rxd's C code takes plain double pointers; it gets them from references such
     as h._ref_t and seg._ref_v through this, as from NEURON's hoc module.
     """
-    import ctypes
-
-    from .api import HOC_LOCK, _nrn_double_ptr_pop, _nrn_stack_type
-    from .nrnref import NrnArrayPropertyRef, NrnRangeArrayRef, NrnRef
-
     if not isinstance(ref, NrnRef) or isinstance(
         ref, (NrnArrayPropertyRef, NrnRangeArrayRef)
     ):
@@ -167,7 +165,7 @@ def _ref_address(ref):
         if _nrn_stack_type() != _STACK_IS_POINTER:
             ref._pop()
             raise TypeError("not a reference to a number")
-        address = ctypes.cast(_nrn_double_ptr_pop(), ctypes.c_void_p).value
+        address = _nrn_double_ptr_pop_address()
     if not address:
         raise ValueError("the reference is no longer valid")
     return address

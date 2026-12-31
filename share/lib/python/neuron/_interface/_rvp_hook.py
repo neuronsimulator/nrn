@@ -14,7 +14,7 @@ error in the converter is printed, and the object is plotted unconverted.
 import ctypes
 import traceback
 
-# Set by the neuron package (rxd's _nrnpy_rvp_pyobj_callback).
+# Set by the neuron package (its _nrnpy_rvp_pyobj_callback).
 _converter = None
 
 # Keep the callback alive for as long as the core can call it.

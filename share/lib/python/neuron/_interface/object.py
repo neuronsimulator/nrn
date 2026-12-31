@@ -25,7 +25,6 @@ from .api import (
     libnrniv,
     hoc_locked,
     _C_INTS,
-    _C_INT_0,
     _ERR_BUF,
     _ERR_BUFS,
     _ERR_BUF_SIZE,
@@ -56,7 +55,6 @@ from .api import (
     _nrn_section_ref,
     _nrn_section_unref,
     _nrn_sectionlist_data,
-    _nrn_sectionlist_iterator_done,
     _nrn_sectionlist_iterator_free,
     _nrn_sectionlist_iterator_new,
     _nrn_sectionlist_iterator_next,
@@ -66,6 +64,7 @@ from .api import (
     _nrn_symbol_name,
     _nrn_vector_capacity,
     _nrn_vector_data,
+    _nrn_vector_data_address,
     _nrn_vector_change_counter as _VEC_CHANGES,
     _vector_changes_view,
     _MEMVIEW_FROM_MEMORY,
@@ -322,9 +321,12 @@ def _construct_hoc_object(wrapper, class_name, args, sec=None):
     result = ctypes.c_void_p()
     is_template = True  # an unknown class may run HOC too
     try:
-        temp_strs, seg_sec = _utils._push_args(args_for_push, pushed)
-        # A Segment arg's section wins over sec=: the arg is pushed after it.
-        use_sec = seg_sec if seg_sec is not None else sec
+        use_sec = sec
+        if args_for_push:
+            temp_strs, seg_sec = _utils._push_args(args_for_push, pushed)
+            # A Segment's section wins over sec=, as it is pushed last.
+            if seg_sec is not None:
+                use_sec = seg_sec
         if use_sec is not None:
             pushed_sec = [use_sec._sec]
             _nrn_section_push(pushed_sec[0])
@@ -446,6 +448,8 @@ class _MethodPlan:
 def _special_method(cls, name):
     """What method_func does for a method that takes more than pushed
     arguments, or None: decided once per plan, not per call."""
+    if cls == "Vector" and name == "size":
+        return "size"
     if name in _PC_RAW_ARG_METHODS and cls == "ParallelContext":
         # NEURON's py_allgather/py_gather/py_broadcast read the raw Python
         # argument, so 5 stays an int; pass it as a PythonObject instead of a
@@ -491,7 +495,7 @@ def _get_scalar(self, plan):
 
 
 def _set_scalar(self, plan, val):
-    if val.__class__ is not float and val.__class__ is not int:
+    if type(val) is not float and type(val) is not int:
         # User code in the conversion may delete the section: convert, then
         # check.
         val = _to_double(val, TypeError)
@@ -510,6 +514,19 @@ def method_func(bound, /, *args, sec=_NO_SEC, **kwargs):
     elif sec is None:
         raise TypeError("sec is not a Section")
     self, plan = bound._self, bound._plan
+    # v_size and vector_capacity both read Vect::size(), even with spare
+    # buffer space. Like Vector.__len__, this single read has no HOC state.
+    # Leave arguments, return hints and pending work to normal dispatch.
+    if (
+        plan.special == "size"
+        and not args
+        and sec is None
+        and not _hoc_return_type_code.value
+        and _PACKAGE._pending_callback_exc is None
+        and _PACKAGE._praxis_saved_stoprun[0] is None
+        and not _AFTER_HOC
+    ):
+        return _nrn_vector_capacity(self._obj)
     # hoc_locked, inline: its frame cost ~0.2 us a call.
     with HOC_LOCK:
         depth = _HOC_DEPTH[0]  # set and restored as in nrn_func
@@ -659,27 +676,15 @@ class _VectorMethod(_BoundMethod):
         return self._self.__array_interface__
 
 
-# FuncWrapper.__init__ through the slot descriptors (as a bound method's).
-_NEW_BM = object.__new__
-_BM_SELF, _BM_PLAN = _BoundMethod._self.__set__, _BoundMethod._plan.__set__
-_BM_NAME, _BM_DOC = FuncWrapper._name.__set__, FuncWrapper._doc.__set__
-_BM_DKEY, _BM_FDOC, _BM_KEY = (
-    FuncWrapper._doc_key.__set__,
-    FuncWrapper._fallback_doc.__set__,
-    FuncWrapper._key.__set__,
-)
-
-
 def _bound_method(self, plan):
-    """The callable ``obj.name`` is: *plan*'s call bound to *self*."""
-    bound = _NEW_BM(plan.bound_cls)
-    _BM_SELF(bound, self)
-    _BM_PLAN(bound, plan)
-    _BM_NAME(bound, plan.qualified)
-    _BM_DOC(bound, None)
-    _BM_DKEY(bound, plan.doc_key)
-    _BM_FDOC(bound, plan.doc)
-    _BM_KEY(bound, None)
+    """Bind a fresh callable without caching a reference to its owner."""
+    bound = object.__new__(plan.bound_cls)
+    bound._self = self
+    bound._plan = plan
+    bound._name = plan.qualified
+    bound._doc = bound._key = None
+    bound._doc_key = plan.doc_key
+    bound._fallback_doc = plan.doc
     if plan.pc_python:
         from .parallel import python_method
 
@@ -1207,6 +1212,8 @@ class Object(metaclass=_HocClassMeta):
                 f"Hoc pointer error, {name} is not a hoc variable or range "
                 "variable or strdef"
             )
+        if idx is not None:
+            idx = operator.index(idx)  # kept by the reference; can run Python
         self._check_located()
         name_encoded = name.encode("utf-8")
         sym = _nrn_method_symbol(self._obj, name_encoded)
@@ -1277,6 +1284,8 @@ class Object(metaclass=_HocClassMeta):
         # `del` is a valid HOC field name (IClamp.del, AlphaSynapse.del)
         # but a Python keyword; expose it as `delay` in dir() and dispatch.
         methods = set(self._methods)
+        if _api._nrn_symbol_is_public is not None and self._obj:
+            methods = {name for name in methods if self._is_public(name)}
         if "del" in methods:
             methods.discard("del")
             methods.add("delay")
@@ -1297,6 +1306,11 @@ class Object(metaclass=_HocClassMeta):
                     methods.add(name)
         methods.update(name for name in dir(type(self)) if name.startswith("__"))
         return sorted(methods)
+
+    def _is_public(self, name):
+        """Whether *name*, a HOC member, is one NEURON's dir() lists."""
+        sym = _nrn_method_symbol(self._obj, name.encode("utf-8"))
+        return _api._nrn_symbol_is_public(sym)
 
     def _get_segment(self):
         """The Segment this point process is in, or None if it is in none."""
@@ -1785,17 +1799,18 @@ def _write_hoc_template_var(owner, name, value, idx=None):
 # HOC's lexer reads a backslash and one of b, f, n, r, t in a string literal as
 # that control character, and a backslash and any other character as the
 # character; a raw newline ends the literal with an error.
-_HOC_STRING_ESCAPES = str.maketrans(
-    {
-        "\\": "\\\\",
-        '"': '\\"',
-        "\n": "\\n",
-        "\r": "\\r",
-        "\t": "\\t",
-        "\b": "\\b",
-        "\f": "\\f",
-    }
-)
+def _escape_hoc_string(value):
+    # Escape the input backslashes first. str.replace works in bulk even for
+    # Unicode and multi-character replacements.
+    return (
+        str.replace(value, "\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+        .replace("\b", "\\b")
+        .replace("\f", "\\f")
+    )
 
 
 def _read_hoc_template_string(owner, name):
@@ -1810,7 +1825,7 @@ def _write_hoc_template_string(owner, name, value):
         raise TypeError(f"argument must be str, not {type(value).__name__}")
     if "\x00" in value:
         raise ValueError("embedded null character")
-    literal = value.translate(_HOC_STRING_ESCAPES)
+    literal = _escape_hoc_string(value)
     _in_object_scope(owner, f'{name} = "{literal}"')
 
 
@@ -2085,9 +2100,13 @@ class List(Object):
         return int(self.count())
 
     def __getitem__(self, i):
+        # Resolve an index that can run Python before asking HOC for the size.
+        if type(i) is not int and hasattr(type(i), "__index__"):
+            i = operator.index(i)
+        size = len(self)
         if i < 0:
-            i += len(self)
-        if i < 0 or i >= len(self):
+            i += size
+        if i < 0 or i >= size:
             raise IndexError("List index out of range")
         return self.object(i)
 
@@ -2102,6 +2121,36 @@ def _double_buffer(obj):
     return view if view.ndim == 1 and view.format in ("d", "<d") else None
 
 
+def _numpy_doubles(seq):
+    """A detached array of doubles for a plain 1-D real numpy array.
+
+    Numpy can drop the GIL during a cast. Leave views (a Vector's own
+    as_numpy(), for example) on their existing path. Keep the scalar
+    conversion rules of subclasses, object arrays and wider floats.
+    """
+    np = sys.modules.get("numpy")
+    if (
+        type(seq) is not getattr(np, "ndarray", None)
+        or seq.size < 64  # small arrays cost more to cast than to iterate
+        or seq.ndim != 1
+        or not seq.flags.owndata
+        or seq.dtype.kind not in "biuf"
+        or seq.itemsize > 8
+    ):
+        return None
+    if seq.dtype.kind == "f" and seq.itemsize < 8:
+        # As in scalar conversion, a signaling NaN is data even under
+        # numpy.seterr(invalid="raise").
+        with np.errstate(invalid="ignore"):
+            seq = seq.astype("d", order="C")
+    else:
+        # frombytes below detaches an already contiguous double array.
+        seq = seq.astype("d", order="C", copy=False)
+    values = array.array("d")
+    values.frombytes(memoryview(seq).cast("B"))
+    return values
+
+
 def _vector_values(seq):
     """Return *seq* as an array of doubles, with NEURON's error for a non-number."""
     if isinstance(seq, (list, tuple)):
@@ -2110,6 +2159,8 @@ def _vector_values(seq):
         values = array.array("d")
         # cast needs contiguous items; a stride (a[::2]) takes one more copy.
         values.frombytes(view.cast("B") if view.c_contiguous else view.tobytes())
+        return values
+    elif (values := _numpy_doubles(seq)) is not None:
         return values
     elif isinstance(seq, collections.abc.Iterator) and _PySequence_Check(seq):
         values = [seq[i] for i in range(len(seq))]
@@ -2143,11 +2194,30 @@ def _unreadable_vector_source(value):
     return False
 
 
-def _copy_into_vector(vec, values):
+# ctypes.memmove normally drops the GIL. Keep it for the duration of the
+# copy, while the destination or source borrows a Vector's storage.
+_copy_bytes = ctypes.cast(
+    ctypes.memmove,
+    ctypes.PYFUNCTYPE(
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t
+    ),
+)
+
+
+def _copy_into_vector(vec, values, *, interrupted=False):
     """Copy an array of doubles into a Vector already sized to hold it."""
-    if values:
-        address, count = values.buffer_info()
-        ctypes.memmove(_nrn_vector_data(vec._obj), address, count * values.itemsize)
+    if not values:
+        return
+    address, count = values.buffer_info()
+    # A resize can run deferred Python before returning to from_python. A
+    # later append leaves room for the prefix. Never write past a shrink
+    # or replace an iterator's original exception with the size error.
+    obj = vec._obj
+    if _nrn_vector_capacity(obj) < count:
+        if interrupted:
+            return
+        raise RuntimeError("Vector changed size before the copy")
+    _copy_bytes(_nrn_vector_data_address(obj), address, count * values.itemsize)
 
 
 class _VectorXAccessor:
@@ -2189,9 +2259,9 @@ def _int_slice(s):
     Vector, so it runs before the size is read."""
     start, stop, step = s.start, s.stop, s.step
     if (
-        (start is None or start.__class__ is int)
-        and (stop is None or stop.__class__ is int)
-        and (step is None or step.__class__ is int)
+        (start is None or type(start) is int)
+        and (stop is None or type(stop) is int)
+        and (step is None or type(step) is int)
     ):
         return s  # the usual slice: nothing to run
     try:
@@ -2207,15 +2277,35 @@ def _int_slice(s):
 def _vector_slice_get(vec, i):
     """Return a new Vector holding a copy of slice *i*, as NEURON's new_vect."""
     obj = vec._obj
-    start, stop, step = _int_slice(i).indices(_nrn_vector_capacity(obj))
+    i = _int_slice(i)
+    size = _nrn_vector_capacity(obj)
+    start, stop, step = i.indices(size)
     count = len(range(start, stop, step))
     result = Vector(count)
-    if count and step == 1:
-        source = ctypes.cast(_nrn_vector_data(obj), ctypes.c_void_p)
-        ctypes.memmove(
-            _nrn_vector_data(result._obj), source.value + 8 * start, 8 * count
+    if not count:
+        return result
+    # Construction can run deferred Python work. Do not copy with bounds
+    # computed before a resize, even if the Vector kept its allocation.
+    if _nrn_vector_capacity(obj) != size or _nrn_vector_capacity(result._obj) != count:
+        raise RuntimeError("Vector changed size during slicing")
+    if step != 1 and count >= 1024 and type(vec) is Vector:
+        # The extra HOC calls pay off only for long strided reads (A-119).
+        # Vector.copy checks the source bounds and uses inclusive endpoints.
+        # Its loop increments a signed int once after the final element.
+        last = start + (count - 1) * step
+        lo, hi = (last, start) if step < 0 else (start, last)
+        if hi + abs(step) <= 2**31 - 1:
+            Object.__getattr__(result, "copy")(vec, 0, lo, hi, 1, abs(step))
+            if step < 0:
+                Object.__getattr__(result, "reverse")()
+            return result
+    if step == 1:
+        _copy_bytes(
+            _nrn_vector_data_address(result._obj),
+            _nrn_vector_data_address(obj) + 8 * start,
+            8 * count,
         )
-    elif count:
+    else:
         values = array.array("d", _nrn_vector_data(obj)[start:stop:step])
         _copy_into_vector(result, values)
     return result
@@ -2223,13 +2313,12 @@ def _vector_slice_get(vec, i):
 
 def _vector_slice_set(vec, i, val):
     """Assign sequence *val* to slice *i* of *vec*."""
-    vals = array.array("d", val)
-    if (
-        i.start.__class__ is not int
-        or i.stop.__class__ is not int
-        or i.step is not None
-    ):
-        i = _int_slice(i)  # bounds that may run Python, or a step
+    vals = None
+    if type(val) is not list and type(val) is not tuple:
+        vals = _numpy_doubles(val)
+    if vals is None:
+        vals = array.array("d", val)
+    i = _int_slice(i)
     obj = vec._obj
     indices = range(*i.indices(_nrn_vector_capacity(obj)))
     if len(vals) != len(indices):
@@ -2403,12 +2492,13 @@ class Vector(Object):
 
         def __getitem__(self, i, _int=int):
             entry = self._Object__nrn_aux
-            if entry[1] == entry[0][0] and i.__class__ is _int:
+            integer = type(i) is _int
+            if integer and entry[1] == entry[0][0]:
                 try:
                     return entry[2][i]
                 except IndexError:
                     raise IndexError("Vector index out of range") from None
-            if i.__class__ is _int:
+            if integer:
                 if entry is _STALE_AUX:
                     # One-shot read (`Vector(10)[3]`): no views until a second
                     # access shows the Vector is reused. The size and the data
@@ -2444,11 +2534,8 @@ class Vector(Object):
 
         def __setitem__(self, i, val, _int=int, _float=float):
             entry = self._Object__nrn_aux
-            if (
-                entry[1] == entry[0][0]
-                and i.__class__ is _int
-                and (val.__class__ is _float or val.__class__ is _int)
-            ):
+            plain = type(i) is _int and (type(val) is _float or type(val) is _int)
+            if plain and entry[1] == entry[0][0]:
                 try:
                     entry[2][i] = val
                     return
@@ -2457,9 +2544,7 @@ class Vector(Object):
                 except ValueError:
                     _float(val)  # raises OverflowError for huge int
                     raise
-            if i.__class__ is _int and (
-                val.__class__ is _float or val.__class__ is _int
-            ):
+            if plain:
                 while True:
                     _refresh_vec_view(self)
                     entry = self._Object__nrn_aux
@@ -2476,9 +2561,8 @@ class Vector(Object):
             # iterating a sequence) runs before the counter and view are checked:
             # it can resize the Vector, and storage moves with it.
             if (
-                val.__class__ is not _float
-                and val.__class__ is not _int
-                and not isinstance(val, _float)
+                type(val) is not _float
+                and type(val) is not _int
                 and not isinstance(i, slice)
             ):
                 try:
@@ -2536,6 +2620,11 @@ class Vector(Object):
                 obj = self._obj
                 if 0 <= i < _nrn_vector_capacity(obj):
                     return _nrn_vector_data(obj)[i]
+                if i < 0 and type(self) is Vector:  # subclasses can override _index
+                    i += _nrn_vector_capacity(obj)
+                    if i < 0:
+                        raise IndexError("Vector index out of range")
+                    return _nrn_vector_data(obj)[i]
             if isinstance(i, slice):
                 return _vector_slice_get(self, i)
             i = self._index(i)
@@ -2548,9 +2637,8 @@ class Vector(Object):
             # A float, a float subclass (its value is read directly) and an int
             # run nothing.
             if (
-                val.__class__ is not float
-                and val.__class__ is not int
-                and not isinstance(val, float)
+                type(val) is not float
+                and type(val) is not int
                 and not isinstance(i, slice)
             ):
                 try:
@@ -2561,6 +2649,12 @@ class Vector(Object):
             if type(i) is int:
                 obj = self._obj
                 if 0 <= i < _nrn_vector_capacity(obj):
+                    _nrn_vector_data(obj)[i] = val
+                    return
+                if i < 0 and type(self) is Vector:
+                    i += _nrn_vector_capacity(obj)
+                    if i < 0:
+                        raise IndexError("Vector index out of range")
                     _nrn_vector_data(obj)[i] = val
                     return
             if isinstance(i, slice):
@@ -2600,14 +2694,13 @@ class Vector(Object):
         The dict is rebuilt on every access so resizes are seen. In tight
         loops, pin `numpy.asarray()` outside the loop or use `as_numpy()`.
         """
-        size = len(self)
+        size = _nrn_vector_capacity(self._obj)  # a subclass can override __len__
         if size == 0:
             # numpy guarantees its own empty-array data pointer is safe to expose.
             import numpy as _np
 
             return _np.empty(0, dtype=_np.float64).__array_interface__
-        ptr = _nrn_vector_data(self._obj)
-        addr = ctypes.cast(ptr, ctypes.c_void_p).value or 0
+        addr = _nrn_vector_data_address(self._obj) or 0
         return {
             "version": 3,
             "shape": (size,),
@@ -2622,9 +2715,9 @@ class Vector(Object):
         size = _nrn_vector_capacity(self._obj)  # not a subclass's __len__
         if size == 0:
             return numpy.array([], dtype=float)
-        ptr = _nrn_vector_data(self._obj)
-        cbuffer = _MEMVIEW_FROM_MEMORY(ptr, size * numpy.dtype(float).itemsize, 0x200)
-        return numpy.ndarray((size,), float, cbuffer, order="C")
+        ptr = _nrn_vector_data_address(self._obj)
+        cbuffer = _MEMVIEW_FROM_MEMORY(ptr, size * 8, 0x200)
+        return numpy.ndarray((size,), float, cbuffer)
 
     @help_doc("Vector.to_python")
     def to_python(self, dest=None):
@@ -2637,8 +2730,11 @@ class Vector(Object):
                     "Python Sequence not same size as Vector"
                 )
             view = None if isinstance(dest, list) else _double_buffer(dest)
+            # __len__ or a buffer request can run Python and resize self.
+            if _nrn_vector_capacity(self._obj) < size:
+                raise RuntimeError("Vector changed size before the copy")
             if view is not None and view.format == "d" and size:
-                data = _nrn_vector_data(self._obj)
+                data = _nrn_vector_data_address(self._obj)
                 view[:] = _MEMVIEW_FROM_MEMORY(data, size * 8, 0x100).cast("d")
                 return dest
         result = [] if size == 0 else _nrn_vector_data(self._obj)[:size]
@@ -2661,6 +2757,7 @@ class Vector(Object):
         """NEURON's from_python of an iterator: what it made before it failed
         stays."""
         values = array.array("d")
+        complete = False
         try:
             for value in iterator:
                 try:
@@ -2669,10 +2766,11 @@ class Vector(Object):
                     raise RuntimeError(
                         f"item {len(values)} is not a valid number"
                     ) from None
+            complete = True
         finally:
             values = _vector_values(self.to_python()) + values
             Object.__getattr__(self, "resize")(len(values))  # not an override
-            _copy_into_vector(self, values)
+            _copy_into_vector(self, values, interrupted=not complete)
         return self
 
     # --- Arithmetic (numeric protocol) ---
@@ -2769,11 +2867,8 @@ class SectionList(Object):
         items = _nrn_sectionlist_data(self._obj)
         it = _nrn_sectionlist_iterator_new(items)
         try:
-            while not _nrn_sectionlist_iterator_done(it):
-                sec_ptr = _nrn_sectionlist_iterator_next(it)
-                # next() may discard dead entries and reach the sentinel.
-                if not sec_ptr:
-                    break
+            # next() skips deleted entries and returns NULL at the sentinel.
+            while sec_ptr := _nrn_sectionlist_iterator_next(it):
                 owner_ref = owner_refs.get(sec_ptr)
                 sec = owner_ref() if owner_ref is not None else None
                 yield sec if sec is not None else from_ptr(sec_ptr)

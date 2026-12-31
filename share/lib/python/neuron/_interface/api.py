@@ -841,12 +841,16 @@ _Dims8 = ctypes.c_int * 8
 
 
 def symbol_array_dims(sym):
-    """All dimensions of array symbol ``sym``, outermost first."""
+    """Outermost dimension first, or () for a scalar or missing symbol."""
     dims = _Dims8()
     ndim = _nrn_symbol_array_dims(sym, dims, 8)
-    if ndim > 0:
-        return tuple(dims[: min(ndim, 8)])
-    return (int(_nrn_symbol_array_length(sym)),)
+    if ndim == 1:
+        return (dims[0],)
+    if ndim > 8:  # the API returns the full rank even if the buffer was short
+        dims = (ctypes.c_int * ndim)()
+        if _nrn_symbol_array_dims(sym, dims, ndim) != ndim:
+            raise RuntimeError("array rank changed during lookup")
+    return tuple(dims[:ndim])
 
 
 # Native providers keep their own hooks and ownership.
@@ -1832,10 +1836,6 @@ _nrn_sectionlist_iterator_next = _bind(
     "nrn_sectionlist_iterator_next", Section, SectionListIterator
 )
 
-_nrn_sectionlist_iterator_done = _bind(
-    "nrn_sectionlist_iterator_done", ctypes.c_int, SectionListIterator
-)
-
 # --- Symbol metadata ---
 _nrn_symbol = _bind("nrn_symbol", Symbol, ctypes.c_char_p)
 
@@ -1966,6 +1966,11 @@ except AttributeError:
 
 
 _nrn_vector_data = _bind("nrn_vector_data", ctypes.POINTER(ctypes.c_double), Object)
+# A separate prototype for byte copies and the array interface. Unlike
+# ctypes.cast(pointer, c_void_p), the integer result makes no reference cycle.
+_nrn_vector_data_address = libnrniv["nrn_vector_data"]
+_nrn_vector_data_address.argtypes = [Object]
+_nrn_vector_data_address.restype = ctypes.c_void_p
 # Despite the name, returns the Vector's size (vector_capacity, ivocvect.cpp).
 _nrn_vector_capacity = _bind("nrn_vector_capacity", ctypes.c_int, Object)
 
@@ -2177,6 +2182,7 @@ _nrn_segment_mechanisms = _bind(
 
 # Section-tree accessors (nrn#3835). Each returns a Section* or NULL.
 _nrn_section_parent = _bind("nrn_section_parent", Section, Section)
+_nrn_section_trueparent = _bind("nrn_section_trueparent", Section, Section)
 _nrn_section_child = _bind("nrn_section_child", Section, Section)
 _nrn_section_sibling = _bind("nrn_section_sibling", Section, Section)
 
@@ -2358,6 +2364,10 @@ _nrn_get_plotshape_interface = _bind(
 
 _nrn_symbol_is_array = _bind("nrn_symbol_is_array", ctypes.c_bool, Symbol)
 
+# Whether a HOC template declares a member public, for dir(). None until the pin
+# has it; dir() then lists private members too (gap-114, approach A-116).
+_nrn_symbol_is_public = _bind_opt("nrn_symbol_is_public", ctypes.c_bool, Symbol)
+
 _nrn_get_plotshape_section_list = _bind(
     "nrn_get_plotshape_section_list", Object, ShapePlotInterface
 )
@@ -2452,7 +2462,7 @@ _nrn_distance = _bind(
 # if it differs between cache time and read time, the pointer may be stale.
 # A match is not a guarantee: Section.connect leaves both unchanged (A-36).
 # Public stand-ins: nrn_section_change_counter (bound below) and
-# nrn_data_change_counter (approach A-34, A-36).
+# nrn_data_change_counter (approach A-34, A-37).
 _diam_changed = in_dll(ctypes.c_int, libnrniv, "diam_changed")
 _structure_change_cnt = in_dll(ctypes.c_int, libnrniv, "structure_change_cnt")
 

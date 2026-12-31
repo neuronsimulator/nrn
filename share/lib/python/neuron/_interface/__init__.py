@@ -118,7 +118,7 @@ from .object import (
     Object,
     SectionList,
     Vector,
-    _HOC_STRING_ESCAPES,
+    _escape_hoc_string,
     _TemplateSectionArray,
     _resolve_template_section,
 )
@@ -1103,9 +1103,9 @@ class _ObjrefArray:
         # The name can be redeclared (`objref po` after `objref po[3]`); NEURON
         # then rejects the old array object.
         sym = _top_level_symbol(self._name.encode("utf-8"))
-        if not sym or not _nrn_symbol_is_array(sym):
-            raise TypeError(f"'{self._name}' is no longer an array")
         dims = symbol_array_dims(sym)
+        if not dims:
+            raise TypeError(f"'{self._name}' is no longer an array")
         if dims != self._dims:
             raise TypeError(f"'{self._name}' was redeclared with dimensions {dims}")
 
@@ -1236,14 +1236,6 @@ class _DoubleArray:
         if self._ref:
             return f"<incomplete pointer to hoc array {self._name}>"
         return self._name + "".join(f"[{i}]" for i in self._prefix) + "[?]"
-
-
-def _double_array(name, ref=False):
-    """A _DoubleArray for top-level VAR ``name``, or None if it is a scalar."""
-    sym = _top_level_symbol(name.encode("utf-8"))
-    if not sym or not _nrn_symbol_is_array(sym):
-        return None
-    return _DoubleArray(name, symbol_array_dims(sym), ref=ref)
 
 
 # Delimit the captured strdef value in HOC `print` output. Assumed not to
@@ -1435,9 +1427,7 @@ _HIDDEN = (
     "_mn_objgrabidx",
     "_mn_objididx",
     "_mn_setobjidx",
-    "_mn_rv_",
     "_mn_steer_",
-    "_mn_ptr_",
     "_mn_alias",
     "_mn_insert_",
     "_mn_set_nseg",
@@ -1821,9 +1811,10 @@ class NEURON(metaclass=_TopLevelMeta):
                 if base_name in self._top_level:
                     _type, _subtype = self._top_level[base_name]
                     if _type == TYPES.VAR and _subtype in (0, 2):
-                        array = _double_array(base_name, ref=True)
-                        if array is not None:
-                            return array
+                        sym = _top_level_symbol(base_name.encode("utf-8"))
+                        dims = symbol_array_dims(sym)
+                        if dims:
+                            return _DoubleArray(base_name, dims, ref=True)
                         return NrnVarRef(base_name)
                     if _type == TYPES.STRING:
                         return NrnTopStrRef(base_name)
@@ -1861,7 +1852,7 @@ class NEURON(metaclass=_TopLevelMeta):
                         # `sym->u.pval`; nrn_symbol_dataptr knows (nrn#3815).
                         sym0 = _top_level_symbol(name.encode("utf-8"))
                         if _nrn_symbol_is_array(sym0):
-                            return _double_array(name)
+                            return _DoubleArray(name, symbol_array_dims(sym0))
                         return _nrn_symbol_dataptr(sym0)[0]
 
                     elif _type in self._function_types:
@@ -1990,7 +1981,7 @@ class NEURON(metaclass=_TopLevelMeta):
                 # quote; the assignment would fail silently and the strdef read
                 # back empty. Reject like real NEURON.
                 raise ValueError("embedded null character")
-            self('%s = "%s"' % (name, s.translate(_HOC_STRING_ESCAPES)))
+            self('%s = "%s"' % (name, _escape_hoc_string(s)))
             return
 
         # Top-level objref: assign through a per-name proc trampoline

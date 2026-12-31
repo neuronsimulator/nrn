@@ -136,7 +136,7 @@ class LoopTimer(threading.Thread):
 # --- Module import side effects ---
 # Everything below runs at import time. Do not import this module from tests
 # or non-GUI code paths.
-# approach A-67: launch mode is inferred from the nrnversion string. A public
+# Launch mode is inferred from the nrnversion string. A public
 # "NEURON running" query would replace the inference.
 if h.nrnversion(9) == "2":  # Launched with Python (instead of nrniv)
     timer = LoopTimer(0.1, process_events)

@@ -351,6 +351,37 @@ class MechFunc(FuncWrapper):
         return self._name
 
 
+def _bind_mech_func(mech_obj, name, full_name):
+    """Build the closure here so scalar reads in __getattr__ allocate no cells."""
+    # NMODL PROCEDURE and FUNCTION both compile to FUN_BLTIN (280),
+    # not PROCEDURE (271, HOC-only `proc`); the HOC name is
+    # `<name>_<mech>`. The function needs its mechanism bound to a
+    # segment first via nmodl's setdata_<mech>, so wrap both:
+    # hh.rates(v) instead of setdata_hh(x, sec=sec) + rates_hh(sec=sec).
+    seg = mech_obj._seg
+    mech = mech_obj._name
+    qualified = f"{mech}.{name}"
+
+    def mech_func(*args):
+        mech_obj._check_valid()
+        n = _PACKAGE._n
+        setdata = getattr(n, f"setdata_{mech}")
+        # Another thread's setdata between the two calls would
+        # make fn read its segment (gap-72). approach A-17: two HOC
+        # crossings under this lock; an atomic call would make them one.
+        with HOC_LOCK:
+            setdata(mech_obj._x, sec=seg._sec)
+            fn = getattr(n, full_name)
+            return fn(*args, sec=seg._sec)
+
+    return MechFunc(
+        mech_func,
+        qualified,
+        f"NEURON mechanism function: {qualified}()",
+        mech=mech_obj,
+    )
+
+
 _SET_ERR = ctypes.create_string_buffer(256)
 
 
@@ -633,7 +664,7 @@ class Mechanism:
         # and no tree setup is pending at its node. Then only the section's
         # liveness is left to check: on a core with the one-call accessors
         # (sections._SCALAR_RANGEVARS) the access itself checks it. Anything
-        # else is checked below. approach A-37: tree_changed (a private global)
+        # else is checked below. approach A-34: tree_changed (a private global)
         # is a hint, not a contract; nrn_section_change_counter is the public
         # counter to key this on.
         entry = None
@@ -730,13 +761,12 @@ class Mechanism:
         if sym:
             sym_type = int(_NRN_SYMBOL_TYPE(sym))
             if sym_type == TYPES.RANGEVAR and _declares(self._name, full_name):
-                size = _array_length(full_name)
-                if size:
+                if _array_length(full_name):
                     # seg.mech.c[i]: the scalar getter throws inside the core
                     # for an array variable, so never cache it as a scalar.
 
                     return _PACKAGE.sections._ArrayRangeVar(
-                        *self._array_site(), full_name, size
+                        *self._array_site(), full_name
                     )
 
                 if _PACKAGE.sections._is_pointer_rangevar(full_name, sym):
@@ -751,34 +781,7 @@ class Mechanism:
                 and not self._is_ion
                 and _has_nmodl_functions(self._name)
             ):
-                # NMODL PROCEDURE and FUNCTION both compile to FUN_BLTIN (280),
-                # not PROCEDURE (271, HOC-only `proc`); the HOC name is
-                # `<name>_<mech>`. The function needs its mechanism bound to a
-                # segment first via nmodl's setdata_<mech>, so wrap both:
-                # hh.rates(v) instead of setdata_hh(x, sec=sec) + rates_hh(sec=sec).
-                seg = self._seg
-                mech = self._name
-                mech_obj = self
-                qualified = f"{mech}.{name}"
-
-                def mech_func(*args):
-                    mech_obj._check_valid()
-                    n = _PACKAGE._n
-                    setdata = getattr(n, f"setdata_{mech}")
-                    # Another thread's setdata between the two calls would
-                    # make fn read its segment (gap-72). approach A-17: two HOC
-                    # crossings under this lock; an atomic call would make them one.
-                    with HOC_LOCK:
-                        setdata(mech_obj._x, sec=seg._sec)
-                        fn = getattr(n, full_name)
-                        return fn(*args, sec=seg._sec)
-
-                return MechFunc(
-                    mech_func,
-                    qualified,
-                    f"NEURON mechanism function: {qualified}()",
-                    mech=self,
-                )
+                return _bind_mech_func(self, name, full_name)
 
             # RANGEOBJ: see api.TypeCodes.record_rangeobj. Cached like a RANGEVAR.
             if TYPES.RANGEOBJ is None or sym_type == TYPES.RANGEOBJ:
@@ -866,9 +869,7 @@ class Mechanism:
 
     def __setattr__(self, name, value):
         """Write unsuffixed range variable on the mechanism at the current segment; populates cache."""
-        if _DATA_CHANGES is not None and (
-            value.__class__ is float or value.__class__ is int
-        ):
+        if _DATA_CHANGES is not None and (type(value) is float or type(value) is int):
             rv = self.__nrn_rv
             if rv is not None:
                 hit = rv.get(name)
@@ -902,7 +903,7 @@ class Mechanism:
         if (
             entry is not None
             and entry[2] == TYPES.RANGEVAR
-            and (value.__class__ is float or value.__class__ is int)
+            and (type(value) is float or type(value) is int)
         ):
             sec_ptr = self._seg._sec._sec
             if _DATA_CHANGES is not None and 0.0 < self._x < 1.0:
@@ -939,7 +940,7 @@ class Mechanism:
         if entry is not None:
             full_name, sym, sym_type = entry
             if sym_type == TYPES.RANGEVAR:
-                if value.__class__ is not float and value.__class__ is not int:
+                if type(value) is not float and type(value) is not int:
                     value = self._converted_for_assignment(value)
                 try:
                     _checked_rangevar_set(self, sym, value)
@@ -960,18 +961,18 @@ class Mechanism:
                 # Like NEURON, seg.mech.c = x on an array variable sets c[0],
                 # of the node's mechanism (mech_setattro), not the child's.
 
-                _PACKAGE.sections._ArrayRangeVar(self._seg._sec, self._x, full_name, 1)[
+                _PACKAGE.sections._ArrayRangeVar(self._seg._sec, self._x, full_name)[
                     0
                 ] = value
                 return
 
-            if value.__class__ is not float and value.__class__ is not int:
-                value = self._converted_for_assignment(value)
             if _PACKAGE.sections._is_pointer_rangevar(full_name, sym):
                 _PACKAGE.sections._pointer_rangevar_set(
-                    self._seg._sec, self._x, full_name, value
+                    self._seg._sec, self._x, full_name, value, self
                 )
                 return
+            if type(value) is not float and type(value) is not int:
+                value = self._converted_for_assignment(value)
             cache[name] = (full_name, sym, TYPES.RANGEVAR)
             try:
                 _checked_rangevar_set(self, sym, value)
