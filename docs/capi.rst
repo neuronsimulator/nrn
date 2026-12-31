@@ -498,21 +498,8 @@ Sections
     which matters to a caller for whom each call is costly, such as Python's
     ``ctypes``.
 
-    Code that runs during an ``nseg`` change must not read or write the segments
-    of the Section being changed, or the ``x = 0`` end of a Section connected to
-    it, even though both Sections are active. Checking the count and whether the
-    Sections are active does not make access safe during the change. Defer the
-    access until the change returns.
-
-    This holds with the default ``keep_nseg_parm(1)`` too: the old nodes that
-    are not reused are freed during the change, and a connected Section's end
-    can still be one of them. With ``keep_nseg_parm(0)`` all the old nodes are
-    freed one by one while the Section keeps its old ``nseg``. This is a
-    limitation of NEURON, not of the count
-    (`#3989 <https://github.com/neuronsimulator/nrn/issues/3989>`_).
-
-    A destructor is the usual way such code gets to run. Here NEURON holds the
-    only reference to a Python callable:
+    Changing ``nseg`` can run other code. A destructor is the usual way. Here
+    NEURON holds the only reference to a Python callable:
 
     .. code-block:: python
 
@@ -523,19 +510,27 @@ Sections
                 pass
 
             def __del__(self):
-                # Runs in the middle of ``s.nseg = 1``: do not touch segments here.
-                print("freed")
+                # Runs before ``s.nseg = 1`` returns; the new segments are ready.
+                print(s.nseg, s(0.5).v)
 
         s = n.Section("s")
         s.nseg = 3
+        n.finitialize(-65)
         nc = n.NetCon(s(5 / 6)._ref_v, None, sec=s)
         nc.record(Recorder())
-        s.nseg = 1  # prints "freed"
+        s.nseg = 1  # prints "1 -65.0"
 
     The ``nseg`` change frees the node at ``s(5 / 6)``. The NetCon was watching
     that node's voltage, so its source is deleted. That drops the last reference
-    to the callable, and Python runs ``__del__`` at once, before the change is
-    finished.
+    to the callable, and Python runs ``__del__`` at once. NEURON frees the old
+    nodes last, so a destructor can use the Section with its new ``nseg``, and
+    the Sections connected to it.
+
+    The ``init`` of a mechanism made with ``make_mechanism`` is different. It
+    runs while ``nseg`` grows, before all the new nodes are ready, and must not
+    read or write the segments of that Section. Checking the count and whether
+    the Section is active does not make that access safe. Defer it until the
+    change returns.
 
     A caller that keeps a ``Section*`` to check again later must hold a
     reference to it (:c:func:`nrn_section_ref`) for as long as it keeps the
