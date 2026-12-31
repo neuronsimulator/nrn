@@ -487,7 +487,7 @@ Sections
     3-D point edits and :c:func:`nrn_finitialize` leave it as it is. Code that
     runs during the change (a Python object freed with the Section's nodes, for
     example) already sees a new count, and an ``nseg`` change moves it again
-    once the new nodes are set up. The address is the same for the life of the
+    when it finishes. The address is the same for the life of the
     process. The count is a plain ``size_t``, not atomic: read it on the
     thread that changes the model.
 
@@ -523,14 +523,19 @@ Sections
     The ``nseg`` change frees the node at ``s(5 / 6)``. The NetCon was watching
     that node's voltage, so its source is deleted. That drops the last reference
     to the callable, and Python runs ``__del__`` at once. NEURON frees the old
-    nodes last, so a destructor can use the Section with its new ``nseg``, and
-    the Sections connected to it.
+    nodes last, so a destructor can read and write the segments of the Section,
+    with its new ``nseg``, and of the Sections connected to it. Two things must
+    wait until the change returns: :c:func:`nrn_double_handle_new` gives
+    ``NULL``, and with ``keep_nseg_parm(0)`` the position of a point process that
+    was in the Section is wrong.
 
-    The ``init`` of a mechanism made with ``make_mechanism`` is different. It
-    runs while ``nseg`` grows, before all the new nodes are ready, and must not
-    read or write the segments of that Section. Checking the count and whether
-    the Section is active does not make that access safe. Defer it until the
-    change returns.
+    The ``init`` of a mechanism made with :func:`make_mechanism` is different.
+    With ``keep_nseg_parm(1)``, the default, it runs while ``nseg`` grows, before
+    all the new nodes are ready. It must not read or write the segments of that
+    Section or the ``x = 0`` end of a Section connected to it, or call anything
+    that sets up the tree, such as ``finitialize`` or ``topology``. Checking the
+    count and whether the Section is active does not make this safe. Defer the
+    work until the change returns.
 
     A caller that keeps a ``Section*`` to check again later must hold a
     reference to it (:c:func:`nrn_section_ref`) for as long as it keeps the
