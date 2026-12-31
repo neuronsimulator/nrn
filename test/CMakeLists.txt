@@ -25,6 +25,7 @@ add_executable(
   unit_tests/node_order_optim/permutations.cpp
   unit_tests/utils/enumerate.cpp
   unit_tests/utils/Sprintf.cpp
+  unit_tests/oc/bbsavestate.cpp
   unit_tests/oc/hoc_interpreter.cpp
   unit_tests/fourier.cpp
   cover/unit_tests/cover.cpp)

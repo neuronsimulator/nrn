@@ -1,3 +1,8 @@
+set(section_owner_tests section_owner.cpp)
+if(NRN_ENABLE_PYTHON)
+  # This one also imports NEURON's Python module.
+  list(APPEND section_owner_tests section_owner_python.cpp)
+endif()
 foreach(
   api_test_file
   data_change_counter.cpp
@@ -30,6 +35,7 @@ foreach(
   segment_diam.cpp
   segment_mechanisms.cpp
   sections.cpp
+  ${section_owner_tests}
   stack_pops.cpp
   symbol_array_dims.cpp
   symbol_is_public.cpp
@@ -51,6 +57,14 @@ foreach(
   set_property(TEST "${test_name}" PROPERTY ENVIRONMENT "${NRN_RUN_FROM_BUILD_DIR_ENV}"
                                             "CURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}")
 endforeach()
+if(NRN_ENABLE_PYTHON AND NRN_NOCMODL_SANITIZER_ENVIRONMENT)
+  # Importing NEURON's Python module pulls in numpy and OpenSSL. LeakSanitizer reports what they and
+  # Python itself keep, none of it from NEURON.
+  set_property(
+    TEST "api::section_owner_python_cpp"
+    APPEND
+    PROPERTY ENVIRONMENT ${NRN_NOCMODL_SANITIZER_ENVIRONMENT})
+endif()
 
 # Reads Section::refcount, so it needs NEURON's internal headers.
 target_include_directories(
