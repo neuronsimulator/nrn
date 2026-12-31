@@ -23,6 +23,8 @@ Initialization
     The arguments are passed to the NEURON simulator as if it was launched with that argv.
     The first argument is typically the program name (e.g., "NEURON").
     Some error messages may include the program name.
+    If NEURON is already running (``nrniv`` or an earlier call started it), this
+    does nothing and returns 0.
 
     **Example:**
     
@@ -93,6 +95,99 @@ Sections
         from neuron import n
         soma = n.Section('soma')
         dendrite = n.Section('dendrite')
+
+.. c:function:: bool nrn_section_owner_hooks_set(nrn_section_owner_name_func name, nrn_section_owner_cell_func cell, nrn_section_owner_cell_equals_func cell_equals, char* error_msg, size_t error_msg_size)
+
+    Install the hooks NEURON uses for sections owned by an object of the calling
+    interface (see :c:func:`nrn_section_new_owned`), such as a Python or MATLAB
+    ``Section``. NEURON's Python interface installs them for its sections.
+    Only one set of hooks can be installed at a time. Each hook gets the
+    ``Section*``; :c:func:`nrn_section_owner_get` gives its owner.
+
+    :param name: Returns the section's name, such as ``"cell.soma"``. Called only
+        for owned sections, and can be called inside :c:func:`nrn_section_new_owned`
+        (before it returns) and :c:func:`nrn_section_owned_release`. It must not
+        return ``NULL``, the string must stay valid until the next call, and a
+        section's name must not change while it is owned (the ``_pysec`` lookup
+        is keyed by it). Keep it under 190 characters: BBSaveState reads it back
+        into a fixed buffer. A section without a name must be named
+        ``__nrnsec_0x<address>``; such
+        sections are left out of the ``_pysec`` lookup, as are names with
+        ``<``. The lookup finds a name of one or two parts, ``soma`` or
+        ``cell.soma``, each a HOC name with an optional ``[index]``; it does
+        not find a name of more parts, such as ``layer.cell.soma``, or a name
+        that more than one section has.
+    :param cell: Returns the owning cell with a new reference, or ``NULL``. Called
+        for any section, so it must return ``NULL`` for sections it does not own.
+    :param cell_equals: Returns nonzero if the section belongs to the given cell.
+        It is called for any section without a HOC cell, so it must return 0 for one
+        this interface does not own.
+    :param error_msg: Buffer for a diagnostic if installation fails.
+    :param error_msg_size: Size of ``error_msg``.
+    :returns: ``true`` on success. ``false`` if a hook is ``NULL``, if different
+        hooks are already installed (see :c:func:`nrn_section_owner_hooks_clear`).
+
+    The hooks are used by :func:`secname`, :func:`section_owner`,
+    :meth:`ParallelContext.gid2cell`, :meth:`NetCon.precell`,
+    :meth:`NetCon.precelllist` and :meth:`NetCon.postcelllist`,
+    :meth:`CVode.netconlist`,
+    :meth:`CVode.statename`, the ``_pysec`` name lookup and
+    :class:`BBSaveState`. They must not raise HOC errors. :class:`BBSaveState`
+    saves an owned section's cell only if it is a ``PythonObject`` known to an
+    installed Python provider; for no cell or any other cell, including a
+    point process or a HOC cell that also has HOC sections, the save stops
+    with a HOC error. It knows each section of a Python cell by the part of
+    its name after the last dot (all of a name without a dot), which must not
+    be empty and must differ from the other sections' in the cell.
+
+    If other hooks are installed when NEURON's Python interface creates its first
+    Section, its Sections are created without an owner, as by
+    :c:func:`nrn_section_new`: their names lack the cell prefix, and NEURON does
+    not see their cell.
+
+.. c:function:: bool nrn_section_owner_hooks_clear(char* error_msg, size_t error_msg_size)
+
+    Remove the installed section owner hooks, whoever installed them, so that
+    :c:func:`nrn_section_owner_hooks_set` can install others.
+
+    :param error_msg: Buffer for a diagnostic if the hooks are not removed.
+    :param error_msg_size: Size of ``error_msg``.
+    :returns: ``true`` on success. ``false`` while any owned section exists (by
+        any provider).
+
+    Do not replace the hooks of NEURON's Python interface in a process that will
+    create more Python Sections: the interface does not notice, and the new hooks
+    are called with its owner values.
+
+.. c:function:: Section* nrn_section_new_owned(void* owner)
+
+    Create a section owned by an object of the calling interface. It has no HOC
+    name of its own; its name and cell come from the hooks installed with
+    :c:func:`nrn_section_owner_hooks_set`.
+
+    :param owner: Opaque pointer to the owning object, stored with the section.
+    :returns: The new section, or ``NULL`` if ``owner`` is ``NULL`` or the hooks
+        installed are not the ones from :c:func:`nrn_section_owner_hooks_set`.
+
+    Call :c:func:`nrn_section_owned_release` when the owner is destroyed.
+
+.. c:function:: void* nrn_section_owner_get(Section* sec)
+
+    The owner a section was created with, for the hooks: it is available
+    inside :c:func:`nrn_section_new_owned` before that returns.
+
+    :param sec: A section, or ``NULL``.
+    :returns: The ``owner`` given to :c:func:`nrn_section_new_owned`, or ``NULL``
+        for a section that is not owned, has been deleted, or is ``NULL``.
+
+.. c:function:: void nrn_section_owned_release(Section* sec)
+
+    Release a section created with :c:func:`nrn_section_new_owned` when its owner
+    is destroyed. The section is freed; if HOC already deleted it
+    (``delete_section``), only the reference HOC kept for the owner is dropped.
+    The name hook is called once more, to remove the ``_pysec`` entry.
+
+    :param sec: The section, or ``NULL`` (no effect).
 
 .. c:function:: void nrn_section_connect(Section* child_sec, double child_x, Section* parent_sec, double parent_x)
 
@@ -654,6 +749,8 @@ Segments
 .. c:function:: void nrn_segment_diam_set(Section* sec, double x, double diam)
 
     Set the diameter of a segment (specified as normalized position x along the Section).
+    On a section with 3-d points whose diameters are pending (just after :func:`pt3dadd`), the
+    segment diameters are derived from the points first, as :c:func:`nrn_rangevar_set` does.
 
     :param sec: Pointer to the Section.
     :param x: Normalized position along Section (0.0 to 1.0).
@@ -1011,6 +1108,35 @@ Segments
         double* v = nrn_double_ptr_pop();
         // ... while *changes == seen, *v is soma(0.5).v
 
+.. c:function:: double* nrn_rangevar_ptr_or_null(Symbol* sym, Section* sec, double x)
+
+    The address of a range variable's value at ``x``, for use while
+    :c:func:`nrn_data_change_counter`'s count stands, or ``NULL`` when there is
+    no such address to keep.
+
+    :param sym: Symbol of the range variable (e.g. ``v``, ``m_hh``).
+    :param sec: The section. A deleted section is allowed while the caller
+        still holds a reference to it (:c:func:`nrn_section_ref`). Without
+        one, deleting the Section frees its memory, which a new Section can
+        reuse.
+    :param x: Normalized position, strictly between 0 and 1.
+    :returns: The address, or ``NULL``.
+
+    ``NULL`` is returned for a null or deleted Section, a Section with no
+    segment nodes, ``x`` at or outside the ends, a Symbol that is not a range
+    variable, a mechanism not inserted at ``x``, and for values outside the
+    counted storage or with side effects on write: ``diam``, extracellular
+    variables, ``i_membrane_``, ``POINTER`` variables, array variables and
+    mechanisms whose values live in an object. It is also ``NULL`` for every
+    node of every Section while NEURON frees or allocates the nodes of one, as
+    that can run code that calls it: a Python finalizer, or a mechanism's
+    ``init``.
+    The caller reads those through :c:func:`nrn_rangevar_get_or_nan` or
+    :c:func:`nrn_rangevar_get_nothrow`.
+
+    A write through the address is the same as :c:func:`nrn_rangevar_set` for
+    the variables it is returned for.
+
 .. c:function:: size_t nrn_kschan_symbol_changes(void)
 
     How many times a ``KSChan`` has renamed one of its symbols in place
@@ -1038,6 +1164,39 @@ Segments
     ``diam`` or ``xraxial`` updates the section as :c:func:`nrn_rangevar_set` does.
 
     :returns: 0 on success, non-zero on error.
+
+.. c:function:: int nrn_rangevar_set_all(Symbol* sym, Section* sec, double value, char* error_msg, size_t error_msg_size)
+
+    Set a scalar range variable to ``value`` in every segment of ``sec``, as
+    ``sec.gnabar_hh = value`` does in Python and HOC: for ``v``, both end nodes
+    too (the end connected to a parent is a node of the parent), and a
+    ``diam`` write updates the section's area and 3-d points. One call in place
+    of one :c:func:`nrn_rangevar_set_nothrow` per segment.
+
+    Every node to be written is checked first; on error nothing is written and
+    the message says what failed. Errors are the variable not being in some
+    segment (a mechanism not inserted there, a POINTER not set there), an array
+    range variable, ``i_membrane_``, ``diam`` while ``pt3dconst(1)`` is in
+    effect (HOC's assignment then writes nothing, Python's writes the middle
+    segment only), a node of ``sec`` that an ``nseg`` change in progress has
+    freed, and for ``v`` a parent node that is no longer the parent's node at
+    the connection. The last two are seen by code run during an ``nseg``
+    change, for example by a destructor.
+
+    As in HOC, ``diam`` is written without first recomputing the section's
+    geometry, so a ``diam`` of 0 is written without an error and can be
+    replaced by a later call.
+
+    :returns: 0 on success, non-zero on error.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        char err[256];
+        if (nrn_rangevar_set_all(nrn_symbol("gnabar_hh"), dend, 0.12, err, sizeof(err))) {
+            fprintf(stderr, "%s\n", err);
+        }
 
 .. c:function:: int nrn_rangevar_push_nothrow(Symbol* sym, Section* sec, double x, int index, char* error_msg, size_t error_msg_size)
 
@@ -2456,10 +2615,11 @@ Miscellaneous
 
 .. c:function:: int nrn_vector_capacity(const Object* vec)
 
-    Get the capacity (allocated size) of a vector object.
+    Get the number of elements in a Vector, as :meth:`Vector.size` does. Despite
+    the name, this is not the space set by :meth:`Vector.buffer_size`.
 
     :param vec: Pointer to the Vector object.
-    :returns: Capacity of the vector.
+    :returns: Number of elements.
 
     **Usage Pattern:**
 
@@ -2492,6 +2652,34 @@ Miscellaneous
         for (int i = 0; i < 100; i++) {
             vec_data[i] = i * 0.1;  // Set values
         }
+
+.. c:function:: const size_t* nrn_vector_change_counter(Object* vec)
+
+    The address of a count, kept by the Vector, that goes up each time the
+    Vector's size changes or its data may have moved: a resize, an append or
+    insert, a record or ``buffer_size`` call, and the operations that swap in
+    new storage. Writing an element leaves it as it is. The address is valid
+    while the Vector exists. The count is a plain ``size_t``, not atomic: read
+    it on the thread that changes the Vector.
+
+    :param vec: Pointer to the Vector object.
+    :returns: Address of the Vector's change count.
+
+    A caller that keeps the pointer from :c:func:`nrn_vector_data` and the
+    size can use them while the count reads what it read when it took them, and
+    takes them again when it has moved. Reading the count through the pointer
+    takes no function call, which matters to a caller for whom each call is
+    costly, such as Python's ``ctypes``.
+
+    **C Usage:**
+
+    .. code-block:: c
+
+        const size_t* changes = nrn_vector_change_counter(vec);
+        size_t seen = *changes;
+        double* data = nrn_vector_data(vec);
+        int n = nrn_vector_capacity(vec);
+        // While *changes == seen, data[0] to data[n - 1] are the Vector's elements.
 
 .. c:function:: double nrn_property_get(const Object* obj, const char* name)
 

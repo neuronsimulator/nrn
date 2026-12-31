@@ -11,6 +11,7 @@ saves the pointtype as later argument to create and loc */
 #include "ocnotify.h"
 #include "parse_with_deps.hpp"
 #include "section.h"
+#include "nrnpy_hooks.h"
 
 
 extern char* pnt_map;
@@ -181,7 +182,7 @@ void nrn_seg_or_x_arg(int iarg, Section** psec, double* px) {
         Object* o = *hoc_objgetarg(iarg);
         *psec = (Section*) 0;
         if (o && nrnpy_o2loc_p_) {
-            (*nrnpy_o2loc_p_)(o, psec, px);
+            nrnpy_call(nrnpy_o2loc_p_, o, psec, px);
         }
         if (!(*psec)) {
             hoc_execerror("not a Python nrn.Segment", nullptr);
@@ -197,7 +198,7 @@ void nrn_seg_or_x_arg2(int iarg, Section** psec, double* px) {
         Object* o = *hoc_objgetarg(iarg);
         *psec = (Section*) 0;
         if (o && nrnpy_o2loc2_p_) {
-            (*nrnpy_o2loc2_p_)(o, psec, px);
+            nrnpy_call(nrnpy_o2loc2_p_, o, psec, px);
         }
         if (!(*psec)) {
             hoc_execerror("not a Python nrn.Segment, rxd.node, or other with a segment property",

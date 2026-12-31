@@ -4,7 +4,7 @@ set -ex
 # 3.12 stays first, so it is the default interpreter (Cython and the NumPy
 # headers). 3.11 is last, matching the MinGW installer. No arguments builds
 # against this list. ABI3 is off in the cmake line: an abi3 build rejects
-# 3.11, and this package ships libnrnpythonX.Y for each version.
+# 3.11, and this package ships the Python extension modules for each version.
 default_pythons="python3.12 python3.13 python3.14 python3.15 python3.11"
 
 if test "$RX3D_OPT" = "" ; then

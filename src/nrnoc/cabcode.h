@@ -30,10 +30,9 @@ Section* section_new(Symbol* sym);
 /// its symbol, name and section item. Does nothing for any other symbol.
 void nrn_section_new_symbol_free(Symbol* sym);
 
-#if USE_PYTHON
 struct NPySecObj;
+Section* section_new_owned(void* owner);
 Section* nrnpy_newsection(NPySecObj*);
-#endif
 
 int arc0at0(Section*);
 double nrn_ra(Section*);

@@ -8,6 +8,7 @@ import warnings
 import itertools
 from . import options
 from .rxdException import RxDException
+from ._pointers import address, ptr_array, ptr_array_type, ptr_or_value
 from . import initializer
 from collections.abc import Callable
 from typing import Any, Optional
@@ -21,6 +22,9 @@ import re
 
 # Update the structure_change_cnt & diam_change_cnt if the shape has changed
 _nrn_shape_update = nrn_dll_sym("nrn_shape_update_always")
+_structure_change_cnt = nrn_dll_sym("structure_change_cnt", ctypes.c_int)
+_diam_change_cnt = nrn_dll_sym("diam_change_cnt", ctypes.c_int)
+_v_structure_change = nrn_dll_sym("v_structure_change", ctypes.c_int)
 
 fptr_prototype = ctypes.CFUNCTYPE(None)
 
@@ -35,7 +39,7 @@ set_initialize.argtypes = [fptr_prototype]
 ECS_insert = nrn_dll_sym("ECS_insert")
 ECS_insert.argtypes = [
     ctypes.c_int,
-    ctypes.py_object,
+    ctypes.c_void_p,  # states
     ctypes.c_int,
     ctypes.c_int,
     ctypes.c_int,
@@ -45,8 +49,10 @@ ECS_insert.argtypes = [
     ctypes.c_double,
     ctypes.c_double,
     ctypes.c_double,
-    ctypes.py_object,
-    ctypes.py_object,
+    ctypes.c_void_p,  # volume fraction array, or NULL for the value that follows
+    ctypes.c_double,
+    ctypes.c_void_p,  # permeability array, or NULL for the value that follows
+    ctypes.c_double,
     ctypes.c_int,
     ctypes.c_double,
     ctypes.c_double,
@@ -59,7 +65,7 @@ ICS_insert_inhom = nrn_dll_sym("ICS_insert_inhom")
 
 ICS_insert_inhom.argtypes = ICS_insert.argtypes = [
     ctypes.c_int,
-    ctypes.py_object,
+    ctypes.c_void_p,  # states
     ctypes.c_long,
     numpy.ctypeslib.ndpointer(dtype=ctypes.c_long),
     numpy.ctypeslib.ndpointer(dtype=ctypes.c_long),
@@ -96,8 +102,9 @@ _set_grid_concentrations = nrn_dll_sym("set_grid_concentrations")
 _set_grid_concentrations.argtypes = [
     ctypes.c_int,
     ctypes.c_int,
-    ctypes.py_object,
-    ctypes.py_object,
+    ctypes.c_int,  # number of segments
+    numpy.ctypeslib.ndpointer(dtype=ctypes.c_long),  # grid indices
+    ptr_array_type,  # concentrations
 ]
 
 _ics_set_grid_concentrations = nrn_dll_sym("ics_set_grid_concentrations")
@@ -106,23 +113,26 @@ _ics_set_grid_concentrations.argtypes = [
     ctypes.c_int,
     numpy.ctypeslib.ndpointer(dtype=numpy.int64),
     numpy.ctypeslib.ndpointer(dtype=numpy.int64),
-    ctypes.py_object,
+    ctypes.c_int,  # number of segments
+    ptr_array_type,  # concentrations
 ]
 
 _set_grid_currents = nrn_dll_sym("set_grid_currents")
 _set_grid_currents.argtypes = [
     ctypes.c_int,
     ctypes.c_int,
-    ctypes.py_object,
-    ctypes.py_object,
-    ctypes.py_object,
+    ctypes.c_int,  # number of segments
+    numpy.ctypeslib.ndpointer(dtype=ctypes.c_long),  # grid indices
+    ptr_array_type,  # currents
+    numpy.ctypeslib.ndpointer(dtype=float),  # scale factors
 ]
 
 _ics_set_grid_currents = nrn_dll_sym("ics_set_grid_currents")
 _ics_set_grid_currents.argtypes = [
     ctypes.c_int,
     ctypes.c_int,
-    ctypes.py_object,
+    ctypes.c_int,  # number of segments
+    ptr_array_type,  # currents
     numpy.ctypeslib.ndpointer(dtype=float),
 ]
 
@@ -132,11 +142,21 @@ _delete_by_id.argtypes = [ctypes.c_int]
 
 # function to change extracellular tortuosity
 _set_tortuosity = nrn_dll_sym("set_tortuosity")
-_set_tortuosity.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.py_object]
+_set_tortuosity.argtypes = [
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.c_double,
+]
 
 # function to change extracellular volume fraction
 _set_volume_fraction = nrn_dll_sym("set_volume_fraction")
-_set_volume_fraction.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.py_object]
+_set_volume_fraction.argtypes = [
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.c_double,
+]
 
 
 # The difference here is that defined species only exists after rxd initialization
@@ -170,9 +190,11 @@ def _update_tortuosity(region) -> None:
             and not s._diffusion_characteristic
         ):
             if hasattr(region._permeability_vector, "_ref_x"):
-                _set_tortuosity(0, s._grid_id, region._permeability_vector._ref_x[0])
+                _set_tortuosity(
+                    0, s._grid_id, address(region._permeability_vector._ref_x[0]), 0.0
+                )
             else:
-                _set_tortuosity(0, s._grid_id, region._permeability_vector)
+                _set_tortuosity(0, s._grid_id, None, region._permeability_vector)
 
 
 def _update_volume_fraction(region) -> None:
@@ -187,10 +209,15 @@ def _update_volume_fraction(region) -> None:
         ):
             if hasattr(region._volume_fraction_vector, "_ref_x"):
                 _set_volume_fraction(
-                    0, s._grid_id, region._volume_fraction_vector._ref_x[0]
+                    0,
+                    s._grid_id,
+                    address(region._volume_fraction_vector._ref_x[0]),
+                    0.0,
                 )
             else:
-                _set_volume_fraction(0, s._grid_id, region._volume_fraction_vector)
+                _set_volume_fraction(
+                    0, s._grid_id, None, region._volume_fraction_vector
+                )
 
 
 def _1d_submatrix_n() -> int:
@@ -683,15 +710,25 @@ class SpeciesOnRegion(_SpeciesMathable):
         return self._species()._id
 
 
-def _xyz(seg):
-    """Return the (x, y, z) coordinate of the center of the segment."""
-    # TODO: this is very inefficient, especially since we're calling this for each segment not for each section; fix
-    sec = seg.sec
+def _section_points(sec):
+    """A section's 3-d points as lists (arc3d, x3d, y3d, z3d), for _xyz."""
     n3d = sec.n3d()
-    x3d = [sec.x3d(i) for i in range(n3d)]
-    y3d = [sec.y3d(i) for i in range(n3d)]
-    z3d = [sec.z3d(i) for i in range(n3d)]
-    arc3d = [sec.arc3d(i) for i in range(n3d)]
+    return (
+        [sec.arc3d(i) for i in range(n3d)],
+        [sec.x3d(i) for i in range(n3d)],
+        [sec.y3d(i) for i in range(n3d)],
+        [sec.z3d(i) for i in range(n3d)],
+    )
+
+
+def _xyz(seg, points=None):
+    """Return the (x, y, z) coordinate of the center of the segment.
+
+    points is _section_points(seg.sec). Callers that visit every segment of a
+    section pass it, so the points are read once per section, not per segment.
+    """
+    sec = seg.sec
+    arc3d, x3d, y3d, z3d = _section_points(sec) if points is None else points
     return (
         numpy.interp([seg.x * sec.L], arc3d, x3d)[0],
         numpy.interp([seg.x * sec.L], arc3d, y3d)[0],
@@ -762,7 +799,7 @@ class _IntracellularSpecies(_SpeciesMathable):
         if hasattr(self, "_dgrid"):
             self._grid_id = ICS_insert_inhom(
                 0,
-                self._states._ref_x[0],
+                address(self._states._ref_x[0]),
                 len(self.states),
                 self.neighbors,
                 self._x_line_defs,
@@ -780,7 +817,7 @@ class _IntracellularSpecies(_SpeciesMathable):
         else:
             self._grid_id = ICS_insert(
                 0,
-                self._states._ref_x[0],
+                address(self._states._ref_x[0]),
                 len(self.states),
                 self.neighbors,
                 self._x_line_defs,
@@ -978,7 +1015,8 @@ class _IntracellularSpecies(_SpeciesMathable):
                     self._grid_id,
                     self._surface_nodes_per_seg,
                     self._surface_nodes_per_seg_start_indices,
-                    self._concentration_neuron_pointers,
+                    len(self._concentration_neuron_pointers),
+                    ptr_array(self._concentration_neuron_pointers),
                 )
 
                 if self._name is not None and self._charge != 0:
@@ -1017,7 +1055,8 @@ class _IntracellularSpecies(_SpeciesMathable):
                     _ics_set_grid_currents(
                         grid_list_start,
                         self._grid_id,
-                        self._current_neuron_pointers,
+                        len(self._current_neuron_pointers),
+                        ptr_array(self._current_neuron_pointers),
                         self._scale_factors,
                     )
 
@@ -1254,6 +1293,8 @@ class _ExtracellularSpecies(_SpeciesMathable):
         self._region = region
         self._species = name
         self._charge = charge
+        self._pointers = None  # see _segment_pointers
+        self._pointers_key = None
         self._xlo, self._ylo, self._zlo = region._xlo, region._ylo, region._zlo
         self._dx = region._dx
         self._d = d
@@ -1304,7 +1345,7 @@ class _ExtracellularSpecies(_SpeciesMathable):
         if not hasattr(self._d, "__len__"):
             self._grid_id = ECS_insert(
                 0,
-                self._states._ref_x[0],
+                address(self._states._ref_x[0]),
                 self._nx,
                 self._ny,
                 self._nz,
@@ -1314,8 +1355,8 @@ class _ExtracellularSpecies(_SpeciesMathable):
                 self._dx[0],
                 self._dx[1],
                 self._dx[2],
-                self._alpha,
-                self._permability,
+                *ptr_or_value(self._alpha),
+                *ptr_or_value(self._permability),
                 bc_type,
                 bc_value,
                 atolscale,
@@ -1323,7 +1364,7 @@ class _ExtracellularSpecies(_SpeciesMathable):
         elif len(self._d) == 3:
             self._grid_id = ECS_insert(
                 0,
-                self._states._ref_x[0],
+                address(self._states._ref_x[0]),
                 self._nx,
                 self._ny,
                 self._nz,
@@ -1333,8 +1374,8 @@ class _ExtracellularSpecies(_SpeciesMathable):
                 self._dx[0],
                 self._dx[1],
                 self._dx[2],
-                self._alpha,
-                self._permability,
+                *ptr_or_value(self._alpha),
+                *ptr_or_value(self._permability),
                 bc_type,
                 bc_value,
                 atolscale,
@@ -1503,48 +1544,73 @@ class _ExtracellularSpecies(_SpeciesMathable):
         self._isalive()
         result = {}
         for sec in h.allsec():
-            result[sec] = [self.index_from_xyz(*_xyz(seg)) for seg in sec]
+            points = _section_points(sec)
+            result[sec] = [self.index_from_xyz(*_xyz(seg, points)) for seg in sec]
         return result
+
+    def _segment_pointers(self):
+        """The lists _update_pointers gives to C: grid indices, pointers to the
+        concentrations, pointers to the currents, current scale factors
+
+        One h.finitialize() asks for these several times. Finding them reads the
+        3D points of every section, so they are kept until the model changes."""
+        key = (_structure_change_cnt.value, _diam_change_cnt.value, h.FARADAY)
+        # a change that NEURON has not processed yet is not in the counts
+        pending = _v_structure_change.value or h.diam_changed
+        if self._pointers_key == key and not pending:
+            return self._pointers
+        from .geometry import _surface_areas1d
+
+        self._seg_indices = self._locate_segments()
+        grid_indices = []
+        concentrations = []
+        currents = []
+        scale_factors = []
+        has_currents = self._charge != 0 and not isinstance(
+            _defined_species[self._species][self._region](), Parameter
+        )
+        if has_currents:
+            tenthousand_over_charge_faraday = 10000.0 / (self._charge * h.FARADAY)
+            scale_factor = tenthousand_over_charge_faraday / (numpy.prod(self._dx))
+        stateo = "_ref_" + self._species + "o"
+        ispecies = "_ref_i" + self._species
+        for sec, indices in self._seg_indices.items():
+            areas = _surface_areas1d(sec) if has_currents else indices
+            for seg, area, i in zip(sec, areas, indices):
+                if i is not None:
+                    grid_indices.append(i)
+                    concentrations.append(getattr(seg, stateo))
+                    if has_currents:
+                        currents.append(getattr(seg, ispecies))
+                        scale_factors.append(float(scale_factor * area))
+        self._pointers = (grid_indices, concentrations, currents, scale_factors)
+        self._pointers_key = None if pending else key
+        return self._pointers
 
     def _update_pointers(self):
         # TODO: call this anytime the _grid_id changes and anytime the structure_change_count change
         self._isalive()
         if self._species is None:
             return
-        self._seg_indices = self._locate_segments()
-        from .geometry import _surface_areas1d
-
         grid_list = 0
-        grid_indices = []
-        neuron_pointers = []
-        stateo = "_ref_" + self._species + "o"
-        for sec, indices in self._seg_indices.items():
-            for seg, i in zip(sec, indices):
-                if i is not None:
-                    grid_indices.append(i)
-                    neuron_pointers.append(getattr(seg, stateo))
+        grid_indices, concentrations, currents, scale_factors = self._segment_pointers()
         _set_grid_concentrations(
-            grid_list, self._grid_id, grid_indices, neuron_pointers
+            grid_list,
+            self._grid_id,
+            len(grid_indices),
+            numpy.array(grid_indices, dtype=ctypes.c_long),
+            ptr_array(concentrations),
         )
-        if self._charge == 0 or isinstance(
-            _defined_species[self._species][self._region](), Parameter
-        ):
-            _set_grid_currents(grid_list, self._grid_id, [], [], [])
-        else:
-            tenthousand_over_charge_faraday = 10000.0 / (self._charge * h.FARADAY)
-            scale_factor = tenthousand_over_charge_faraday / (numpy.prod(self._dx))
-            ispecies = "_ref_i" + self._species
-            neuron_pointers = []
-            scale_factors = []
-            for sec, indices in self._seg_indices.items():
-                for seg, surface_area, i in zip(sec, _surface_areas1d(sec), indices):
-                    if i is not None:
-                        neuron_pointers.append(getattr(seg, ispecies))
-                        scale_factors.append(float(scale_factor * surface_area))
-            # TODO: MultiCompartment reactions ?
-            _set_grid_currents(
-                grid_list, self._grid_id, grid_indices, neuron_pointers, scale_factors
-            )
+        # TODO: MultiCompartment reactions ?
+        # with MPI every rank must make this call, even if its own model is unchanged
+        _set_grid_currents(
+            grid_list,
+            self._grid_id,
+            len(currents),
+            numpy.array(grid_indices if currents else [], dtype=ctypes.c_long),
+            ptr_array(currents),
+            numpy.array(scale_factors, dtype=float),
+        )
 
     def _import_concentration(self):
         """set node values to those of the corresponding NEURON segments"""

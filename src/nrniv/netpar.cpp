@@ -1330,10 +1330,8 @@ int nrnthread_all_spike_vectors_return(std::vector<double>& spiketvec,
             all_spikegidvec->obj_ != NULL && all_spikegidvec->obj_->refcount > 0) {
             all_spiketvec->buffer_size(spiketvec.size() + all_spiketvec->size());
             all_spikegidvec->buffer_size(spikegidvec.size() + all_spikegidvec->size());
-            all_spiketvec->vec().insert(all_spiketvec->end(), spiketvec.begin(), spiketvec.end());
-            all_spikegidvec->vec().insert(all_spikegidvec->end(),
-                                          spikegidvec.begin(),
-                                          spikegidvec.end());
+            all_spiketvec->append(spiketvec.begin(), spiketvec.end());
+            all_spikegidvec->append(spikegidvec.begin(), spikegidvec.end());
 
         } else {  // different underlying vectors for PreSyns
             for (size_t i = 0; i < spikegidvec.size(); ++i) {

@@ -42,6 +42,7 @@ pval = pval_praxis(i, Vector)
 #include "nrnpy.h"
 #include "parse.hpp"
 #include "scoplib.h"
+#include "nrnpy_hooks.h"
 
 extern double chkarg(int, double, double);
 extern IvocVect* vector_new2(IvocVect* vec);
@@ -259,7 +260,7 @@ static double efun(double* v, long int n) {
         for (i = 0; i < n; ++i) {
             px[i] = v[i];
         }
-        err = neuron::python::methods.praxis_efun(efun_py, efun_py_arg);
+        err = nrnpy_call(neuron::python::methods.praxis_efun, efun_py, efun_py_arg);
         for (i = 0; i < n; ++i) {
             v[i] = px[i];
         }

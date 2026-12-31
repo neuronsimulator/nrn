@@ -54,12 +54,12 @@ def test_hoc_range_variable(capfd):
     h.delete_section(sec=h.nan_soma)
 
 
-def test_connect(capfd):
+def test_connect():
     parent = h.Section(name="parent")
     child = h.Section(name="child")
-    with pytest.raises(RuntimeError):
+    # ValueError, as for any other parent position outside 0 to 1
+    with pytest.raises(ValueError):
         child.connect(parent, nan, 0)
-    assert "must connect from 0<=x<=1 of parent" in capfd.readouterr().err
     assert child.parentseg() is None
 
 

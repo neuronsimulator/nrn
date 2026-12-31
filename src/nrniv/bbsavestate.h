@@ -106,7 +106,9 @@ void bbss_save(void* bbss, int gid, char* buffer, int sz);
 /** Call this for each item of the gids from bbss_buffer_counts, the number of
  * buffers that were concatenated for the gid, and the concatenated buffer (the
  * concatenated buffer does NOT contain npiece as the first value in the char*
- * buffer pointer). sz is the size of the buffer (error checking only).
+ * buffer pointer). sz is the size of the buffer (error checking only). If this
+ * throws, the restore is abandoned: free bbss with bbss_save_done, not
+ * bbss_restore_done.
  */
 void bbss_restore(void* bbss, int gid, int npiece, char* buffer, int sz);
 
