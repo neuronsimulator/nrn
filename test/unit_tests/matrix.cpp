@@ -1,13 +1,23 @@
 #include <ocmatrix.h>
+#include <algorithm>
 #include <vector>
 #include <iostream>
+#include <sstream>
 #include "ivocvect.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_vector.hpp>
 using namespace Catch::literals;
 
+static void assign(IvocVect& v, const std::vector<double>& values) {
+    v.resize(values.size());
+    std::copy(values.begin(), values.end(), v.begin());
+}
+
 template <typename T = double>
-class ApproxOrOpposite: public Catch::MatcherBase<std::vector<T>> {
+class ApproxOrOpposite: public Catch::Matchers::MatcherBase<std::vector<T>> {
     std::vector<T> vec;
 
   public:
@@ -60,7 +70,7 @@ class ApproxOrOpposite: public Catch::MatcherBase<std::vector<T>> {
         return *this;
     }
 
-    mutable Catch::Detail::Approx approx = Catch::Detail::Approx::custom();
+    mutable Catch::Approx approx = Catch::Approx::custom();
 };
 
 bool compareMatrix(OcMatrix& m, const std::vector<std::vector<double>>& ref) {
@@ -68,7 +78,7 @@ bool compareMatrix(OcMatrix& m, const std::vector<std::vector<double>>& ref) {
     for (int i = 0; i < m.nrow(); ++i) {
         REQUIRE(m.ncol() == ref[i].size());
         for (int j = 0; j < m.ncol(); ++j) {
-            REQUIRE(m.getval(i, j) == Catch::Detail::Approx(ref[i][j]).margin(1e-10));
+            REQUIRE(m.getval(i, j) == Catch::Approx(ref[i][j]).margin(1e-10));
         }
     }
     return true;
@@ -98,14 +108,6 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
             std::vector<std::pair<int, int>> nzs = m.nonzeros();
             std::vector<std::pair<int, int>> res = {{0, 0}, {1, 1}, {2, 2}, {3, 0}, {3, 1}, {3, 2}};
             REQUIRE(nzs == res);
-        }
-        {
-            std::vector<int> x, y;
-            m.nonzeros(x, y);
-            std::vector<int> res_x = {0, 1, 2, 3, 3, 3};
-            std::vector<int> res_y = {0, 1, 2, 0, 1, 2};
-            REQUIRE(x == res_x);
-            REQUIRE(y == res_y);
         }
         {
             m.setcol(1, 4.0);
@@ -161,7 +163,7 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
         {
             OcFullMatrix n(4, 3);
             m.exp(&n);
-            REQUIRE(n(0, 0) == Catch::Detail::Approx(442925.));
+            REQUIRE(n(0, 0) == Catch::Approx(442925.));
             REQUIRE(compareMatrix(n,
                                   {{442925., 938481., 938481.},
                                    {651970., 1381407., 1381407.},
@@ -200,21 +202,21 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
             IvocVect v(3);
             m.getdiag(1, &v);
             REQUIRE_THAT(v.vec(), Catch::Matchers::Approx(std::vector<double>({72., 114., 0.})));
-            v.vec() = {0., 72., 114.};
+            assign(v, {0., 72., 114.});
             m.setdiag(-1, &v);
             REQUIRE(compareMatrix(m, {{42., 72., 72.}, {72., 114., 114.}, {1., 114., 2.}}));
         }
         {
             IvocVect v(3);
             m.getdiag(-2, &v);
-            REQUIRE(v.vec()[2] == Catch::Detail::Approx(1.0));
-            v.vec() = {1., 0., 0.};
+            REQUIRE(v.vec()[2] == Catch::Approx(1.0));
+            assign(v, {1., 0., 0.});
             m.setdiag(2, &v);
             REQUIRE(compareMatrix(m, {{42., 72., 1.}, {72., 114., 114.}, {1., 114., 2.}}));
         }
         {
             IvocVect v(3);
-            v.vec() = {1, 1, 1};
+            assign(v, {1, 1, 1});
             IvocVect vout(3);
             m.mulv(&v, &vout);
             REQUIRE_THAT(vout.vec(),
@@ -236,7 +238,7 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
         }
         {
             IvocVect v(3);
-            v.vec() = {1, 1, 1};
+            assign(v, {1, 1, 1});
             IvocVect vout(3);
             m.solv(&v, &vout, false);
             REQUIRE_THAT(vout.vec(),
@@ -250,22 +252,22 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
         {
             IvocVect v(3);
             OcFullMatrix n(3, 3);
-            v.vec() = {1, 2, 3};
+            assign(v, {1, 2, 3});
             m.setrow(0, &v);
-            v.vec() = {2, 1, 4};
+            assign(v, {2, 1, 4});
             m.setrow(1, &v);
-            v.vec() = {3, 4, 1};
+            assign(v, {3, 4, 1});
             m.setrow(2, &v);
             m.symmeigen(&n, &v);
             REQUIRE_THAT(v.vec(),
                          Catch::Matchers::Approx(
-                             std::vector<double>({7.074673, -0.88679, -3.18788})));
+                             std::vector<double>({-3.18788, -0.88679, 7.074673})));
             n.getcol(0, &v);
-            REQUIRE_THAT(v.vec(), ApproxOrOpposite({0.50578, 0.5843738, 0.634577}));
+            REQUIRE_THAT(v.vec(), ApproxOrOpposite({-0.255231, -0.601301, 0.7571611}));
             n.getcol(1, &v);
             REQUIRE_THAT(v.vec(), ApproxOrOpposite({-0.8240377, 0.544925, 0.154978}));
             n.getcol(2, &v);
-            REQUIRE_THAT(v.vec(), ApproxOrOpposite({-0.255231, -0.601301, 0.7571611}));
+            REQUIRE_THAT(v.vec(), ApproxOrOpposite({0.50578, 0.5843738, 0.634577}));
         }
         {
             m.resize(2, 2);
@@ -277,18 +279,18 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
             // For comparison of u and v and problems with signs, see:
             // https://www.educative.io/blog/sign-ambiguity-in-singular-value-decomposition
             IvocVect c(4);
-            c.vec() = {u(0, 0), u(0, 1), v(0, 0), v(0, 1)};
+            assign(c, {u(0, 0), u(0, 1), v(0, 0), v(0, 1)});
             CHECK_THAT(c.vec(), ApproxOrOpposite({0.70710, 0.70710, 0.70710, 0.70710}));
-            c.vec() = {u(1, 0), u(1, 1), v(1, 0), v(1, 1)};
+            assign(c, {u(1, 0), u(1, 1), v(1, 0), v(1, 1)});
             CHECK_THAT(c.vec(), ApproxOrOpposite({0.70710, -0.70710, -0.70710, 0.70710}));
         }
         {
             m.resize(2, 3);
             {
                 IvocVect s(3);
-                s.vec() = {3., 2., 2.};
+                assign(s, {3., 2., 2.});
                 m.setrow(0, &s);
-                s.vec() = {2., 3., -2.};
+                assign(s, {2., 3., -2.});
                 m.setrow(1, &s);
             }
             OcFullMatrix u(2, 2);
@@ -299,24 +301,24 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
             // For comparison of u and v and problems with signs, see:
             // https://www.educative.io/blog/sign-ambiguity-in-singular-value-decomposition
             IvocVect c(5);
-            c.vec() = {u(0, 0), u(0, 1), v(0, 0), v(0, 1), v(0, 2)};
+            assign(c, {u(0, 0), u(0, 1), v(0, 0), v(0, 1), v(0, 2)});
             CHECK_THAT(c.vec(),
                        ApproxOrOpposite({0.70710, 0.70710, 0.70710, 0.70710, 0.}).margin(1e-10));
-            c.vec() = {u(1, 0), u(1, 1), v(1, 0), v(1, 1), v(1, 2)};
+            assign(c, {u(1, 0), u(1, 1), v(1, 0), v(1, 1), v(1, 2)});
             CHECK_THAT(c.vec(),
                        ApproxOrOpposite({0.70710, -0.70710, 0.235702, -0.235702, 0.942809}));
-            c.vec() = {0., 0., v(2, 0), v(2, 1), v(2, 2)};
+            assign(c, {0., 0., v(2, 0), v(2, 1), v(2, 2)});
             CHECK_THAT(c.vec(), ApproxOrOpposite({0., 0., 0.66666, -0.66666, -0.3333333}));
         }
         {  // Try with vectors too short
             IvocVect s(2);
-            s.vec() = {1., 2.};
+            assign(s, {1., 2.});
             m.setrow(0, &s);
             REQUIRE(compareMatrix(m, {{1., 2., 2.}, {2., 3., -2.}}));
             m.setcol(0, &s);
             REQUIRE(compareMatrix(m, {{1., 2., 2.}, {2., 3., -2.}}));
             IvocVect d(1);
-            d.vec() = {1.};
+            assign(d, {1.});
             m.setdiag(0, &d);
             REQUIRE(compareMatrix(m, {{1., 2., 2.}, {2., 3., -2.}}));
         }
@@ -331,10 +333,9 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
             REQUIRE(m.sprowlen(1) == 1);
         }
         {
-            std::vector<int> x, y, result = {0, 1, 2};
-            m.nonzeros(x, y);
-            REQUIRE(x == result);
-            REQUIRE(y == result);
+            std::vector<std::pair<int, int>> nzs = m.nonzeros();
+            std::vector<std::pair<int, int>> res = {{0, 0}, {1, 1}, {2, 2}};
+            REQUIRE(nzs == res);
         }
         {
             double* pmep = m.mep(1, 1);
@@ -346,7 +347,7 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
             int col{};
             double value = m.spgetrowval(2, 0, &col);
             REQUIRE(col == 2);
-            REQUIRE(value == Catch::Detail::Approx(1.0));
+            REQUIRE(value == Catch::Approx(1.0));
         }
         {  // m.zero() don't erase the matrix but only replace existing values by 0.
             m.zero();
@@ -377,38 +378,38 @@ SCENARIO("A Matrix", "[neuron_ivoc][OcMatrix]") {
 
         {
             IvocVect v(3);
-            v.vec() = {1, 2, 3};
+            assign(v, {1, 2, 3});
             m.setrow(0, &v);
             REQUIRE(compareMatrix(m, {{1., 2., 3.}, {4., 1., 2.}, {3., 4., 1.}}));
         }
         {
             IvocVect v(3);
-            v.vec() = {1, 2, 3};
+            assign(v, {1, 2, 3});
             m.setcol(0, &v);
             REQUIRE(compareMatrix(m, {{1., 2., 3.}, {2., 1., 2.}, {3., 4., 1.}}));
         }
         {
             IvocVect v(3);
-            v.vec() = {1, 2, 3};
+            assign(v, {1, 2, 3});
             m.setdiag(0, &v);
             REQUIRE(compareMatrix(m, {{1., 2., 3.}, {2., 2., 2.}, {3., 4., 3.}}));
         }
         {
             IvocVect v(3);
-            v.vec() = {0., 1., 2.};
+            assign(v, {0., 1., 2.});
             m.setdiag(-1, &v);
             REQUIRE(compareMatrix(m, {{1., 2., 3.}, {1., 2., 2.}, {3., 2., 3.}}));
         }
         {
             IvocVect v(3);
-            v.vec() = {1, 2, 3};
+            assign(v, {1, 2, 3});
             IvocVect out(3);
             m.mulv(&v, &out);
             REQUIRE_THAT(out.vec(), Catch::Matchers::Approx(std::vector<double>({14., 11., 16.})));
         }
         {
             IvocVect v(3);
-            v.vec() = {1, 1, 1};
+            assign(v, {1, 1, 1});
             IvocVect vout(3);
             m.solv(&v, &vout, false);
             REQUIRE_THAT(vout.vec(), Catch::Matchers::Approx(std::vector<double>({0., 0.5, 0.})));
