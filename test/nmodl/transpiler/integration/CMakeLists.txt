@@ -34,3 +34,9 @@ foreach(modfile ${modfiles})
     cpp_cc_configure_sanitizers(TEST ${test})
   endforeach()
 endforeach()
+
+# =============================================================================
+# the version option does not need a mod file
+# =============================================================================
+add_test(NAME nmodl_version COMMAND $<TARGET_FILE:nmodl> --version)
+cpp_cc_configure_sanitizers(TEST nmodl_version)
