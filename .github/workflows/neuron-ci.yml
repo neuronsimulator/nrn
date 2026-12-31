@@ -585,6 +585,9 @@ jobs:
   # Final CI stays unreported until Check full CI is on, so a short run
   # would otherwise look unfinished. This job is that run's pass or fail.
   # It is not a required check. On a full run it is skipped.
+  # The job itself is only a few seconds. The line reports the workflow's
+  # start through the time the Ubuntu jobs finish. Minute rounding matches
+  # ci/ci_duration_comment.sh.
   short-ci:
     name: Short CI
     needs: [plan, ci]
@@ -595,14 +598,36 @@ jobs:
       && (needs.ci.result == 'success' || needs.ci.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      actions: read
     steps:
       - name: Record the short run
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           result="${{ needs.ci.result }}"
+          finish=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          start=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq '.created_at // .run_started_at // empty' || true)
+          span=""
+          if [ -n "$start" ]; then
+            delta=$(( $(date -u -d "$finish" +%s) - $(date -u -d "$start" +%s) ))
+            if [ "$delta" -lt 30 ]; then
+              elapsed="<1 min"
+            else
+              elapsed="$(( (delta + 30) / 60 )) min"
+            fi
+            ds=$(date -u -d "$start + 30 seconds" +'%Y-%m-%d %H:%M')
+            if [ "$(date -u -d "$start + 30 seconds" +%Y-%m-%d)" = "$(date -u -d "$finish + 30 seconds" +%Y-%m-%d)" ]; then
+              df=$(date -u -d "$finish + 30 seconds" +%H:%M)
+            else
+              df=$(date -u -d "$finish + 30 seconds" +'%Y-%m-%d %H:%M')
+            fi
+            span="${elapsed}, ${ds} to ${df} UTC. "
+          fi
           if [ "$result" = "success" ]; then
-            echo "::notice title=Short CI::Ubuntu CI passed. Slow jobs were not requested."
+            echo "::notice title=Short CI::Ubuntu CI passed. ${span}Slow jobs were not requested."
           else
-            echo "::error title=Short CI::Ubuntu CI failed. Slow jobs were not requested."
+            echo "::error title=Short CI::Ubuntu CI failed. ${span}Slow jobs were not requested."
           fi
           test "$result" = "success"
 
