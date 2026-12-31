@@ -1397,6 +1397,19 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
     Used to determine if special array access methods are needed.
     For example, :class:`VClamp` objects have an array of ``amp`` values.
 
+.. c:function:: bool nrn_symbol_is_public(const Symbol* sym)
+
+    Check if a member of a class is public.
+
+    :param sym: Symbol of a member, from the class's :c:func:`nrn_symbol_table`
+        or from :c:func:`nrn_method_symbol`.
+    :returns: ``true`` for a name a HOC template declares ``public`` and for the
+        members of built-in classes. ``false`` for a template's other names,
+        including those it declares ``external``, and for ``NULL``.
+
+    Python's ``dir(obj)`` lists only public members. Top-level symbols are not
+    declared ``public``, so for them the result has no meaning.
+
 .. c:function:: void nrn_double_push(double val)
 
     Push a double value onto the NEURON execution stack.
@@ -2457,7 +2470,8 @@ Miscellaneous
     opaque pointer returns NaN.
 
     On an object of a HOC template (``begintemplate``), any double member can
-    be read, public or not, as from Python. A name that is not a double member,
+    be read, public or not, as from Python. A name the template declares
+    ``external`` is the top-level variable. A name that is not a double member,
     or an out-of-range index, returns NaN; the setters then do nothing. The same
     holds for :c:func:`nrn_property_array_get`, :c:func:`nrn_property_set`,
     :c:func:`nrn_property_array_set`, :c:func:`nrn_property_push`,
@@ -2658,7 +2672,8 @@ Miscellaneous
 .. c:function:: Object* nrn_property_object_get(const Object* obj, const char* name)
 
     Get the object held by an ``objref`` member of a HOC template object,
-    public or not.
+    public or not. A name the template declares ``external`` is the top-level
+    ``objref``, here and in :c:func:`nrn_property_object_set`.
 
     :param obj: Object of a HOC template (``begintemplate``).
     :param name: Name of the ``objref`` member.
