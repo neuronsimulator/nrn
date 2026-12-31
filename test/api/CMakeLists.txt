@@ -23,6 +23,7 @@ foreach(
   raw_hoc_errors.cpp
   runtime_pythonobject_marshaling.cpp
   section_change_counter.cpp
+  section_new_delete.cpp
   section_tree.cpp
   sectionlist_iterator_deleted.cpp
   sectionlist_to_array.cpp
@@ -31,6 +32,7 @@ foreach(
   sections.cpp
   stack_pops.cpp
   symbol_array_dims.cpp
+  symbol_is_public.cpp
   symbol_object_string.cpp
   template_property.cpp
   vclamp.cpp)
