@@ -582,6 +582,30 @@ jobs:
           bash ci/ci_publish_check.sh "Final CI" "$conclusion" "NEURON CI" "Matrix result: ${result}."
           test "$conclusion" = "success"
 
+  # Final CI stays unreported until Check full CI is on, so a short run
+  # would otherwise look unfinished. This job is that run's pass or fail.
+  # It is not a required check. On a full run it is skipped.
+  short-ci:
+    name: Short CI
+    needs: [plan, ci]
+    if: >-
+      always() && !cancelled()
+      && needs.plan.outputs.build == 'true'
+      && needs.plan.outputs.full != 'true'
+      && (needs.ci.result == 'success' || needs.ci.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Record the short run
+        run: |
+          result="${{ needs.ci.result }}"
+          if [ "$result" = "success" ]; then
+            echo "::notice title=Short CI::Ubuntu CI passed. Slow jobs were not requested."
+          else
+            echo "::error title=Short CI::Ubuntu CI failed. Slow jobs were not requested."
+          fi
+          test "$result" = "success"
+
   # One comment per commit, edited again by wheels, coverage, and the
   # installer. A skipped build (docs-only, or an unrelated label) has no row.
   # continue-on-error keeps a comment failure from turning a green run red.
