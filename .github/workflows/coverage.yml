@@ -322,3 +322,34 @@ jobs:
           fi
           bash ci/ci_publish_check.sh "Code Coverage" "$conclusion" "Code coverage" "Job status: ${{ job.status }}."
           test "$conclusion" = "success"
+
+  # Edits the same per-commit comment as NEURON CI. Skipped unless coverage ran.
+  duration:
+    name: Record CI duration
+    needs: [plan, coverage]
+    if: >-
+      always() && !cancelled()
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (needs.coverage.result == 'success' || needs.coverage.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out duration script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Update the wall-clock comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_LABEL: Code coverage
+        run: bash ci/ci_duration_comment.sh

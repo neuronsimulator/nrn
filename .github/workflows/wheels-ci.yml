@@ -165,3 +165,35 @@ jobs:
           issue-number: ${{ github.event.pull_request.number }}
           body: |
             ✔️ ${{ github.event.pull_request.head.sha }} -> [artifacts URL](${{ steps.merge-artifacts.outputs.artifact-url }})
+
+  # After foreign ctest, so the finish includes it. The artifact comment
+  # above stays a separate comment.
+  duration:
+    name: Record CI duration
+    needs: [plan, build-short, build-slow, foreign-short, foreign-slow, merge]
+    if: >-
+      always() && !cancelled()
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (needs.build-short.result == 'success' || needs.build-short.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out duration script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Update the wall-clock comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_LABEL: Wheels
+        run: bash ci/ci_duration_comment.sh

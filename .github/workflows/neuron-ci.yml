@@ -581,3 +581,36 @@ jobs:
           fi
           bash ci/ci_publish_check.sh "Final CI" "$conclusion" "NEURON CI" "Matrix result: ${result}."
           test "$conclusion" = "success"
+
+  # One comment per commit, edited again by wheels, coverage, and the
+  # installer. A skipped build (docs-only, or an unrelated label) has no row.
+  # continue-on-error keeps a comment failure from turning a green run red.
+  duration:
+    name: Record CI duration
+    needs: [plan, ci, report-final]
+    if: >-
+      always() && !cancelled()
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (needs.ci.result == 'success' || needs.ci.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out duration script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Update the wall-clock comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_LABEL: NEURON CI
+        run: bash ci/ci_duration_comment.sh

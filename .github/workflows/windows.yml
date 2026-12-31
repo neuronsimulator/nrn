@@ -141,3 +141,36 @@ jobs:
       run: .\ci\win_test_installer.cmd
       shell: cmd
       working-directory: ${{runner.workspace}}\nrn
+
+  # Not on a release dispatch. release.yml calls this workflow, and that
+  # run's event is workflow_dispatch, so the pull_request check below skips
+  # this job and a release installer is unchanged.
+  duration:
+    name: Record CI duration
+    needs: [plan, WindowsInstaller]
+    if: >-
+      always() && !cancelled()
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (needs.WindowsInstaller.result == 'success' || needs.WindowsInstaller.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out duration script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Update the wall-clock comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_LABEL: Windows installer
+        run: bash ci/ci_duration_comment.sh
