@@ -391,8 +391,9 @@ def _checked_rangevar_set(mech, sym, value):
     (gap-96); nrn_rangevar_set would then throw through ctypes and abort. With
     the nothrow setter the check runs again and raises NEURON's error."""
     sec_ptr = mech._seg._sec._sec
-    # A gc pass since the caller's check can have moved mech to another x. Nothing
-    # that can run one comes between this comparison and the call.
+    # A gc pass since the caller's check can have moved mech to another x. From
+    # Python 3.12 on none can run between this comparison and the call; on 3.11
+    # one can, while ctypes converts the arguments (gap-68).
     while mech._seen != _storage_changes[0]:
         mech._check_valid_for_assignment()
     if _RANGEVAR_SET_NOTHROW(

@@ -701,7 +701,7 @@ class _SectionArrayRangeVar(_ArrayRangeVar):
             _read_element(sec, self._x, name, sym, index)
             raise RuntimeError(
                 "hoc_execerror: extracellular mechanism not inserted in section "
-                + sec.name()
+                + Section.name(sec)
             )
         for x in _nseg_xs(nseg):
             if _RANGEVAR_SET_NOTHROW(
