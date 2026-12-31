@@ -1830,6 +1830,9 @@ class NEURON(metaclass=_TopLevelMeta):
                     if _type == TYPES.VAR and _subtype == 1:
                         # NEURON returns the integer itself, not a pointer.
                         return getattr(self, base_name)
+                    if _type == TYPES.VAR and _subtype == TYPES.USERPROPERTY:
+                        # L, nseg, Ra, rallbranch; all four since nrn#4040.
+                        raise TypeError("Cannot be a reference")
                     if _type == TYPES.RANGEVAR:
                         raise TypeError(
                             f"Cannot access {name} (NEURON type {_type}) directly."

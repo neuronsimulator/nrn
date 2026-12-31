@@ -46,10 +46,12 @@ _PICKLE_MARK = "\x01myneuron-pickle:"
 _TOKEN_BASE = 2.0**52
 _next_token = itertools.count(1)
 
-# token -> return value of a finished Python job not yet taken by pyret().
+# token -> pickled result of a finished Python job not yet taken by pyret().
 _results = {}
 # token -> (result key, arguments) of a job this process submitted.
 _submitted = {}
+# True while pc.working() runs: it raises the error of a job that fails in it.
+_in_working = [False]
 # Token of the Python job pc.working() last returned, or None.
 _current = [None]
 # Arguments of that job not yet unpacked with pc.upk*; None once another
@@ -158,7 +160,7 @@ def _raise_hoc_error(pc, name, args, failure):
 def _encode(obj):
     try:
         return _PICKLE_MARK + base64.b64encode(pickle.dumps(obj)).decode("ascii")
-    except Exception as exc:
+    except BaseException as exc:
         raise _py_failure(exc) from None
 
 
@@ -167,7 +169,7 @@ def _decode(text):
         raise _hoc_failure("BBSLocal error in  upkpickle data")
     try:
         return pickle.loads(base64.b64decode(text[len(_PICKLE_MARK) :]))
-    except Exception as exc:
+    except BaseException as exc:
         raise _py_failure(exc) from None
 
 
@@ -202,22 +204,41 @@ def _pc():
 def run_job(payload):
     """Body of the HOC function ``_mn_pyjob``: run a submitted Python job.
 
-    A job's error is a ``_Failure``, which pc.working() raises as NEURON's.
+    A job's error is a ``_Failure``, which pc.working() raises as NEURON's. On
+    a rank that serves jobs in pc.runworker() no call returns to raise it, so
+    there it is a HOC error at once, on which NEURON aborts MPI.
     """
+    try:
+        return _run_job(payload)
+    except _Failure as failure:
+        if not _in_working[0]:
+            _worker_error(failure)
+        raise
+
+
+def _worker_error(failure):
+    from . import n
+
+    pc = _pc()
+    if pc.nhost_world() > 1:
+        # aborts MPI; raises only after pc.mpiabort_on_error(0)
+        n.execerror(failure.message or f"{pc}::runworker: {failure.what}", "")
+
+
+def _run_job(payload):
     token, key, owner, func, args = _decode(payload)
     try:
         value = func(*args)
-    except SystemExit:  # NEURON's PyErr_Print exits the process
-        raise
-    except BaseException as exc:
+    except BaseException as exc:  # SystemExit too, as in NEURON since nrn#4030
         raise _py_failure(exc) from None
+    result = _encode(value)  # as in NEURON, on every rank and for pc.context too
     if key is None:  # pc.context: no result
         return token
     pc = _pc()
     if int(pc.id_world()) == owner:
-        _results[token] = value
+        _results[token] = result
     elif int(pc.id_bbs()) >= 0:  # -1 on a subworld's other ranks, which run it too
-        pc.post(key, _encode(value))
+        pc.post(key, result)
     return token
 
 
@@ -237,7 +258,7 @@ def _submit(pc, native, name, args):
 
 
 def _start_job(pc, token):
-    """pc.working() returned the Python job ``token``: fetch its value."""
+    """pc.working() returned the Python job ``token``: fetch its pickled result."""
     key, job_args = _submitted.pop(token)
     if token not in _results:  # another rank ran it and posted the value
         from . import n
@@ -245,7 +266,7 @@ def _start_job(pc, token):
         pc.take(key)
         text = n.ref("")
         pc.upkstr(text)
-        _results[token] = _decode(text[0])
+        _results[token] = text[0]
     _current[0] = token
     _unpack[0] = list(job_args)
 
@@ -430,7 +451,11 @@ def _python_method(pc, name, native):
                 _results.pop(_current[0], None)  # never taken by pyret()
                 _current[0] = None
             _unpack[0] = None
-            job = native()
+            outer, _in_working[0] = _in_working[0], True
+            try:
+                job = native()
+            finally:
+                _in_working[0] = outer
             if job:
                 value = pc.retval()  # native while _current is None
                 if value in _submitted:
@@ -447,7 +472,7 @@ def _python_method(pc, name, native):
             if token is None or token not in _results:
                 # NEURON unpickles an empty message
                 raise _py_failure(EOFError("Ran out of input"))
-            return _results.pop(token)
+            return _decode(_results.pop(token))
 
         return pyret
     raise AssertionError(name)
