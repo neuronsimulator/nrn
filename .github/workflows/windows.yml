@@ -173,4 +173,5 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           WORKFLOW_LABEL: Windows installer
+          WORKFLOW_RESULT: ${{ needs.WindowsInstaller.result }}
         run: bash ci/ci_duration_comment.sh

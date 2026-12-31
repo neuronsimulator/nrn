@@ -1,28 +1,25 @@
 #!/bin/bash
-# Keep one pull-request comment with the wall clock of the long CI workflows.
+# One pull-request comment that says what CI did and what to do next.
 #
 # NEURON CI, wheels, coverage, and the Windows installer each call this when
-# their build actually finished (success or failure). The comment is edited
-# in place. The span is the earliest start through the latest finish among
-# the rows that have finished.
+# their build finished. The comment is edited in place. Azure is read from
+# its public build record, matched on pr.sourceSha. Elapsed time uses the
+# build's startTime, so a retry does not count the hours the failed build
+# sat. A retry that finishes after every GitHub job is picked up the next
+# time one of those jobs updates the comment.
 #
-# Azure often finishes last, so no GitHub job is left to edit the table.
-# Azure posts its own one-line comment. When a GitHub workflow finishes
-# later, this script copies Azure's times from the public build record,
-# matched on pr.sourceSha. queueTime is the start.
-#
-# Formatting and YAML are omitted. They are too short to move the span.
-# A skipped build does not call this script.
+# Formatting and YAML are omitted. A skipped build does not call this script.
+# Older commits keep the newest comment for that commit and no separate
+# Azure timing line.
 #
 # Usage:
-#   WORKFLOW_LABEL, PR_NUMBER, HEAD_SHA, GITHUB_REPOSITORY, and GH_TOKEN
-#   are required. GITHUB_RUN_ID supplies the start (created_at). DRY_RUN=1
-#   prints the comment and does not post. START_ISO and FINISH_ISO override
-#   the run lookup, which is how the local test avoids the Actions API.
-#   ci_duration_comment.sh --self-test checks the arithmetic and the
-#   Azure record for pull request 4043.
+#   WORKFLOW_LABEL, WORKFLOW_RESULT, PR_NUMBER, HEAD_SHA, GITHUB_REPOSITORY,
+#   and GH_TOKEN are required. GITHUB_RUN_ID supplies the start (created_at).
+#   WHEELS_URL is the merged wheels artifact, when this is the wheels job.
+#   DRY_RUN=1 prints the comment and does not post. START_ISO and FINISH_ISO
+#   override the run lookup. --self-test checks the arithmetic and Azure.
+#   --refresh rewrites the current commit's comment from the saved rows.
 #
-# The Azure one-liner in azure-pipelines.yml uses the same minute rounding.
 # A negative or sub-30-second span is "<1 min". Otherwise minutes are
 # (seconds + 30) / 60.
 
@@ -38,38 +35,40 @@ ORDER=(
 
 declare -gA STARTS=()
 declare -gA FINISHES=()
+declare -gA RESULTS=()
 AZURE_LOOKED=false
 AZURE_LINE=""
+AZURE_LINK=""
+WHEELS_LINK=""
 COMMENT_ID=""
+LABEL_KNOWN=false
+LABEL_ON=false
 
 reset_rows() {
   STARTS=()
   FINISHES=()
+  RESULTS=()
   declare -gA STARTS=()
   declare -gA FINISHES=()
+  declare -gA RESULTS=()
 }
 
 set_row() {
+  local result=${4:-}
+  if [ -z "$result" ]; then
+    if [ "$3" = "running" ]; then
+      result=running
+    else
+      result=success
+    fi
+  fi
   STARTS["$1"]=$2
   FINISHES["$1"]=$3
+  RESULTS["$1"]=$result
 }
 
 to_epoch() {
   date -u -d "$1" +%s
-}
-
-# Nearest minute, so a finish of 20:54:50 is shown as 20:55. Elapsed stays
-# on the exact timestamps; this only affects the clock columns.
-disp_minute() {
-  date -u -d "$1 + 30 seconds" +'%Y-%m-%d %H:%M'
-}
-
-disp_clock() {
-  date -u -d "$1 + 30 seconds" +'%H:%M'
-}
-
-disp_day() {
-  date -u -d "$1 + 30 seconds" +'%Y-%m-%d'
 }
 
 # Round a start/finish pair to a minute string. Under 30 seconds is "<1 min".
@@ -84,7 +83,7 @@ elapsed_text() {
 }
 
 parse_rows() {
-  local line label start finish rest
+  local line label start finish result rest
   while IFS= read -r line; do
     line=${line%$'\r'}
     case "$line" in
@@ -94,13 +93,51 @@ parse_rows() {
         label=${line%%|*}
         rest=${line#*|}
         start=${rest%%|*}
-        finish=${rest#*|}
-        if [ -n "$label" ] && [ -n "$start" ] && [ -n "$finish" ]; then
-          set_row "$label" "$start" "$finish"
+        rest=${rest#*|}
+        finish=${rest%%|*}
+        result=${rest#*|}
+        if [ "$result" = "$rest" ]; then
+          result=""
         fi
+        if [ -n "$label" ] && [ -n "$start" ] && [ -n "$finish" ]; then
+          set_row "$label" "$start" "$finish" "$result"
+        fi
+        ;;
+      '<!-- ci-link:wheels '*)
+        WHEELS_LINK=${line#<!-- ci-link:wheels }
+        WHEELS_LINK=${WHEELS_LINK% -->}
+        ;;
+      '<!-- ci-link:azure '*)
+        AZURE_LINK=${line#<!-- ci-link:azure }
+        AZURE_LINK=${AZURE_LINK% -->}
         ;;
     esac
   done <<<"$1"
+}
+
+result_word() {
+  case "$1" in
+    success|succeeded) printf passed ;;
+    failure|failed|canceled) printf failed ;;
+    success-retry) printf 'passed on retry' ;;
+    failure-retry) printf 'failed on retry' ;;
+    running) printf running ;;
+    *) printf passed ;;
+  esac
+}
+
+sentence_for() {
+  local label=$1 word text
+  word=$(result_word "${RESULTS[$label]}")
+  case "$label" in
+    "NEURON CI") text="Ubuntu CI ${word}" ;;
+    Wheels) text="the wheels ${word}" ;;
+    Azure) text="Azure ${word}" ;;
+    "Code coverage") text="code coverage ${word}" ;;
+    "Windows installer") text="the Windows installer ${word}" ;;
+    *) text="${label} ${word}" ;;
+  esac
+  printf '%s%s.' "$(printf '%s' "$text" | cut -c1 | tr '[:lower:]' '[:upper:]')" "$(printf '%s' "$text" | cut -c2-)"
 }
 
 row_labels() {
@@ -119,117 +156,209 @@ row_labels() {
   done
 }
 
-# Finished rows only. A running Azure build has no finish yet, so it must
-# not stretch the span.
-footer_line() {
-  local label start finish earliest latest es ef azure_running=false
-  local elapsed ds df
-  earliest=""
-  latest=""
+row_result() {
+  local label=$1
+  if [ -n "${RESULTS[$label]:-}" ]; then
+    printf '%s' "${RESULTS[$label]}"
+  elif [ "${FINISHES[$label]:-}" = "running" ]; then
+    printf running
+  else
+    printf success
+  fi
+}
+
+any_result() {
+  local label want=$1
   while IFS= read -r label; do
     [ -n "$label" ] || continue
-    start=${STARTS[$label]}
-    finish=${FINISHES[$label]}
-    if [ "$finish" = "running" ]; then
-      azure_running=true
-      continue
-    fi
-    es=$(to_epoch "$start")
-    ef=$(to_epoch "$finish")
-    if [ -z "$earliest" ] || [ "$es" -lt "$(to_epoch "$earliest")" ]; then
-      earliest=$start
-    fi
-    if [ -z "$latest" ] || [ "$ef" -gt "$(to_epoch "$latest")" ]; then
-      latest=$finish
+    if [ "$(row_result "$label")" = "$want" ]; then
+      return 0
     fi
   done < <(row_labels)
-  if [ -z "$earliest" ]; then
-    if [ "$azure_running" = true ]; then
-      printf '%s\n' "Azure is still running, so the span is not known yet."
+  return 1
+}
+
+has_slow_row() {
+  [ -n "${STARTS[Code coverage]:-}" ] || [ -n "${STARTS[Windows installer]:-}" ]
+}
+
+read_label() {
+  local val
+  if [ "$LABEL_KNOWN" = true ]; then
+    return 0
+  fi
+  LABEL_KNOWN=true
+  LABEL_ON=false
+  if [ "${CHECK_FULL_LABEL+x}" = x ]; then
+    if [ "$CHECK_FULL_LABEL" = true ]; then
+      LABEL_ON=true
     fi
     return 0
   fi
-  elapsed=$(elapsed_text "$earliest" "$latest")
-  ds=$(disp_minute "$earliest")
-  if [ "$(disp_day "$earliest")" = "$(disp_day "$latest")" ]; then
-    df=$(disp_clock "$latest")
-  else
-    df=$(disp_minute "$latest")
+  val=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}" \
+    --jq '[.labels[].name] | index("Check full CI") != null' 2>/dev/null || printf false)
+  if [ "$val" = true ]; then
+    LABEL_ON=true
   fi
-  if [ "$azure_running" = true ]; then
-    printf '%s\n' "Start to finish: ${elapsed}, ${ds} to ${df} UTC. Azure is still running, so this span does not include it yet."
+}
+
+fast_passed() {
+  [ -n "${STARTS[NEURON CI]:-}" ] && [ -n "${STARTS[Wheels]:-}" ] && [ -n "${STARTS[Azure]:-}" ] \
+    && [ "$(row_result "NEURON CI")" = success ] \
+    && [ "$(row_result Wheels)" = success ] \
+    && { [ "$(row_result Azure)" = success ] || [ "$(row_result Azure)" = success-retry ]; }
+}
+
+status_lines() {
+  local label
+  read_label
+  if fast_passed && ! has_slow_row && [ "$LABEL_ON" = false ] && ! any_result running; then
+    printf '%s\n' "Fast CI passed for \`${HEAD_SHA}\`."
+    printf '\n'
+    printf '%s\n' "Ubuntu CI, the wheels, and Azure passed. Final CI and Code Coverage are not reported yet, so this pull request cannot merge."
+    printf '\n'
+    printf '%s\n' "Next: add the Check full CI label when you want the slow jobs. That restarts the fast and slow GitHub Actions jobs from the beginning. Formatting, the YAML check, and Azure stay as they are."
+    return 0
+  fi
+  if any_result failure || any_result failure-retry; then
+    printf '%s\n' "CI failed for \`${HEAD_SHA}\`."
+  elif [ "$LABEL_ON" = true ] && fast_passed \
+    && [ -n "${STARTS[Code coverage]:-}" ] && [ -n "${STARTS[Windows installer]:-}" ] \
+    && [ "$(row_result "Code coverage")" = success ] \
+    && [ "$(row_result "Windows installer")" = success ]; then
+    printf '%s\n' "Full CI passed for \`${HEAD_SHA}\`."
+  elif any_result running || [ "$LABEL_ON" = true ]; then
+    printf '%s\n' "CI is still running for \`${HEAD_SHA}\`."
   else
-    printf '%s\n' "Start to finish: ${elapsed}, ${ds} to ${df} UTC."
+    printf '%s\n' "Fast CI passed for \`${HEAD_SHA}\`."
+  fi
+  printf '\n'
+  while IFS= read -r label; do
+    [ -n "$label" ] || continue
+    sentence_for "$label"
+    printf ' '
+  done < <(row_labels)
+  printf '\n'
+  if [ "$LABEL_ON" = false ] && ! has_slow_row && ! any_result failure && ! any_result failure-retry; then
+    if any_result running; then
+      printf '%s\n' "Final CI and Code Coverage are not reported yet, so this pull request cannot merge."
+    fi
+  fi
+  printf '\n'
+  if any_result failure || any_result failure-retry; then
+    printf '%s\n' "Next: fix the failure and push, or use Re-run failed jobs on this commit."
+  elif any_result running; then
+    printf '%s\n' "Next: wait for the jobs still running. Add the Check full CI label when you want the slow jobs. That restarts the fast and slow GitHub Actions jobs from the beginning. Formatting, the YAML check, and Azure stay as they are."
+  elif [ "$LABEL_ON" = true ]; then
+    printf '%s\n' "Next: merge when the pull request is approved and the required checks are green."
+  else
+    printf '%s\n' "Next: add the Check full CI label when you want the slow jobs. That restarts the fast and slow GitHub Actions jobs from the beginning. Formatting, the YAML check, and Azure stay as they are."
   fi
 }
 
 render_body() {
-  local label start finish disp_s disp_f elapsed
-  printf '%s\n' "CI wall clock for \`${HEAD_SHA}\`"
+  local label finish elapsed
+  status_lines
   printf '\n'
-  printf '%s\n' "Each line is one workflow, from the time it started to the time it finished. The span is the earliest start through the latest finish."
-  printf '\n'
-  printf '%s\n' "| Workflow | Start (UTC) | Finish (UTC) | Elapsed |"
-  printf '%s\n' "| --- | --- | --- | --- |"
+  printf '%s\n' "| Workflow | Result | Elapsed |"
+  printf '%s\n' "| --- | --- | --- |"
   while IFS= read -r label; do
     [ -n "$label" ] || continue
-    start=${STARTS[$label]}
     finish=${FINISHES[$label]}
-    disp_s=$(disp_minute "$start")
     if [ "$finish" = "running" ]; then
-      printf '| %s | %s | still running | |\n' "$label" "$disp_s"
+      printf '| %s | %s | |\n' "$label" "$(result_word "$(row_result "$label")")"
     else
-      disp_f=$(disp_minute "$finish")
-      elapsed=$(elapsed_text "$start" "$finish")
-      printf '| %s | %s | %s | %s |\n' "$label" "$disp_s" "$disp_f" "$elapsed"
+      elapsed=$(elapsed_text "${STARTS[$label]}" "$finish")
+      printf '| %s | %s | %s |\n' "$label" "$(result_word "$(row_result "$label")")" "$elapsed"
     fi
   done < <(row_labels)
-  printf '\n'
-  footer_line
+  if [ -n "$WHEELS_LINK" ] || [ -n "$AZURE_LINK" ]; then
+    printf '\n'
+  fi
+  if [ -n "$WHEELS_LINK" ]; then
+    printf 'Wheels artifact: %s\n' "$WHEELS_LINK"
+  fi
+  if [ -n "$AZURE_LINK" ]; then
+    printf 'Azure artifact: %s\n' "$AZURE_LINK"
+  fi
   printf '\n'
   printf '<!-- ci-wall-clock %s -->\n' "$HEAD_SHA"
   while IFS= read -r label; do
     [ -n "$label" ] || continue
-    printf '<!-- ci-row:%s|%s|%s -->\n' "$label" "${STARTS[$label]}" "${FINISHES[$label]}"
+    printf '<!-- ci-row:%s|%s|%s|%s -->\n' \
+      "$label" "${STARTS[$label]}" "${FINISHES[$label]}" "$(row_result "$label")"
   done < <(row_labels)
+  if [ -n "$WHEELS_LINK" ]; then
+    printf '<!-- ci-link:wheels %s -->\n' "$WHEELS_LINK"
+  fi
+  if [ -n "$AZURE_LINK" ]; then
+    printf '<!-- ci-link:azure %s -->\n' "$AZURE_LINK"
+  fi
 }
 
 # Newest build for this pull-request head on refs/pull/N/merge.
-# Prints "completed START FINISH", "running START", or "none".
+# Prints "id|start|finish|result|project" or "none".
+# Elapsed uses startTime. A retry's startTime is the retry, not the
+# original queue, so the wait before Re-run failed jobs is not counted.
 azure_lookup() {
-  local url json line
+  local url json line id start finish status result project attempt
   url="https://dev.azure.com/neuronsimulator/nrn/_apis/build/builds?api-version=7.1&branchName=refs/pull/${PR_NUMBER}/merge&%24top=50&queryOrder=queueTimeDescending"
   json=$(curl -fsS --max-time 30 "$url") || return 1
   line=$(printf '%s' "$json" | jq -r --arg sha "$HEAD_SHA" '
     [.value[]? | select(.triggerInfo["pr.sourceSha"] == $sha)]
     | if length == 0 then "none"
       else .[0]
-        | if .status == "completed" and (.finishTime != null) then
-            "completed \(.queueTime) \(.finishTime)"
-          else
-            "running \(.queueTime)"
-          end
+        | [
+            (.id | tostring),
+            (.startTime // .queueTime // ""),
+            (.finishTime // ""),
+            (.status // ""),
+            (.result // ""),
+            (.project.id // "")
+          ] | join("|")
       end
   ') || return 1
   [ -n "$line" ] || return 1
-  printf '%s\n' "$line"
+  if [ "$line" = none ]; then
+    printf '%s\n' none
+    return 0
+  fi
+  IFS='|' read -r id start finish status result project <<<"$line"
+  attempt=1
+  if attempt_max=$(curl -fsS --max-time 30 "https://dev.azure.com/neuronsimulator/nrn/_apis/build/builds/${id}/timeline?api-version=7.1" \
+    | jq '[.records[]?.attempt // 1] | max // 1'); then
+    attempt=$attempt_max
+  fi
+  if ! [[ "$attempt" =~ ^[0-9]+$ ]]; then
+    attempt=1
+  fi
+  if [ "$status" != completed ] || [ -z "$finish" ]; then
+    printf '%s|%s||running|%s\n' "$id" "$start" "$project"
+    return 0
+  fi
+  case "$result" in
+    succeeded) result=success ;;
+    *) result=failure ;;
+  esac
+  if [ "$attempt" -gt 1 ]; then
+    result="${result}-retry"
+  fi
+  printf '%s|%s|%s|%s|%s\n' "$id" "$start" "$finish" "$result" "$project"
 }
 
 apply_azure_line() {
-  local kind rest start finish
+  local id start finish result project
   [ -n "$AZURE_LINE" ] || return 0
-  kind=${AZURE_LINE%% *}
-  rest=${AZURE_LINE#* }
-  case "$kind" in
-    completed)
-      start=${rest%% *}
-      finish=${rest#* }
-      set_row "Azure" "$start" "$finish"
-      ;;
-    running)
-      set_row "Azure" "$rest" "running"
-      ;;
-  esac
+  [ "$AZURE_LINE" = none ] && return 0
+  IFS='|' read -r id start finish result project <<<"$AZURE_LINE"
+  if [ "$result" = running ]; then
+    set_row "Azure" "$start" running running
+    return 0
+  fi
+  set_row "Azure" "$start" "$finish" "$result"
+  if [ "$result" = success ] || [ "$result" = success-retry ]; then
+    AZURE_LINK="https://dev.azure.com/neuronsimulator/${project}/_apis/build/builds/${id}/artifacts?artifactName=drop&api-version=7.1&%24format=zip"
+  fi
 }
 
 ensure_azure() {
@@ -317,7 +446,39 @@ delete_older() {
 
 our_row_present() {
   local body=$1
-  printf '%s\n' "$body" | grep -F "<!-- ci-row:${WORKFLOW_LABEL}|${OUR_START}|${OUR_FINISH} -->" >/dev/null
+  printf '%s\n' "$body" | grep -F "<!-- ci-row:${WORKFLOW_LABEL}|${OUR_START}|${OUR_FINISH}|${OUR_RESULT} -->" >/dev/null
+}
+
+delete_extra_markers() {
+  local json old
+  json=$(comments_json) || return 0
+  while IFS= read -r old; do
+    [ -n "$old" ] || continue
+    gh api --method DELETE \
+      "repos/${GITHUB_REPOSITORY}/issues/comments/${old}" >/dev/null || true
+  done < <(printf '%s' "$json" | jq -r '
+    [ .[]
+      | select((.body // "") | contains("<!-- ci-wall-clock "))
+      | {id, sha: ((.body // "") | capture("<!-- ci-wall-clock (?<sha>[0-9a-f]+) -->").sha)}
+    ]
+    | group_by(.sha)
+    | .[]
+    | sort_by(.id)
+    | .[0:-1][]
+    | .id
+  ')
+}
+
+delete_wallclock_lines() {
+  local json old
+  json=$(comments_json) || return 0
+  while IFS= read -r old; do
+    [ -n "$old" ] || continue
+    gh api --method DELETE \
+      "repos/${GITHUB_REPOSITORY}/issues/comments/${old}" >/dev/null || true
+  done < <(printf '%s' "$json" | jq -r '
+    .[] | select((.body // "") | startswith("Azure wall clock for ")) | .id
+  ')
 }
 
 # GitHub sometimes stores a trailing newline that command substitution drops.
@@ -341,9 +502,16 @@ update_comment() {
   local attempt id body got
   OUR_START=$START_ISO
   OUR_FINISH=$FINISH_ISO
+  OUR_RESULT=${WORKFLOW_RESULT:-success}
+  if [ -n "${WHEELS_URL:-}" ]; then
+    WHEELS_LINK=$WHEELS_URL
+  fi
   if [ "${DRY_RUN:-}" = 1 ]; then
     reset_rows
-    set_row "$WORKFLOW_LABEL" "$OUR_START" "$OUR_FINISH"
+    if [ -n "${WHEELS_URL:-}" ]; then
+      WHEELS_LINK=$WHEELS_URL
+    fi
+    set_row "$WORKFLOW_LABEL" "$OUR_START" "$OUR_FINISH" "$OUR_RESULT"
     ensure_azure
     render_body
     return 0
@@ -355,7 +523,10 @@ update_comment() {
       continue
     fi
     id=$COMMENT_ID
-    set_row "$WORKFLOW_LABEL" "$OUR_START" "$OUR_FINISH"
+    if [ -n "${WHEELS_URL:-}" ]; then
+      WHEELS_LINK=$WHEELS_URL
+    fi
+    set_row "$WORKFLOW_LABEL" "$OUR_START" "$OUR_FINISH" "$OUR_RESULT"
     ensure_azure
     body=$(render_body)
     printf '%s\n' "$body"
@@ -367,7 +538,8 @@ update_comment() {
     sleep 1
     got=$(read_comment_body "$id") || got=""
     if same_body "$got" "$body" && our_row_present "$got"; then
-      delete_older "$id"
+      delete_extra_markers
+      delete_wallclock_lines
       return 0
     fi
     sleep "$attempt"
@@ -386,6 +558,8 @@ fetch_run_start() {
 
 self_test() {
   local fail=0 got body line start finish
+  CHECK_FULL_LABEL=false
+  LABEL_KNOWN=false
   check_elapsed() {
     got=$(elapsed_text "$1" "$2")
     if [ "$got" = "$3" ]; then
@@ -426,27 +600,32 @@ self_test() {
     fail=1
   fi
 
+  CHECK_FULL_LABEL=false
+  LABEL_KNOWN=false
   reset_rows
   set_row "NEURON CI" "2026-12-30T20:20:09Z" "2026-12-30T20:54:50Z"
   set_row "Wheels" "2026-12-30T20:20:11Z" "2026-12-30T20:43:36Z"
-  set_row "Azure" "2026-12-30T20:20:15.64912Z" "2026-12-30T21:02:16.4011492Z"
+  set_row "Azure" "2026-12-30T20:20:15.64912Z" "2026-12-30T21:02:16.4011492Z" success
   body=$(render_body)
-  if printf '%s\n' "$body" | grep -F "Start to finish: 42 min, 2026-12-30 20:20 to 21:02 UTC." >/dev/null \
-    && printf '%s\n' "$body" | grep -F "| NEURON CI | 2026-12-30 20:20 | 2026-12-30 20:55 | 35 min |" >/dev/null \
+  if printf '%s\n' "$body" | grep -F "Fast CI passed for \`${HEAD_SHA}\`." >/dev/null \
+    && printf '%s\n' "$body" | grep -F "Ubuntu CI, the wheels, and Azure passed. Final CI and Code Coverage are not reported yet, so this pull request cannot merge." >/dev/null \
+    && printf '%s\n' "$body" | grep -F "Next: add the Check full CI label when you want the slow jobs." >/dev/null \
+    && printf '%s\n' "$body" | grep -F "| NEURON CI | passed | 35 min |" >/dev/null \
     && printf '%s\n' "$body" | grep -F "<!-- ci-wall-clock ${HEAD_SHA} -->" >/dev/null; then
-    printf 'ok span uses earliest start and latest finish\n'
+    printf 'ok a passing fast set says what to do next\n'
   else
-    printf 'FAIL span body:\n%s\n' "$body" >&2
+    printf 'FAIL fast-pass body:\n%s\n' "$body" >&2
     fail=1
   fi
 
+  LABEL_KNOWN=false
   reset_rows
   set_row "NEURON CI" "2026-12-30T20:20:09Z" "2026-12-30T20:54:50Z"
-  set_row "Azure" "2026-12-30T20:20:05Z" "running"
+  set_row "Azure" "2026-12-30T20:20:05Z" running running
   body=$(render_body)
-  if printf '%s\n' "$body" | grep -F "Start to finish: 35 min, 2026-12-30 20:20 to 20:55 UTC. Azure is still running, so this span does not include it yet." >/dev/null \
-    && printf '%s\n' "$body" | grep -F "| Azure | 2026-12-30 20:20 | still running | |" >/dev/null; then
-    printf 'ok a running Azure row stays out of the span\n'
+  if printf '%s\n' "$body" | grep -F "| Azure | running | |" >/dev/null \
+    && printf '%s\n' "$body" | grep -F "Next: wait for the jobs still running." >/dev/null; then
+    printf 'ok a running Azure row stays unfinished\n'
   else
     printf 'FAIL running Azure body:\n%s\n' "$body" >&2
     fail=1
@@ -455,10 +634,8 @@ self_test() {
   PR_NUMBER=4043
   HEAD_SHA="036a35432847c4f043ace16e1fe52b492bfde0b4"
   if line=$(azure_lookup); then
-    start=${line#completed }
-    start=${start%% *}
-    finish=${line##* }
-    if [ "${line%% *}" = "completed" ] && [ "$(elapsed_text "$start" "$finish")" = "42 min" ]; then
+    IFS='|' read -r _id start finish result _project <<<"$line"
+    if [ "$result" = failure ] && [ "$(elapsed_text "$start" "$finish")" = "42 min" ]; then
       printf 'ok Azure 4043 at %s is 42 min\n' "$HEAD_SHA"
     else
       printf 'FAIL Azure lookup: %s\n' "$line" >&2
@@ -469,14 +646,56 @@ self_test() {
     fail=1
   fi
 
+  HEAD_SHA="2c39f437cd733c7ce5d310a97f045b1d9c86d2c2"
+  if line=$(azure_lookup); then
+    IFS='|' read -r _id start finish result _project <<<"$line"
+    if [ "$result" = success-retry ] && [ "$(elapsed_text "$start" "$finish")" = "32 min" ]; then
+      printf 'ok Azure retry at %s is 32 min\n' "$HEAD_SHA"
+    else
+      printf 'FAIL Azure retry lookup: %s\n' "$line" >&2
+      fail=1
+    fi
+  else
+    printf 'FAIL Azure retry lookup request failed\n' >&2
+    fail=1
+  fi
+
   return "$fail"
 }
 
-main() {
-  if [ "${1:-}" = "--self-test" ]; then
-    self_test
-    return
+refresh() {
+  : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+  : "${PR_NUMBER:?PR_NUMBER is required}"
+  : "${HEAD_SHA:?HEAD_SHA is required}"
+  if ! load_existing; then
+    echo "Could not read the pull request comments." >&2
+    return 1
   fi
+  if [ -n "${WHEELS_URL:-}" ]; then
+    WHEELS_LINK=$WHEELS_URL
+  fi
+  ensure_azure
+  body=$(render_body)
+  if [ "${DRY_RUN:-}" = 1 ]; then
+    printf '%s\n' "$body"
+    return 0
+  fi
+  id=$(write_comment "$COMMENT_ID" "$body") || return 1
+  delete_extra_markers
+  delete_wallclock_lines
+}
+
+main() {
+  case "${1:-}" in
+    --self-test)
+      self_test
+      return
+      ;;
+    --refresh)
+      refresh
+      return
+      ;;
+  esac
   : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
   : "${PR_NUMBER:?PR_NUMBER is required}"
   : "${HEAD_SHA:?HEAD_SHA is required}"

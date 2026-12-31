@@ -143,6 +143,8 @@ jobs:
     name: Merge artifacts and post artifacts URL
     runs-on: ubuntu-latest
     needs: [plan, build-short, build-slow]
+    outputs:
+      artifact-url: ${{ steps.merge-artifacts.outputs.artifact-url }}
     # build-slow is skipped on an unlabeled pull request. always() lets this
     # job run anyway. The merged wheels artifact then holds the short set.
     # With Check full CI it also holds the arm64 and Windows 3.11 wheels.
@@ -196,4 +198,6 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           WORKFLOW_LABEL: Wheels
+          WORKFLOW_RESULT: ${{ (needs.build-short.result == 'failure' || needs.foreign-short.result == 'failure' || needs.foreign-slow.result == 'failure') && 'failure' || 'success' }}
+          WHEELS_URL: ${{ needs.merge.outputs.artifact-url }}
         run: bash ci/ci_duration_comment.sh

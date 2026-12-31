@@ -662,4 +662,5 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           WORKFLOW_LABEL: NEURON CI
+          WORKFLOW_RESULT: ${{ needs.ci.result }}
         run: bash ci/ci_duration_comment.sh
