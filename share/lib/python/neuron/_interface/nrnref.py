@@ -47,7 +47,6 @@ from .api import (
     _top_level_symbol,
     _ERR_BUF,
     _ERR_BUF_SIZE,
-    HOC_LOCK,
     _as_double,
     _nrn_property_element_ptr,
     _nrn_rangevar_handle_str,

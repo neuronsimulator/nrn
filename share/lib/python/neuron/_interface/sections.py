@@ -44,7 +44,6 @@ from .api import (
     _section_changes as _SECTION_CHANGES,
     _section_changes_mv as _SECTION_CHANGES_MV,
     _data_changes_mv as _DATA_CHANGES,
-    _storage_changes,
     _nrn_double_handle_new as _HANDLE_NEW,
     _C_DOUBLE_FROM_ADDR,
     _nrn_rangevar_ptr_or_null as _RANGEVAR_PTR_OR_NULL,
@@ -751,7 +750,7 @@ _RANGEVAR_OWNER = {
     "i_membrane_": _FAST_IMEM,
     "vext": None,
 }
-# Variables of these are present in every section.
+# Every section is made with these.
 _EVERY_SECTION_MECHANISMS = frozenset({"morphology", "capacitance"})
 # The density mechanisms, ions first, and the n_memb_func (NEURON's count of
 # mechanism types) they were listed at.
@@ -2314,8 +2313,8 @@ def _density_mechanism_symbol(name):
 
     nrn_mechanism_insert takes any symbol's subtype for a mechanism type:
     another kind of symbol aborts the process or inserts some other mechanism.
-    As in NEURON, only a density mechanism goes in or out (morphology and
-    capacitance are in every section).
+    As in NEURON, only a density mechanism goes in or out (every section
+    is made with morphology and capacitance).
     """
     symbol = _nrn_symbol(name.encode("utf-8"))
     if (

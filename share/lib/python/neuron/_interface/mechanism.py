@@ -382,7 +382,7 @@ def _bind_mech_func(mech_obj, name, full_name):
     )
 
 
-_SET_ERR = ctypes.create_string_buffer(256)
+_SET_ERR, _SET_ERR_SIZE = ctypes.create_string_buffer(256), ctypes.c_size_t(256)
 
 
 def _checked_rangevar_set(mech, sym, value):
@@ -391,8 +391,12 @@ def _checked_rangevar_set(mech, sym, value):
     (gap-96); nrn_rangevar_set would then throw through ctypes and abort. With
     the nothrow setter the check runs again and raises NEURON's error."""
     sec_ptr = mech._seg._sec._sec
+    # A gc pass since the caller's check can have moved mech to another x. Nothing
+    # that can run one comes between this comparison and the call.
+    while mech._seen != _storage_changes[0]:
+        mech._check_valid_for_assignment()
     if _RANGEVAR_SET_NOTHROW(
-        sym, sec_ptr, mech._x, _RV_INDEX, value, _SET_ERR, len(_SET_ERR)
+        sym, sec_ptr, mech._x, _RV_INDEX, value, _SET_ERR, _SET_ERR_SIZE
     ):
         mech._check_valid_for_assignment()
         raise RuntimeError(_SET_ERR.value.decode("utf-8", "replace"))
@@ -401,14 +405,17 @@ def _checked_rangevar_set(mech, sym, value):
 def _checked_rangevar_get(mech, sym):
     """The read, likewise: nrn_rangevar_get throws at a node without the mechanism."""
     sec_ptr, value = mech._seg._sec._sec, ctypes.c_double()
+    out = ctypes.byref(value)
+    while mech._seen != _storage_changes[0]:
+        mech._check_valid()
     if _RANGEVAR_GET_NOTHROW(
         sym,
         sec_ptr,
         mech._x,
         _RV_INDEX,
-        ctypes.byref(value),
+        out,
         _SET_ERR,
-        len(_SET_ERR),
+        _SET_ERR_SIZE,
     ):
         mech._check_valid()
         raise RuntimeError(_SET_ERR.value.decode("utf-8", "replace"))
@@ -581,9 +588,8 @@ class Mechanism:
     def _array_site(self):
         """(Section, x) where an array variable or a RangeVar of this mechanism
         is read: NEURON's go through the segment the mechanism was taken from
-        (nrnpy_rangepointer), not through the node at a child's 0 end."""
-        if self._from is self._seg:
-            return self._seg._sec, self._x
+        (nrnpy_rangepointer), not through the node at a child's 0 end, nor the
+        node the mechanism follows through nseg changes."""
         return self._from._sec, self._from._x
 
     def is_ion(self):
@@ -677,6 +683,8 @@ class Mechanism:
             if _DATA_CHANGES is not None and 0.0 < self._x < 1.0:
                 while True:
                     seen = _DATA_CHANGES[0]
+                    if seen != self._seen:
+                        break
                     ptr = _RANGEVAR_PTR_OR_NULL(entry[1], sec_ptr, self._x)
                     if not ptr:
                         break
@@ -690,9 +698,10 @@ class Mechanism:
                                 return hit[1].value
             # approach A-46: one call. NaN sends the access to the checked path,
             # which raises NEURON's error.
-            value = _RANGEVAR_GET_OR_NAN(entry[1], sec_ptr, self._x)
-            if value == value:
-                return value
+            if self._seen == _storage_changes[0]:
+                value = _RANGEVAR_GET_OR_NAN(entry[1], sec_ptr, self._x)
+                if value == value:
+                    return value
         # HOC can delete the host section while this Mechanism is held; check
         # before touching freed Section*/node storage. Dunder probes
         # (copy/pickle) skip the check and raise AttributeError as usual, but
@@ -909,6 +918,8 @@ class Mechanism:
             if _DATA_CHANGES is not None and 0.0 < self._x < 1.0:
                 while True:
                     seen = _DATA_CHANGES[0]
+                    if seen != self._seen:
+                        break
                     ptr = _RANGEVAR_PTR_OR_NULL(entry[1], sec_ptr, self._x)
                     if not ptr:
                         break
@@ -923,7 +934,7 @@ class Mechanism:
                                 except OverflowError as exc:
                                     raise ValueError(f"bad value: {exc}") from None
             try:
-                if not _RANGEVAR_SET_NOTHROW(
+                if self._seen == _storage_changes[0] and not _RANGEVAR_SET_NOTHROW(
                     entry[1], sec_ptr, self._x, _RV_INDEX, value, _RV_ERR, _RV_ERR_SIZE
                 ):
                     return
