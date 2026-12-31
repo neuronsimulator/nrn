@@ -1383,16 +1383,17 @@ static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
                     break;
                 }
                 if (!isptr) {
+                    // cable_prop_eval pops the section it uses
+                    nrn_pushsec(nrn_noerr_access());
                     if (sym->u.rng.type == CABLESECTION) {
                         result = nb::cast(cable_prop_eval(sym));
                     } else {
                         result = nb::cast(int(cable_prop_eval(sym)));
                     }
                     break;
-                } else if (sym->u.rng.type != CABLESECTION) {
-                    PyErr_SetString(PyExc_TypeError, "Cannot be a reference");
-                    break;
                 }
+                PyErr_SetString(PyExc_TypeError, "Cannot be a reference");
+                break;
             }
             hoc_pushs(sym);
             hoc_evalpointer();
@@ -1650,6 +1651,8 @@ static int hocobj_setattro(PyObject* subself, PyObject* pyname, PyObject* value)
                     err = PyArg_Parse(value, "d", &x) == 0;
                 }
                 if (!err) {
+                    // cable_prop_assign pops the section it uses
+                    nrn_pushsec(nrn_noerr_access());
                     cable_prop_assign(sym, &x, 0);
                 }
             } else {
