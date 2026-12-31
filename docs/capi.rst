@@ -524,10 +524,11 @@ Sections
     that node's voltage, so its source is deleted. That drops the last reference
     to the callable, and Python runs ``__del__`` at once. NEURON frees the old
     nodes last, so a destructor can read and write the segments of the Section,
-    with its new ``nseg``, and of the Sections connected to it. Two things must
-    wait until the change returns: :c:func:`nrn_double_handle_new` gives
-    ``NULL``, and with ``keep_nseg_parm(0)`` the position of a point process that
-    was in the Section is wrong.
+    with its new ``nseg``, and of the Sections connected to it.
+    :c:func:`nrn_double_handle_new` still gives ``NULL`` until the change
+    returns. With ``keep_nseg_parm(0)``, a point process on one of the old nodes
+    loses its location in the change, and until then a destructor can see it at
+    a wrong position.
 
     The ``init`` of a mechanism made with :func:`make_mechanism` is different.
     With ``keep_nseg_parm(1)``, the default, it runs while ``nseg`` grows, before
