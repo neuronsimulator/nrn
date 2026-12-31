@@ -324,15 +324,18 @@ static double r_binomial(void* r) {
 
 
 // discrete geometric distribution
-// Given 0<=mean<=1, returns the number of uniform random samples
+// Given 0<=mean<1, returns the number of uniform random samples
 // that were drawn before the sample was larger than mean (always
-// greater than 0.
+// greater than 0).
 // syntax:
 //     r.geometric(mean)
 
 static double r_geometric(void* r) {
     Rand* x = (Rand*) r;
-    double a1 = chkarg(1, 0, 1);
+    double a1 = *getarg(1);
+    if (!(a1 >= 0 && a1 < 1)) {
+        hoc_execerror("Arg out of range in user function", "mean must be in [0, 1)");
+    }
     delete x->rand;
     x->rand = new Geometric(a1, x->gen);
     return (*(x->rand))();

@@ -553,6 +553,19 @@ def test_help():
     assert h.__doc__.startswith("\n\nneuron.h\n====")
 
 
+def test_random_geometric():
+    import pytest
+
+    r = h.Random(12345)
+    assert r.geometric(0) == 1.0
+    sample = r.geometric(0.5)
+    assert sample >= 1.0 and sample == int(sample)
+
+    for bad_mean in (-0.1, 1.0, 1.5, float("nan")):
+        with pytest.raises(RuntimeError, match="out of range"):
+            r.geometric(bad_mean)
+
+
 if __name__ == "__main__":
     set_quiet(False)
     test_soma()

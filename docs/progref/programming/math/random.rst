@@ -1134,7 +1134,7 @@ Random Class
 
         Description:
             Create a discrete geometric distribution. 
-            Given 0<=*mean*<=1, return the number of uniform random samples 
+            Given 0<=*mean*<1, return the number of uniform random samples 
             that were drawn before the sample was larger than the *mean* (always 
             greater than 0). 
 
@@ -1174,7 +1174,7 @@ Random Class
         
         Description:
             Create a discrete geometric distribution. 
-            Given 0<=*mean*<=1, return the number of uniform random samples 
+            Given 0<=*mean*<1, return the number of uniform random samples 
             that were drawn before the sample was larger than the *mean* (always 
             greater than 0). 
         
