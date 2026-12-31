@@ -449,7 +449,7 @@ extern int nrn_global_ncell; /* note that for multiple threads all the rootnodes
                                 contiguous */
 extern NRN_DLLSYM hoc_List* section_list; /* Where the Sections live */
 
-extern Section* sec_alloc();             /* Allocates a single section */
+extern Section* sec_alloc();               /* Allocates a single section */
 extern Node** node_alloc(Section*, short); /* New nodes for a section; returns the old ones */
 extern Node* nrn_parent_node(Node*);
 extern Section* nrn_section_alloc();
