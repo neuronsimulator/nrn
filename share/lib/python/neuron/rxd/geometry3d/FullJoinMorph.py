@@ -17,7 +17,7 @@ from .GeneralizedVoxelization import voxelize
 from .simplevolume_helper import simplevolume
 from .surface_a import surface_area
 from ..options import ics_distance_threshold
-from ..rxdException import RxDException
+from ..rxdException import RxDException, RxDWarning
 import warnings
 from neuron import h, _sec_db
 
@@ -115,7 +115,8 @@ def fullmorph(
                 warnings.warn(
                     "Resolution may be too low. To guarantee accurate voxelization, use a dx <= {}.".format(
                         check
-                    )
+                    ),
+                    RxDWarning,
                 )
 
         for idx in soma_idx:

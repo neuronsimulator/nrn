@@ -350,6 +350,10 @@ from neuron import config
 config._parse_arguments(h)
 
 
+class NEURONWarning(UserWarning):
+    """Base warning class for NEURON."""
+
+
 def _check_for_intel_openmp() -> None:
     """Check if Intel's OpenMP runtime has already been loaded.
 
@@ -394,7 +398,8 @@ def _check_for_intel_openmp() -> None:
             "something (e.g. Numpy with Intel MKL) that brings in "
             "an incompatible OpenMP runtime before launching a "
             "CoreNEURON GPU simulation then you may encounter "
-            "errors."
+            "errors.",
+            NEURONWarning,
         )
 
 

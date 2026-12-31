@@ -47,6 +47,7 @@ def test_FractionalVolume_zero_surface_fraction_3d(neuron_instance):
         rxd.set_solve_type(domain=[dend1], dimension=3)
         h.finitialize()
         assert len(w) == 1
+        assert issubclass(w[0].category, rxd.RxDWarning)
 
 
 def test_FractionalVolume_zero_surface_fraction_1d(neuron_instance):
@@ -69,3 +70,4 @@ def test_FractionalVolume_zero_surface_fraction_1d(neuron_instance):
         rxd.set_solve_type(domain=[dend1], dimension=1)
         h.finitialize()
         assert len(w) == 1
+        assert issubclass(w[0].category, rxd.RxDWarning)

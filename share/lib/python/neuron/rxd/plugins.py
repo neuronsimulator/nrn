@@ -3,7 +3,7 @@
 Functions for allowing solver plugins/overrides.
 """
 
-from .rxdException import RxDException
+from .rxdException import RxDException, RxDWarning
 from . import rxd
 from . import species
 from . import node
@@ -245,7 +245,9 @@ def _fixed_step_advance(dt, solver):
 
     import warnings
 
-    warnings.warn("Plugin support for membrane currents not yet implemented.")
+    warnings.warn(
+        "Plugin support for membrane currents not yet implemented.", RxDWarning
+    )
 
     solver.set_rate_of_change([], [])
 

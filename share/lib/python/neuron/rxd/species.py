@@ -7,7 +7,7 @@ import numpy
 import warnings
 import itertools
 from . import options
-from .rxdException import RxDException
+from .rxdException import RxDException, RxDWarning
 from . import initializer
 from collections.abc import Callable
 from typing import Any, Optional
@@ -2073,7 +2073,7 @@ class Species(_SpeciesMathable):
     def concentrations(self):
         if self._secs:
             raise RxDException("concentrations only supports 3d and that is deprecated")
-        warnings.warn("concentrations is deprecated; do not use")
+        warnings.warn("concentrations is deprecated; do not use", RxDWarning)
         r = self._regions[0]
         data = numpy.array(r._mesh.values, dtype=float)
         # things outside of the volume will be NaN
