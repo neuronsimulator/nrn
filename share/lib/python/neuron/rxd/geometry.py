@@ -53,11 +53,11 @@ def _segment_frusta_pts_diams(
         diam3d *= diam_scale
 
     nseg = sec.nseg
-    length = sec.L
-    bounds = numpy.linspace(0.0, length, nseg + 1)
+    dx = sec.L / nseg
+    bounds = numpy.arange(nseg + 1, dtype=float) * dx
 
     lo_idx = int(numpy.searchsorted(arc3d, 0.0, side="right"))
-    hi_idx = int(numpy.searchsorted(arc3d, length, side="left"))
+    hi_idx = int(numpy.searchsorted(arc3d, bounds[-1], side="left"))
     interior = arc3d[lo_idx:hi_idx]
 
     if interior.size == 0:
@@ -76,7 +76,7 @@ def _volumes1d(sec: Union[nrn.Section, "rxdsection.RxDSection"]) -> numpy.ndarra
     pts, diams, bound_idx = _segment_frusta_pts_diams(sec)
     pt0, pt1 = pts[:-1], pts[1:]
     d0, d1 = diams[:-1], diams[1:]
-    frusta = (numpy.pi / 12.0) * (pt1 - pt0) * (d0 * d0 + d0 * d1 + d1 * d1)
+    frusta = numpy.pi * (pt1 - pt0) / 12.0 * (d0 * d0 + d0 * d1 + d1 * d1)
     if bound_idx is None:
         return frusta
     return numpy.add.reduceat(frusta, bound_idx[:-1])
