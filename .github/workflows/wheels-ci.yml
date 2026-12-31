@@ -87,6 +87,17 @@ jobs:
     env:
       NEURON_MODULE_OPTIONS: '-nogui'
     steps:
+      # Checkout before the local action. The runner looks up action.yml
+      # in the workspace before the action's own steps start.
+      - name: Check out source (for test/foreign + rxd testdata)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+          # Drop the workflow token before the rxd testdata init. A fork
+          # pull request can 403 on a public submodule URL while it is set.
+          persist-credentials: false
+
       - name: Foreign ctest
         uses: ./.github/actions/foreign-ctest
         with:
@@ -111,6 +122,17 @@ jobs:
     env:
       NEURON_MODULE_OPTIONS: '-nogui'
     steps:
+      # Checkout before the local action. The runner looks up action.yml
+      # in the workspace before the action's own steps start.
+      - name: Check out source (for test/foreign + rxd testdata)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+          # Drop the workflow token before the rxd testdata init. A fork
+          # pull request can 403 on a public submodule URL while it is set.
+          persist-credentials: false
+
       - name: Foreign ctest
         uses: ./.github/actions/foreign-ctest
         with:

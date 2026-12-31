@@ -12,15 +12,8 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Check out source (for test/foreign + rxd testdata)
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-        submodules: false
-        # Drop the workflow token before the rxd testdata init. A fork
-        # pull request can 403 on a public submodule URL while it is set.
-        persist-credentials: false
-
+    # The job checks out first. A local action is resolved from the
+    # workspace before any of these steps run.
     - name: Init rxd testdata submodule
       shell: bash
       run: git submodule update --init -- test/rxd/testdata
