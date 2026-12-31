@@ -1,0 +1,59 @@
+// Without NEURON's Python module the PythonObject pickle hooks are null.
+// ParallelContext calls that need them must raise a HOC error that names the
+// operation (the CMake test matches the text on stderr and rejects crashes),
+// and a failed pack, post or submit must not leave a partial message behind.
+// The case to run comes from -c "pcase=N".
+objref pc, lst, got
+pc = new ParallelContext()
+lst = new List()
+
+proc expect_err() {
+    if (execute1($s1) != 0) {
+        execerror("did not fail:", $s1)
+    }
+}
+
+proc expect_value() {
+    if ($1 != $2) {
+        print "wrong value after a rejected ", $s3, ": expected ", $2, ", got ", $1
+        quit(1)
+    }
+}
+
+if (pcase == 1) {
+    expect_err("pc.post(\"k\", lst)")
+} else if (pcase == 2) {
+    expect_err("pc.pack(lst)")
+} else if (pcase == 3) {
+    expect_err("got = pc.pyret()")
+} else if (pcase == 4) {
+    pc.post("u", 1)
+    pc.take("u")
+    expect_err("got = pc.upkpyobj()")
+} else if (pcase == 5) {
+    // the rejected post packed 111 before it reached lst
+    expect_err("pc.post(\"bad\", 111, lst)")
+    pc.post("good", 222)
+    pc.take("good")
+    expect_value(pc.upkscalar(), 222, "post")
+} else if (pcase == 6) {
+    // the rejected pack packed 111 before it reached lst
+    expect_err("pc.pack(111, lst)")
+    pc.pack(333)
+    pc.post("good")
+    pc.take("good")
+    expect_value(pc.upkscalar(), 333, "pack")
+} else if (pcase == 7) {
+    // the rejected submit packed its job header before it reached lst
+    expect_err("pc.submit(\"f\", 1, lst)")
+    pc.post("good", 444)
+    pc.take("good")
+    expect_value(pc.upkscalar(), 444, "submit")
+} else if (pcase == 8) {
+    expect_err("pc.context(\"f\", 1, lst)")
+    pc.post("good", 555)
+    pc.take("good")
+    expect_value(pc.upkscalar(), 555, "context")
+}
+printf("pcase %d: ok\n", pcase)
+quit()

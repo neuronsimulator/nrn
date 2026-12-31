@@ -203,6 +203,9 @@ endforeach()
 # =============================================================================
 # Add pytest
 # =============================================================================
+# ParallelContext behaviour without the PythonObject pickle hooks; needs no Python.
+add_subdirectory(parallel_context)
+
 if(NRN_ENABLE_PYTHON)
   # Pure Python. The abi3 wheel gate fails closed on an empty report.
   add_test(NAME audit_abi3_wheel

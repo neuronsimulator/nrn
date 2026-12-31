@@ -47,15 +47,19 @@ extern double* nrn_mech_wtime_;
 
 // NEURON's Python module sets the PythonObject pickle hooks. Without it
 // (nrniv -nopython, or a build without Python) they are null: raise a HOC
-// error that says what is supported instead of calling one.
+// error that names the operation and says what is supported instead of
+// calling one.
 static const char* const cannot_send =
     "only a number, string or Vector can be sent without NEURON's Python module";
-static const char* const cannot_receive =
-    "a Python object can't be received without NEURON's Python module";
+static const char* const cannot_unpack =
+    "a Python object can't be unpacked without NEURON's Python module";
+static const char* const cannot_run =
+    "a Python function job can't be executed without NEURON's Python module";
 
-static void require_pickle_hook(bool present, const char* message) {
+static void require_pickle_hook(bool present, const char* op, const char* message) {
     if (!present) {
-        hoc_execerror("ParallelContext:", message);
+        std::string what = std::string{"ParallelContext."} + op + ":";
+        hoc_execerror(what.c_str(), message);
     }
 }
 
@@ -82,9 +86,51 @@ OcBBS::OcBBS(int n)
     : BBS(n) {}
 
 static bool posting_ = false;
-static void pack_help(int, OcBBS*);
+
+// A pack, post, submit or context call that raises a HOC error part way must
+// not leave the message it began active: the next call would append to it.
+struct PostingGuard {
+    ~PostingGuard() {
+        if (!done_) {
+            posting_ = false;
+        }
+    }
+    bool done_ = false;
+};
+
+// Pickling a Python object runs its __reduce__, which can call back into
+// ParallelContext. The message being built is global, so such a call would
+// append to it, post it half built, or (when it fails) discard it. The calls
+// that execute a pending job (working, take and runworker) are just as bad:
+// packing the job's result replaces the message being built. Refuse them all.
+static bool pickling_ = false;
+
+struct PicklingScope {
+    PicklingScope() {
+        pickling_ = true;
+    }
+    ~PicklingScope() {
+        pickling_ = false;
+    }
+};
+
+static void refuse_nested(const char* op) {
+    if (pickling_) {
+        std::string what = std::string{"ParallelContext."} + op + ":";
+        hoc_execerror(what.c_str(),
+                      "can't be called while an object is being pickled for another "
+                      "ParallelContext message");
+    }
+}
+
+static std::vector<char> pickle_object(Object* ob) {
+    PicklingScope scope;
+    return neuron::python::methods.po2pickle(ob);
+}
+
+static void pack_help(int, OcBBS*, const char*);
 static void unpack_help(int, OcBBS*);
-static int submit_help(OcBBS*);
+static int submit_help(OcBBS*, const char*);
 static char* key_help();
 
 void bbs_done() {
@@ -104,8 +150,10 @@ void bbs_done() {
 #endif
 }
 
-static int submit_help(OcBBS* bbs) {
+static int submit_help(OcBBS* bbs, const char* op) {
     int id, i, firstarg, style;
+    refuse_nested(op);
+    PostingGuard guard;
     posting_ = true;
     bbs->pkbegin();
     i = 1;
@@ -127,7 +175,7 @@ static int submit_help(OcBBS* bbs) {
             Object* ob = *hoc_objgetarg(i++);
             std::vector<char> pname{};
             if (neuron::python::methods.po2pickle) {
-                pname = neuron::python::methods.po2pickle(ob);
+                pname = pickle_object(ob);
             }
             if (!pname.empty()) {
                 style = 3;
@@ -157,34 +205,36 @@ static int submit_help(OcBBS* bbs) {
         }
         // printf("submit style %d %s argtypes=%o\n", style, gargstr(firstarg-1), argtypes);
         bbs->pkint(argtypes);
-        pack_help(firstarg, bbs);
+        pack_help(firstarg, bbs, op);
 #endif
     } else {
         if (hoc_is_str_arg(i)) {
             bbs->pkint(0);  // hoc statement style
             bbs->pkstr(gargstr(i));
-        } else if (neuron::python::methods.po2pickle) {
-            auto pname = neuron::python::methods.po2pickle(*hoc_objgetarg(i));
+        } else {
+            require_pickle_hook(neuron::python::methods.po2pickle != nullptr, op, cannot_send);
+            auto pname = pickle_object(*hoc_objgetarg(i));
             bbs->pkint(3);  // pyfun with no arg style
             bbs->pkpickle(pname);
             bbs->pkint(0);  // argtypes
         }
     }
     posting_ = false;
+    guard.done_ = true;
     return id;
 }
 
 static double submit(void* v) {
     int id;
     OcBBS* bbs = (OcBBS*) v;
-    id = submit_help(bbs);
+    id = submit_help(bbs, "submit");
     bbs->submit(id);
     return double(id);
 }
 
 static double context(void* v) {
     OcBBS* bbs = (OcBBS*) v;
-    submit_help(bbs);
+    submit_help(bbs, "context");
     //	printf("%d context %s %s\n", bbs->myid(), hoc_object_name(*hoc_objgetarg(1)), gargstr(2));
     bbs->context();
     return 1.;
@@ -192,6 +242,7 @@ static double context(void* v) {
 
 static double working(void* v) {
     OcBBS* bbs = (OcBBS*) v;
+    refuse_nested("working");
     int id;
     bool b = bbs->working(id, bbs->retval_, bbs->userid_);
     hoc_return_type_code = HocReturnType::integer;
@@ -252,6 +303,7 @@ static double subworlds(void* v) {
 
 static double worker(void* v) {
     OcBBS* bbs = (OcBBS*) v;
+    refuse_nested("runworker");
     bbs->worker();
     return 0.;
 }
@@ -268,7 +320,7 @@ static double done(void* v) {
     return 0.;
 }
 
-static void pack_help(int i, OcBBS* bbs) {
+static void pack_help(int i, OcBBS* bbs, const char* op) {
     if (!posting_) {
         bbs->pkbegin();
         posting_ = true;
@@ -285,8 +337,8 @@ static void pack_help(int i, OcBBS* bbs) {
             bbs->pkint(n);
             bbs->pkvec(n, px);
         } else {  // must be a PythonObject
-            require_pickle_hook(neuron::python::methods.po2pickle != nullptr, cannot_send);
-            auto s = neuron::python::methods.po2pickle(*hoc_objgetarg(i));
+            require_pickle_hook(neuron::python::methods.po2pickle != nullptr, op, cannot_send);
+            auto s = pickle_object(*hoc_objgetarg(i));
             bbs->pkpickle(s);
         }
     }
@@ -294,14 +346,20 @@ static void pack_help(int i, OcBBS* bbs) {
 
 static double pack(void* v) {
     OcBBS* bbs = (OcBBS*) v;
-    pack_help(1, bbs);
+    refuse_nested("pack");
+    PostingGuard guard;
+    pack_help(1, bbs, "pack");
+    guard.done_ = true;
     return 0.;
 }
 
 static double post(void* v) {
     OcBBS* bbs = (OcBBS*) v;
-    pack_help(2, bbs);
+    refuse_nested("post");
+    PostingGuard guard;
+    pack_help(2, bbs, "post");
     posting_ = false;
+    guard.done_ = true;
     if (hoc_is_str_arg(1)) {
         bbs->post(gargstr(1));
     } else {
@@ -369,7 +427,7 @@ static Object** upkvec(void* v) {
 
 static Object** upkpyobj(void* v) {
     OcBBS* bbs = (OcBBS*) v;
-    require_pickle_hook(neuron::python::methods.pickle2po != nullptr, cannot_receive);
+    require_pickle_hook(neuron::python::methods.pickle2po != nullptr, "upkpyobj", cannot_unpack);
     std::vector<char> s = bbs->upkpickle();
     Object* po = neuron::python::methods.pickle2po(s);
     --po->refcount;
@@ -381,7 +439,7 @@ static Object** pyret(void* v) {
     return bbs->pyret();
 }
 Object** BBS::pyret() {
-    require_pickle_hook(neuron::python::methods.pickle2po != nullptr, cannot_receive);
+    require_pickle_hook(neuron::python::methods.pickle2po != nullptr, "pyret", cannot_unpack);
     Object* po = neuron::python::methods.pickle2po(impl_->pickle_ret_);
     impl_->pickle_ret_.clear();
     --po->refcount;
@@ -432,6 +490,7 @@ static char* key_help() {
 
 static double take(void* v) {
     OcBBS* bbs = (OcBBS*) v;
+    refuse_nested("take");
     bbs->take(key_help());
     unpack_help(2, bbs);
     return 1.;
@@ -1303,14 +1362,16 @@ std::vector<char> BBSImpl::execute_helper(int id, bool exec) {
                     nrnmpi_int_broadcast(&size, 1, 0);
                     nrnmpi_char_broadcast(s.data(), size, 0);
                 }
-                require_pickle_hook(neuron::python::methods.pickle2po != nullptr, cannot_receive);
+                require_pickle_hook(neuron::python::methods.pickle2po != nullptr,
+                                    "job",
+                                    cannot_unpack);
                 Object* po = neuron::python::methods.pickle2po(s);
                 --po->refcount;
                 hoc_pushobj(hoc_temp_objptr(po));
             }
         }
         if (style == 3) {
-            require_pickle_hook(neuron::python::methods.call_picklef != nullptr, cannot_receive);
+            require_pickle_hook(neuron::python::methods.call_picklef != nullptr, "job", cannot_run);
             if (exec) {
                 rs = neuron::python::methods.call_picklef(python_pickle, narg);
             }
@@ -1418,7 +1479,7 @@ void BBSImpl::subworld_worker_execute() {
             nrnmpi_int_broadcast(&n, 1, 0);
             std::vector<char> s(n);
             nrnmpi_char_broadcast(s.data(), n, 0);
-            require_pickle_hook(neuron::python::methods.pickle2po != nullptr, cannot_receive);
+            require_pickle_hook(neuron::python::methods.pickle2po != nullptr, "job", cannot_unpack);
             Object* po = neuron::python::methods.pickle2po(s);
             --po->refcount;
             hoc_pushobj(hoc_temp_objptr(po));
@@ -1426,7 +1487,7 @@ void BBSImpl::subworld_worker_execute() {
     }
 
     if (style == 3) {
-        require_pickle_hook(neuron::python::methods.call_picklef != nullptr, cannot_receive);
+        require_pickle_hook(neuron::python::methods.call_picklef != nullptr, "job", cannot_run);
         auto rs = neuron::python::methods.call_picklef(s, narg);
         assert(!rs.empty());
     } else {

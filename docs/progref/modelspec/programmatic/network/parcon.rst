@@ -1736,6 +1736,11 @@ summer webinar series is available :ref:`here<parallel-neuron-sims-2021-07-13>`.
             and pickleable Python objects into a message body 
             for a subsequent post. 
 
+            :meth:`pack`, :meth:`post`, :meth:`submit`, :meth:`context`, :meth:`working`,
+            :meth:`take` and :meth:`runworker` raise an error if called while an object is
+            being pickled for another ParallelContext message, for example from a
+            ``__reduce__`` method.
+
         .. seealso::
             :meth:`ParallelContext.post`
 
@@ -1752,6 +1757,11 @@ summer webinar series is available :ref:`here<parallel-neuron-sims-2021-07-13>`.
             Append arguments consisting of scalars, Vectors, strdefs, 
             and pickleable Python objects into a message body 
             for a subsequent post. 
+
+            :meth:`pack`, :meth:`post`, :meth:`submit`, :meth:`context`, :meth:`working`,
+            :meth:`take` and :meth:`runworker` raise an error if called while an object is
+            being pickled for another ParallelContext message, for example from a
+            ``__reduce__`` method.
         
         
         .. seealso::
