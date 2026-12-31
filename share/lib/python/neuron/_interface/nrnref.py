@@ -592,7 +592,10 @@ class NrnRangeArrayRef(NrnRef):
         return i
 
     def __getitem__(self, idx):
-        return NrnRangeVarRef(self._sec, self._x, self._name, self._resolve(idx))
+        idx = self._resolve(idx)
+        # NEURON finds the node and checks the mechanism here, not at _ref_<name>.
+        _PACKAGE.sections._ArrayRangeVar(self._sec, self._x, self._name)[idx]
+        return NrnRangeVarRef(self._sec, self._x, self._name, idx)
 
     def __setitem__(self, idx, value):
         self[idx][0] = value

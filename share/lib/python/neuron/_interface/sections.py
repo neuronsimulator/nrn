@@ -695,6 +695,14 @@ class _SectionArrayRangeVar(_ArrayRangeVar):
         nseg = _nrn_nseg_get(sec_ptr)
         if nseg <= 0:
             raise ReferenceError(f"nrn.RangeVar {_DELETED_SECTION}")
+        if name == "vext" and not _has_mechanism(sec, "extracellular"):
+            # A joined child's extracellular gives this node a vext to read, but
+            # the core's setter would drop the write (nrn_vext_pd).
+            _read_element(sec, self._x, name, sym, index)
+            raise RuntimeError(
+                "hoc_execerror: extracellular mechanism not inserted in section "
+                + sec.name()
+            )
         for x in _nseg_xs(nseg):
             if _RANGEVAR_SET_NOTHROW(
                 sym, sec_ptr, x, index, value, error, _ERR_BUF_SIZE_C
@@ -1691,11 +1699,11 @@ class Segment:
                     name,
                     f"_ref_{name} was not made to point to anything at {self!r}",
                 )
-            if not info[2]:  # NEURON finds a scalar's node now, then checks
-                _ensure_rangevar_topology(self._sec._sec, self._x, name)
-            self._check_rangevar_mechanism(name)
-            if info[2]:
+            if info[2]:  # NEURON checks an array when it is indexed
+                self._sec._check_alive()
                 return NrnRangeArrayRef(self._sec, self._x, name)
+            _ensure_rangevar_topology(self._sec._sec, self._x, name)
+            self._check_rangevar_mechanism(name)
             if _is_pointer_rangevar(name, info[0]):
                 # raises if unset; an opaque POINTER is its own reference
                 value = _pointer_rangevar_get(self.sec, self.x, name)
