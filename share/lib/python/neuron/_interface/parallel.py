@@ -50,8 +50,6 @@ _next_token = itertools.count(1)
 _results = {}
 # token -> (result key, arguments) of a job this process submitted.
 _submitted = {}
-# True while pc.working() runs: it raises the error of a job that fails in it.
-_in_working = [False]
 # Token of the Python job pc.working() last returned, or None.
 _current = [None]
 # Arguments of that job not yet unpacked with pc.upk*; None once another
@@ -205,24 +203,19 @@ def run_job(payload):
     """Body of the HOC function ``_mn_pyjob``: run a submitted Python job.
 
     A job's error is a ``_Failure``, which pc.working() raises as NEURON's. On
-    a rank that serves jobs in pc.runworker() no call returns to raise it, so
-    there it is a HOC error at once, on which NEURON aborts MPI.
+    more than one rank it is a HOC error at once, on which NEURON aborts MPI
+    (in pc.runworker() no call would return to raise it).
     """
     try:
         return _run_job(payload)
     except _Failure as failure:
-        if not _in_working[0]:
-            _worker_error(failure)
+        if _pc().nhost_world() > 1:
+            from . import n
+
+            # raises only after pc.mpiabort_on_error(0)
+            with contextlib.suppress(RuntimeError):
+                n.execerror(f"ParallelContext job: {failure}", "")
         raise
-
-
-def _worker_error(failure):
-    from . import n
-
-    pc = _pc()
-    if pc.nhost_world() > 1:
-        # aborts MPI; raises only after pc.mpiabort_on_error(0)
-        n.execerror(failure.message or f"{pc}::runworker: {failure.what}", "")
 
 
 def _run_job(payload):
@@ -451,11 +444,7 @@ def _python_method(pc, name, native):
                 _results.pop(_current[0], None)  # never taken by pyret()
                 _current[0] = None
             _unpack[0] = None
-            outer, _in_working[0] = _in_working[0], True
-            try:
-                job = native()
-            finally:
-                _in_working[0] = outer
+            job = native()
             if job:
                 value = pc.retval()  # native while _current is None
                 if value in _submitted:
