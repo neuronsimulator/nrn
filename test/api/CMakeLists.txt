@@ -153,6 +153,26 @@ set_property(
   TEST "api::rangevar_handle_str_cpp" PROPERTY ENVIRONMENT "${NRN_RUN_FROM_BUILD_DIR_ENV}"
                                                "CURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}")
 
+# A POINTER and an array range variable for nrn_rangevar_ptr_or_null.
+add_executable(rangevar_ptr_or_null_cpp rangevar_ptr_or_null.cpp ${setpointer_gens})
+cpp_cc_configure_sanitizers(TARGET rangevar_ptr_or_null_cpp)
+# The generated mechanism includes NEURON internal headers, as above.
+target_include_directories(
+  rangevar_ptr_or_null_cpp PRIVATE $<TARGET_PROPERTY:nrniv_lib,INCLUDE_DIRECTORIES>
+                                   ${PROJECT_BINARY_DIR}/include)
+target_compile_definitions(rangevar_ptr_or_null_cpp
+                           PRIVATE $<TARGET_PROPERTY:nrniv_lib,COMPILE_DEFINITIONS>)
+target_link_libraries(rangevar_ptr_or_null_cpp ${CMAKE_DL_LIBS})
+target_link_libraries(rangevar_ptr_or_null_cpp nrniv_lib)
+target_link_options(rangevar_ptr_or_null_cpp PRIVATE -rdynamic)
+if(NRN_ENABLE_CORENEURON)
+  target_compile_definitions(rangevar_ptr_or_null_cpp PUBLIC CORENEURON_ENABLED)
+endif()
+add_test(NAME "api::rangevar_ptr_or_null_cpp" COMMAND rangevar_ptr_or_null_cpp)
+set_property(
+  TEST "api::rangevar_ptr_or_null_cpp" PROPERTY ENVIRONMENT "${NRN_RUN_FROM_BUILD_DIR_ENV}"
+                                                "CURRENT_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}")
+
 # Generate a density mechanism and a point process with NMODL RANDOM variables to exercise both
 # public wrapper APIs without Python support.
 set(nmodlrandom_gens "")
