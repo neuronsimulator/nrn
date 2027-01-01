@@ -27,6 +27,7 @@ on:
 permissions:
   contents: read
   checks: read
+  pull-requests: read
 
 jobs:
   plan:
@@ -37,6 +38,7 @@ jobs:
       build: ${{ steps.gate.outputs.build }}
       full: ${{ steps.gate.outputs.full }}
       matrix: ${{ steps.matrix.outputs.matrix }}
+      other_label: ${{ steps.gate.outputs.other_label }}
     steps:
       - name: Check out gate scripts
         uses: actions/checkout@v4
@@ -62,8 +64,11 @@ jobs:
           fi
           export BEFORE_SHA="$(jq -r '.before // empty' "$GITHUB_EVENT_PATH")"
           export BASE_SHA="$(jq -r '.pull_request.base.sha // empty' "$GITHUB_EVENT_PATH")"
-          if jq -e --arg n "Check full CI" 'any(.pull_request.labels[]?; .name == $n)' "$GITHUB_EVENT_PATH" >/dev/null; then
-            export HAS_FULL_LABEL=true
+          # A re-run keeps the event payload from the original push. Read the
+          # label from the pull request so a re-run after approval sees it.
+          pr_number="$(jq -r '.pull_request.number // empty' "$GITHUB_EVENT_PATH")"
+          if [ -n "$pr_number" ]; then
+            export HAS_FULL_LABEL="$(gh pr view "$pr_number" --repo "$GITHUB_REPOSITORY" --json labels --jq 'if any(.labels[]; .name == "Check full CI") then "true" else "false" end')"
           else
             export HAS_FULL_LABEL=false
           fi
@@ -71,9 +76,13 @@ jobs:
             echo "carry=false" >> "$GITHUB_OUTPUT"
             echo "build=true" >> "$GITHUB_OUTPUT"
             echo "full=true" >> "$GITHUB_OUTPUT"
+            echo "other_label=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           bash ci/ci_slow_gate.sh
+
+      - name: ${{ steps.gate.outputs.other_label == 'true' && 'other-label' || 'plan-build' }}
+        run: echo "other_label=${{ steps.gate.outputs.other_label }}"
 
       - name: Generate the NEURON CI matrix
         id: matrix

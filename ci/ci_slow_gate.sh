@@ -10,7 +10,10 @@
 #   EVENT_NAME         push, pull_request, merge_group, workflow_dispatch, workflow_call
 #   EVENT_ACTION       opened, synchronize, reopened, labeled, or empty
 #   LABEL_NAME         label just added, or empty
-#   HAS_FULL_LABEL     true when the pull request already has Check full CI
+#   HAS_FULL_LABEL     true when the pull request already has Check full CI.
+#                      The plan reads this from the pull request at job start.
+#                      A re-run keeps the original event payload, so the payload
+#                      labels are not this value.
 #   GH_TOKEN           optional; the public API is used when it is empty
 #
 # A documentation-only diff whose previous commit has green Final CI,
@@ -18,14 +21,19 @@
 # Issue 1063: a path filter that skips the workflow never reports those
 # checks, so the pull request cannot merge. Any other diff builds.
 #
-# Prints carry, build, and full. When GITHUB_OUTPUT is set, writes them there.
-# Exits 0. A GitHub or network error does not carry checks forward.
+# other_label=true when this run was started by a label other than Check
+# full CI. That run does not build. Approval re-runs a different run.
+#
+# Prints carry, build, full, and other_label. When GITHUB_OUTPUT is set,
+# writes them there. Exits 0. A GitHub or network error does not carry
+# checks forward.
 
 set -u
 
 CARRY=false
 BUILD=true
 FULL=false
+OTHER_LABEL=false
 
 is_doc() {
   case "$1" in
@@ -103,9 +111,11 @@ case "${EVENT_NAME:-}" in
 esac
 
 # Adding some other label must not cancel or rebuild this commit.
+# other_label marks that run so an approval re-run can leave it alone.
 if [ "${EVENT_NAME:-}" = "pull_request" ] && [ "${EVENT_ACTION:-}" = "labeled" ] && [ "${LABEL_NAME:-}" != "Check full CI" ]; then
   BUILD=false
   FULL=false
+  OTHER_LABEL=true
 fi
 
 if [ "${EVENT_NAME:-}" != "workflow_dispatch" ] && [ "${EVENT_NAME:-}" != "workflow_call" ] && [ "$BUILD" = "true" ]; then
@@ -133,11 +143,13 @@ fi
 printf 'carry=%s\n' "$CARRY"
 printf 'build=%s\n' "$BUILD"
 printf 'full=%s\n' "$FULL"
+printf 'other_label=%s\n' "$OTHER_LABEL"
 
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   {
     printf 'carry=%s\n' "$CARRY"
     printf 'build=%s\n' "$BUILD"
     printf 'full=%s\n' "$FULL"
+    printf 'other_label=%s\n' "$OTHER_LABEL"
   } >> "$GITHUB_OUTPUT"
 fi
