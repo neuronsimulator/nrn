@@ -9,7 +9,9 @@
 # Auto cancel old PR builds
 pr:
   autoCancel: true
-# TODO : https://github.com/neuronsimulator/nrn/issues/1063
+# Documentation-only diffs are decided by the Gate stage (ci/ci_slow_gate.sh).
+# Do not exclude paths here. Issue 1063: a skipped pipeline never reports
+# neuronsimulator.nrn, so the pull request cannot merge.
 #  paths:
 #    exclude:
 #      - docs
@@ -21,7 +23,61 @@ trigger:
 - release/*
 
 stages:
+  # Succeeds without building when the head commit is documentation only and
+  # Final CI, Code Coverage, and neuronsimulator.nrn were green on its parent.
+  # The pipeline result is then Succeeded, which is what reports
+  # neuronsimulator.nrn. A script error sets carry to false and still builds.
+  - stage: Gate
+    jobs:
+    - job: DocsCarry
+      timeoutInMinutes: 10
+      pool:
+        vmImage: 'ubuntu-24.04'
+      steps:
+      - bash: |
+          set -eu
+          carry=false
+          case "$BUILD_REASON" in
+            PullRequest)
+              EVENT_NAME=pull_request
+              EVENT_ACTION=synchronize
+              HEAD_SHA="$PR_HEAD"
+              ;;
+            Manual|Schedule)
+              EVENT_NAME=workflow_dispatch
+              EVENT_ACTION=
+              HEAD_SHA="$BUILD_SHA"
+              ;;
+            *)
+              EVENT_NAME=push
+              EVENT_ACTION=
+              HEAD_SHA="$BUILD_SHA"
+              ;;
+          esac
+          export EVENT_NAME EVENT_ACTION HEAD_SHA
+          export GITHUB_REPOSITORY=neuronsimulator/nrn
+          export HAS_FULL_LABEL=false
+          if [ -z "$HEAD_SHA" ]; then
+            echo "##vso[task.setvariable variable=carry;isOutput=true]false"
+            exit 0
+          fi
+          out=`bash ci/ci_slow_gate.sh` || out='carry=false'
+          echo "$out"
+          parsed=`printf '%s\n' "$out" | awk -F= '/^carry=/{print $2; exit}'`
+          if [ "$parsed" = "true" ]; then
+            carry=true
+          fi
+          echo "##vso[task.setvariable variable=carry;isOutput=true]$carry"
+        name: detect
+        displayName: 'Detect documentation-only carry'
+        env:
+          BUILD_REASON: $(Build.Reason)
+          BUILD_SHA: $(Build.SourceVersion)
+          PR_HEAD: $(System.PullRequest.SourceCommitId)
+
   - stage: BuildTestDeploy
+    dependsOn: Gate
+    condition: and(succeeded(), ne(dependencies.Gate.outputs['DocsCarry.detect.carry'], 'true'))
     jobs:
 
     - job: 'ManyLinuxWheels'
@@ -171,6 +227,10 @@ stages:
 
 
   - stage: Final
+    dependsOn: BuildTestDeploy
+    # Skipped when BuildTestDeploy was skipped. A skipped stage does not fail
+    # the pipeline, so Gate's success is what Azure reports.
+    condition: succeeded()
     jobs:
       - job: AzureDropURL
         pool:

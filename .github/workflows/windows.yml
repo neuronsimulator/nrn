@@ -1,8 +1,10 @@
 name: Windows Installer
 
 concurrency:
-  # Don't cancel on master, creating a PR when a push workflow is already going will cancel the push workflow in favour of the PR workflow
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.number && github.head_ref || github.ref_name }}
+  # Don't cancel on master, creating a PR when a push workflow is already going will cancel the push workflow in favour of the PR workflow.
+  # An unrelated label gets its own group so it does not cancel another run.
+  # Adding Check full CI uses the normal group and starts the installer on this commit.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.number && github.head_ref || github.ref_name }}${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'Check full CI' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 on:
@@ -19,10 +21,14 @@ on:
       - master
       - release/**
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches:
       - master
       - release/**
-# TODO : https://github.com/neuronsimulator/nrn/issues/1063
+# Documentation-only diffs are decided by ci/ci_slow_gate.sh.
+# Do not enable paths-ignore. Issue 1063: a skipped workflow never reports
+# its result. The installer is not a required check; the gate still skips
+# the build when the diff is documentation only.
 #    paths-ignore:
 #      - '**.md'
 #      - '**.rst'
@@ -31,8 +37,17 @@ env:
   MSYS2_ROOT: C:\msys64
 
 jobs:
+  plan:
+    uses: ./.github/workflows/ci-plan.yml
+
   WindowsInstaller:
     name: Windows installer
+    needs: plan
+    # release.yml calls this workflow. That run's event is workflow_dispatch,
+    # not workflow_call, so both are always built. A failed plan must not
+    # skip a release installer; always() keeps this job reachable.
+    # On a pull request the installer runs only with Check full CI.
+    if: always() && (github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || (needs.plan.outputs.build == 'true' && needs.plan.outputs.full == 'true'))
     runs-on: windows-latest
     timeout-minutes: 45
 
@@ -126,3 +141,37 @@ jobs:
       run: .\ci\win_test_installer.cmd
       shell: cmd
       working-directory: ${{runner.workspace}}\nrn
+
+  # Not on a release dispatch. release.yml calls this workflow, and that
+  # run's event is workflow_dispatch, so the pull_request check below skips
+  # this job and a release installer is unchanged.
+  duration:
+    name: Record CI duration
+    needs: [plan, WindowsInstaller]
+    if: >-
+      always() && !cancelled()
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (needs.WindowsInstaller.result == 'success' || needs.WindowsInstaller.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out duration script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Update the wall-clock comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_LABEL: Windows installer
+          WORKFLOW_RESULT: ${{ needs.WindowsInstaller.result }}
+        run: bash ci/ci_duration_comment.sh

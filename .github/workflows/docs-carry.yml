@@ -1,0 +1,54 @@
+name: Carry documentation checks
+
+# Issue 1063: a path filter that skips the workflow never reports Final CI,
+# Code Coverage, or neuronsimulator.nrn, and the pull request cannot merge.
+# This workflow always runs. When the diff is documentation only and those
+# three checks were green on the previous commit, it reports Final CI and
+# Code Coverage again. Azure reports neuronsimulator.nrn. Formatting and the
+# YAML check are separate workflows and still run.
+#
+# Not triggered by `labeled`. Adding an unrelated label must not republish
+# checks or restart this job.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.number && github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+on:
+  merge_group:
+  push:
+    branches:
+      - master
+      - release/**
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - master
+      - release/**
+
+jobs:
+  plan:
+    uses: ./.github/workflows/ci-plan.yml
+
+  publish:
+    name: Publish carried checks
+    needs: plan
+    if: needs.plan.outputs.carry == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - name: Check out publish script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Publish Final CI and Code Coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash ci/ci_publish_check.sh "Final CI" success "Documentation only" "Previous Final CI, Code Coverage, and neuronsimulator.nrn were green."
+          bash ci/ci_publish_check.sh "Code Coverage" success "Documentation only" "Previous Final CI, Code Coverage, and neuronsimulator.nrn were green."

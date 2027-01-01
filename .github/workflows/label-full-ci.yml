@@ -1,0 +1,51 @@
+name: Label Check full CI on approval
+
+# An approval turns Check full CI on for a pull request in this repository.
+# The label can also be added by itself, so a dev release can build the full
+# wheel set before anyone has approved. Removing the label is manual.
+#
+# The workflow token does not start workflows on the labeled event. When
+# this job adds the label, it re-runs the pull-request runs already on this
+# commit. Those runs read the label from the pull request. If the label is
+# already on, approval does not start the jobs again. Adding the label by
+# hand still starts the workflows directly.
+#
+# A fork review runs with a read-only token, so this job cannot add the label
+# there. The default-branch workflow_run does that from the reviews API and
+# does not check out pull-request code.
+
+on:
+  pull_request_review:
+    types: [submitted, edited]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    if: github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the re-run script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Add Check full CI and re-run this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash ci/ci_label_full_and_rerun.sh "$PR" "$SHA"
+
+  fork-note:
+    if: github.event.review.state == 'approved' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fork reviews cannot add the label
+        run: echo "Fork pull requests cannot add labels with the default token. The default-branch workflow adds Check full CI from the reviews API and does not check out pull-request code."

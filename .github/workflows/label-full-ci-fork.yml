@@ -1,0 +1,56 @@
+name: Label Check full CI on fork approval
+
+# Runs from the default branch after "Label Check full CI on approval"
+# completes. The fork workflow cannot add the label. This job reads reviews
+# through the API and adds Check full CI when one of them is approved.
+# It checks out this default branch for the re-run script, not the fork.
+# A fork that removes the review workflow never starts this job; the label
+# can still be added by hand. Same-repository reviews are labeled by the
+# review workflow itself.
+#
+# The workflow token does not start workflows on the labeled event. Adding
+# the label re-runs the fork's existing pull-request runs. If the label is
+# already on, this job does not start them again.
+
+on:
+  workflow_run:
+    workflows: ["Label Check full CI on approval"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    if: github.event.workflow_run.event == 'pull_request_review' && github.event.workflow_run.head_repository.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the re-run script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Add Check full CI when a fork review is approved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head_repo="$(jq -r '.workflow_run.head_repository.full_name' "$GITHUB_EVENT_PATH")"
+          if [ "$head_repo" = "$GITHUB_REPOSITORY" ]; then
+            echo "Same-repository reviews are labeled by the review workflow."
+            exit 0
+          fi
+          owner="$(jq -r '.workflow_run.head_repository.owner.login' "$GITHUB_EVENT_PATH")"
+          branch="$(jq -r '.workflow_run.head_branch' "$GITHUB_EVENT_PATH")"
+          while IFS=$'\t' read -r pr sha; do
+            [ -n "$pr" ] || continue
+            states="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${pr}/reviews" --jq '.[].state')"
+            if printf '%s\n' "$states" | grep -qx APPROVED; then
+              bash ci/ci_label_full_and_rerun.sh "$pr" "$sha"
+            else
+              echo "Pull request ${pr} has no approval."
+            fi
+          done < <(gh pr list --repo "$GITHUB_REPOSITORY" --head "${owner}:${branch}" --state open --json number,headRefOid --jq '.[] | [.number, .headRefOid] | @tsv')

@@ -1,8 +1,10 @@
 name: NEURON CI
 
 concurrency:
-  # Don't cancel on master, creating a PR when a push workflow is already going will cancel the push workflow in favour of the PR workflow
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.number && github.head_ref || github.ref_name }}
+  # Don't cancel on master, creating a PR when a push workflow is already going will cancel the push workflow in favour of the PR workflow.
+  # An unrelated label gets its own group so it does not cancel the short run.
+  # Adding Check full CI uses the normal group and restarts this commit with the slow rows.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.run_id || github.event.number && github.head_ref || github.ref_name }}${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'Check full CI' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 on:
@@ -13,10 +15,13 @@ on:
       - master
       - release/**
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches:
       - master
       - release/**
-# TODO : https://github.com/neuronsimulator/nrn/issues/1063
+# Documentation-only diffs are decided by ci/ci_slow_gate.sh.
+# Do not enable paths-ignore. Issue 1063: a skipped workflow never reports
+# Final CI, so the pull request cannot merge.
 #    paths-ignore:
 #      - '**.md'
 #      - '**.rst'
@@ -24,7 +29,12 @@ on:
 
 
 jobs:
+  plan:
+    uses: ./.github/workflows/ci-plan.yml
+
   ci:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
 
     name: ${{ matrix.os }} - ${{ matrix.config.build_mode }} (${{ matrix.config.cmake_option }}${{ matrix.config.config_options }}${{ matrix.config.matrix_eval }}${{ matrix.config.sanitizer }})
@@ -45,66 +55,10 @@ jobs:
       MUSIC_VERSION: '13f312338dcccebfe74d391b1b24f1b6d816ac6c'
 
     strategy:
-      matrix:
-        os: [macOS-15-intel, ubuntu-22.04]
-        config:
-          - { matrix_eval : "CC=gcc-10 CXX=g++-10",   build_mode: "python"}
-          - { matrix_eval : "CC=gcc-12 CXX=g++-12", build_mode: "cmake", music: ON}
-          - { matrix_eval : "CC=gcc-12 CXX=g++-12", build_mode: "cmake", python_dynamic: ON}
-          - { matrix_eval : "CC=gcc-10 CXX=g++-10" ,  build_mode: "cmake", cmake_option: "-DNRN_ENABLE_CORENEURON=ON"}
-          - { matrix_eval : "CC=gcc-10 CXX=g++-10",   build_mode: "cmake", cmake_option: "-DNRN_ENABLE_MPI=OFF -DNRN_ENABLE_INTERVIEWS=OFF -DNRN_ENABLE_CORENEURON=ON"}
-          - { matrix_eval : "CC=gcc-12 CXX=g++-12", build_mode: "cmake", cmake_option: "-DNRN_ENABLE_PYTHON=OFF -DNRN_ENABLE_RX3D=OFF -DNRN_ENABLE_CORENEURON=ON"}
-        include:
-          - os: ubuntu-22.04
-            config:
-              # Versioned (ABI3=OFF) dynamic Python: 3.11 is the default interpreter.
-              matrix_eval: "CC=gcc-12 CXX=g++-12"
-              build_mode: cmake
-              python_dynamic: ON
-              python_min_version: "3.11"
-              python_max_version: "3.14"
-          - os: ubuntu-22.04
-            config:
-              build_mode: cmake
-              cmake_option: -DNRN_ENABLE_CORENEURON=ON
-                -DNRN_ENABLE_INTERVIEWS=OFF
-              flag_warnings: ON
-              sanitizer: undefined
-          - os: ubuntu-22.04
-            config:
-              build_mode: cmake
-              # TODO: CoreNEURON is only LeakSanitizer-clean if we disable MPI
-              cmake_option: -DNRN_ENABLE_CORENEURON=ON
-                -DNRN_ENABLE_INTERVIEWS=OFF
-              # TODO: address-leak is the dream, but there are many problems,
-              # including external ones from the MPI implementations
-              sanitizer: address
-          - os: ubuntu-24.04
-            config:
-              build_mode: cmake
-              # Cannot use a non-instrumented OpenMP with TSan, and we don't
-              # have a TSan-instrumented OpenMP runtime available.
-              # TODO: debug RX3D + TSan
-              cmake_option: -DNRN_ENABLE_CORENEURON=ON -DNRN_ENABLE_MPI=OFF
-                -DCORENRN_ENABLE_OPENMP=OFF -DNRN_ENABLE_RX3D=OFF
-              sanitizer: thread
-          - os: macOS-15-intel
-            config:
-              build_mode: cmake
-              # TODO: investigate rxd test timeouts in this build and re-enable them
-              cmake_option: -DNRN_ENABLE_CORENEURON=ON -DNRN_ENABLE_INTERVIEWS=OFF
-                -DNRN_ENABLE_RX3D=OFF
-              sanitizer: address
-          # arm64 (3-core M1). macOS-15-intel above is the separate x86_64 image.
-          # macos-14 retires 2026-11-02; macos-15 is the same runner class.
-          - os: macOS-15
-            config:
-              build_mode: cmake
-              # TODO: investigate rxd test timeouts in this build and re-enable them
-              cmake_option: -DNRN_ENABLE_CORENEURON=ON -DNRN_ENABLE_INTERVIEWS=OFF
-                -DNRN_ENABLE_RX3D=OFF
-              sanitizer: thread
+      # Ubuntu on every pull request. FULL_CI adds Intel AddressSanitizer and
+      # arm64 ThreadSanitizer. The six macOS-15-intel cmake configs are gone.
       fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
 
     steps:
 
@@ -596,18 +550,117 @@ jobs:
         if: failure() && contains(github.event.pull_request.title, 'live-debug-ci')
         uses: mxschmitt/action-tmate@v3
 
-  # see https://github.com/orgs/community/discussions/26822
-  final:
-    name: Final CI
-    needs: [ci]
-    if: ${{ always() }}
+  # The required check is created here, not by naming this job Final CI.
+  # A skipped job named Final CI would be reported, and a skipped required
+  # check does not block the merge. Until Check full CI is on, this job is
+  # skipped and the check stays absent.
+  report-final:
+    name: Report Final CI
+    needs: [plan, ci]
+    if: always() && !cancelled() && needs.plan.outputs.full == 'true' && needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
-      - name: Check ci matrix all done
-        if: >-
-          ${{
-               contains(needs.*.result, 'failure')
-            || contains(needs.*.result, 'cancelled')
-            || contains(needs.*.result, 'skipped')
-          }}
-        run: exit 1
+      - name: Check out publish script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Publish Final CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result="${{ needs.ci.result }}"
+          if [ "$result" = "success" ]; then
+            conclusion=success
+          else
+            conclusion=failure
+          fi
+          bash ci/ci_publish_check.sh "Final CI" "$conclusion" "NEURON CI" "Matrix result: ${result}."
+          test "$conclusion" = "success"
+
+  # Final CI stays unreported until Check full CI is on, so a short run
+  # would otherwise look unfinished. This job is that run's pass or fail.
+  # It is not a required check. On a full run it is skipped.
+  # The job itself is only a few seconds. The line reports the workflow's
+  # start through the time the Ubuntu jobs finish. Minute rounding matches
+  # ci/ci_duration_comment.sh.
+  short-ci:
+    name: Short CI
+    needs: [plan, ci]
+    if: >-
+      always() && !cancelled()
+      && needs.plan.outputs.build == 'true'
+      && needs.plan.outputs.full != 'true'
+      && (needs.ci.result == 'success' || needs.ci.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      - name: Record the short run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result="${{ needs.ci.result }}"
+          finish=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          start=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq '.created_at // .run_started_at // empty' || true)
+          span=""
+          if [ -n "$start" ]; then
+            delta=$(( $(date -u -d "$finish" +%s) - $(date -u -d "$start" +%s) ))
+            if [ "$delta" -lt 30 ]; then
+              elapsed="<1 min"
+            else
+              elapsed="$(( (delta + 30) / 60 )) min"
+            fi
+            ds=$(date -u -d "$start + 30 seconds" +'%Y-%m-%d %H:%M')
+            if [ "$(date -u -d "$start + 30 seconds" +%Y-%m-%d)" = "$(date -u -d "$finish + 30 seconds" +%Y-%m-%d)" ]; then
+              df=$(date -u -d "$finish + 30 seconds" +%H:%M)
+            else
+              df=$(date -u -d "$finish + 30 seconds" +'%Y-%m-%d %H:%M')
+            fi
+            span="${elapsed}, ${ds} to ${df} UTC. "
+          fi
+          if [ "$result" = "success" ]; then
+            echo "::notice title=Short CI::Ubuntu CI passed. ${span}Slow jobs were not requested."
+          else
+            echo "::error title=Short CI::Ubuntu CI failed. ${span}Slow jobs were not requested."
+          fi
+          test "$result" = "success"
+
+  # One comment per commit, edited again by wheels, coverage, and the
+  # installer. A skipped build (docs-only, or an unrelated label) has no row.
+  # continue-on-error keeps a comment failure from turning a green run red.
+  duration:
+    name: Record CI duration
+    needs: [plan, ci, report-final]
+    if: >-
+      always() && !cancelled()
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (needs.ci.result == 'success' || needs.ci.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out duration script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Update the wall-clock comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_LABEL: NEURON CI
+          WORKFLOW_RESULT: ${{ needs.ci.result }}
+        run: bash ci/ci_duration_comment.sh

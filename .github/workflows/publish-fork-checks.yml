@@ -1,0 +1,130 @@
+name: Publish fork required checks
+
+# A fork pull request cannot create Final CI or Code Coverage with its
+# read-only token. After the build workflow finishes, this default-branch
+# workflow reads that run's job conclusions and creates the checks on the
+# pull-request head. It does not check out pull-request code.
+#
+# The fork controls the workflow that produced those conclusions. A job
+# named Publish carried checks, Report Final CI, or Run code coverage can
+# be made to pass without the real build. The file list below is compared
+# to the default branch by blob SHA. Any difference, or a file GitHub cannot
+# read, publishes nothing. The required checks then stay absent, which
+# blocks the merge.
+#
+# Same-repository runs publish from the build job. This workflow ignores
+# them so it does not add a second check. A skipped or cancelled job publishes
+# nothing: a skipped required check would not block the merge, and a cancelled
+# run is replaced by the next push.
+
+on:
+  workflow_run:
+    workflows:
+      - NEURON CI
+      - NEURON Code Coverage
+      - Carry documentation checks
+    types: [completed]
+
+permissions:
+  actions: read
+  checks: write
+  contents: read
+
+jobs:
+  publish:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Publish Final CI and Code Coverage from the fork run
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const files = [
+              ".github/workflows/neuron-ci.yml",
+              ".github/workflows/coverage.yml",
+              ".github/workflows/docs-carry.yml",
+              ".github/workflows/ci-plan.yml",
+              "ci/ci_slow_gate.sh",
+              "ci/ci_publish_check.sh",
+              "ci/neuron_ci_matrix.py",
+            ];
+            function statusOf(error) {
+              if (error && typeof error.status === "number") {
+                return error.status;
+              }
+              if (error && error.response && typeof error.response.status === "number") {
+                return error.response.status;
+              }
+              return 0;
+            }
+            async function blobSha(path, ref) {
+              try {
+                const res = await github.rest.repos.getContent({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  path,
+                  ref,
+                });
+                if (Array.isArray(res.data) || !res.data.sha) {
+                  return null;
+                }
+                return res.data.sha;
+              } catch (error) {
+                if (statusOf(error) === 404) {
+                  return null;
+                }
+                throw error;
+              }
+            }
+            const baseRef = context.payload.repository.default_branch;
+            for (const path of files) {
+              const headBlob = await blobSha(path, run.head_sha);
+              const baseBlob = await blobSha(path, baseRef);
+              if (!headBlob || !baseBlob || headBlob !== baseBlob) {
+                core.info(`Not publishing fork checks. ${path} at ${run.head_sha} does not match ${baseRef}.`);
+                return;
+              }
+            }
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: run.id,
+              per_page: 100,
+            });
+            function conclusion(name) {
+              const found = jobs.filter((job) => job.name === name);
+              if (found.length === 0) {
+                return null;
+              }
+              return found[found.length - 1].conclusion;
+            }
+            async function publish(name, result) {
+              if (!result || result === "skipped" || result === "cancelled") {
+                return;
+              }
+              const conclusion = result === "success" ? "success" : "failure";
+              await github.rest.checks.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                name,
+                head_sha: run.head_sha,
+                status: "completed",
+                conclusion,
+                output: {
+                  title: name,
+                  summary: `Fork workflow run ${run.id} job conclusion: ${result}.`,
+                },
+              });
+            }
+            if (run.name === "NEURON CI") {
+              await publish("Final CI", conclusion("Report Final CI"));
+            } else if (run.name === "NEURON Code Coverage") {
+              await publish("Code Coverage", conclusion("Run code coverage"));
+            } else if (run.name === "Carry documentation checks") {
+              if (conclusion("Publish carried checks") === "success") {
+                await publish("Final CI", "success");
+                await publish("Code Coverage", "success");
+              }
+            }
