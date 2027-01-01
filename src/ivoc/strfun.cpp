@@ -156,6 +156,9 @@ extern void ivoc_free_alias(Object* ob) {
 static double l_alias(void*) {
     char* name;
     Object* ob = *hoc_objgetarg(1);
+    if (!ob) {
+        hoc_execerror("NULLobject", " cannot have aliases");
+    }
     IvocAliases* a = (IvocAliases*) ob->aliases;
     Symbol* sym;
 
@@ -190,6 +193,9 @@ static double l_alias(void*) {
 static Object** l_alias_list(void*) {
     // Assumes that a hoc String exists with constructor that takes a strdef
     Object* ob = *hoc_objgetarg(1);
+    if (!ob) {
+        hoc_execerror("NULLobject", " cannot have aliases");
+    }
     IvocAliases* a = (IvocAliases*) ob->aliases;
     OcList* list = new OcList();
     list->ref();

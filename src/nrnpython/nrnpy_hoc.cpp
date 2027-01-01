@@ -2643,7 +2643,7 @@ static IvocVect* nrnpy_vec_from_python(void* v) {
     Vect* hv = (Vect*) v;
     //	printf("%s.from_array\n", hoc_object_name(hv->obj_));
     Object* ho = *hoc_objgetarg(1);
-    if (ho->ctemplate->sym != nrnpy_pyobj_sym_) {
+    if (!ho || ho->ctemplate->sym != nrnpy_pyobj_sym_) {
         hoc_execerror(hoc_object_name(ho), " is not a PythonObject");
     }
     // We borrow the list, so there's an INCREF and all items are alive
