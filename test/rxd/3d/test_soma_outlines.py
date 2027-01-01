@@ -1,3 +1,4 @@
+import math
 import os
 import pytest
 from testutils import compare_data, tol
@@ -95,6 +96,50 @@ def test_multiple_soma(cell_model):
     if not save_path:
         max_err = compare_data(data)
         assert max_err < tol
+
+
+def test_deleted_soma_outline(cell_model):
+    """A new section does not get the outline of a deleted soma."""
+    from neuron import _sec_db
+
+    h, rxd, data, save_path, Cell = cell_model
+    c = Cell()
+    soma = c.soma[0]
+    ends = [(soma.x3d(i), soma.y3d(i), soma.z3d(i)) for i in (0, soma.n3d() - 1)]
+    del c, soma
+    assert not list(h.allsec())
+
+    # The memory of deleted sections is reused in turn, 1000 sections at a time.
+    # If a section can be taken for the soma, use that one.
+    secs = [h.Section(name=f"dend{i}") for i in range(2000)]
+    sec = next((s for s in secs if s.hoc_internal_name() in _sec_db), secs[-1])
+    del secs
+
+    # a cylinder between the ends of the soma, so it does not look rotated
+    for x, y, z in ends:
+        sec.pt3dadd(x, y, z, 2)
+    rxd.set_solve_type([sec], dimension=3)
+    cyt = rxd.Region([sec], name="cyt", nrn_region="i", dx=0.25)
+    ca = rxd.Species(cyt)
+    h.finitialize(-65)
+    volume = sum(node.volume for node in ca.nodes)
+    assert volume == pytest.approx(math.pi * math.dist(*ends), rel=0.05)
+
+
+def test_forget_deleted_soma_outlines(cell_model, monkeypatch):
+    """Outlines of deleted somas are dropped, those of existing somas are kept."""
+    import neuron
+
+    h, rxd, data, save_path, Cell = cell_model
+    kept, deleted = Cell(), Cell()
+    kept_name = kept.soma[0].hoc_internal_name()
+    deleted_name = deleted.soma[0].hoc_internal_name()
+    del deleted
+    monkeypatch.setattr(neuron, "_sec_db_purge_size", 1)
+    new = Cell()
+    assert deleted_name not in neuron._sec_db
+    assert kept_name in neuron._sec_db
+    assert new.soma[0].hoc_internal_name() in neuron._sec_db
 
 
 def test_import_into_HOC_template(neuron_instance):

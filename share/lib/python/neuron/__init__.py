@@ -843,7 +843,22 @@ def _modelview_mechanism_docstrings(dmech, tree):
                     tree.append(line, dmech.location, 0)
 
 
+# Contours of imported somas, keyed by hoc_internal_name, which is the address of
+# the section. Each entry ends with a SectionRef: it does not keep the section
+# alive, but its address is not reused while the entry exists, so an entry can
+# never be mistaken for that of a newer section.
 _sec_db = {}
+_sec_db_purge_size = 100
+
+
+def _purge_sec_db():
+    """Forget the contours of deleted sections."""
+    global _sec_db_purge_size
+
+    for name in [name for name, data in _sec_db.items() if not data[-1].exists()]:
+        del _sec_db[name]
+    # wait for the size to double, so the cost per declared contour is constant
+    _sec_db_purge_size = max(100, 2 * len(_sec_db))
 
 
 def _declare_contour(secobj, obj, name):
@@ -859,7 +874,9 @@ def _declare_contour(secobj, obj, name):
     x0, y0, z0 = [center_vec.x[i] for i in range(3)]
     # store a couple of points to check if the section has been moved
     pts = [(sec.x3d(i), sec.y3d(i), sec.z3d(i)) for i in [0, sec.n3d() - 1]]
-    # (is_stack, x, y, z, xcenter, ycenter, zcenter)
+    if len(_sec_db) >= _sec_db_purge_size:
+        _purge_sec_db()
+    # (is_stack, x, y, z, xcenter, ycenter, zcenter, end points, SectionRef)
     _sec_db[sec.hoc_internal_name()] = (
         True if secobj.contour_list else False,
         secobj.raw.getrow(0).c(j),
@@ -869,6 +886,7 @@ def _declare_contour(secobj, obj, name):
         y0,
         z0,
         pts,
+        n.SectionRef(sec=sec),
     )
 
 
