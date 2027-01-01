@@ -304,8 +304,7 @@ void hoc_init(void) /* install constants and built-ins table */
     hoc_built_in_symlist = hoc_symlist;
     hoc_symlist = (Symlist*) 0;
     /* start symlist and top level the same list */
-    hoc_top_level_symlist = hoc_symlist = (Symlist*) emalloc(sizeof(Symlist));
-    hoc_symlist->first = hoc_symlist->last = (Symbol*) 0;
+    hoc_top_level_symlist = hoc_symlist = hoc_new_symlist();
     hoc_install_hoc_obj();
 }
 

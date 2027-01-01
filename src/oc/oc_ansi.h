@@ -420,8 +420,11 @@ void hoc_pop_defer();
 void hoc_tobj_unref(Object**);
 int hoc_stacktype();
 int hoc_inside_stacktype(int);
+Symlist* hoc_new_symlist();
 void hoc_link_symbol(Symbol*, Symlist*);
 void hoc_unlink_symbol(Symbol*, Symlist*);
+void hoc_rename_symbol(Symbol*, const char*);
+extern std::size_t hoc_symbols_renamed;  // count it after changing a name in place
 void notify_freed(void*);
 void notify_pointer_freed(void*);
 int ivoc_list_look(Object*, Object*, char*, int);

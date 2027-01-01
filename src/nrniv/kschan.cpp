@@ -965,12 +965,10 @@ void KSChan::setname(const char* s) {
         }
         Sprintf(old_suffix, "_%s", mechsym_->name);
         const char* suffix = name_.c_str();
-        free(mechsym_->name);
-        mechsym_->name = strdup(suffix);
+        hoc_rename_symbol(mechsym_, suffix);
         ++nrn_kschan_symbols_changed;
         if (is_point()) {
-            free(rlsym_->name);
-            rlsym_->name = strdup(suffix);
+            hoc_rename_symbol(rlsym_, suffix);
             ++nrn_kschan_symbols_changed;
         }
 
@@ -987,8 +985,8 @@ void KSChan::setname(const char* s) {
                     strncpy(s1, sp->name, nbase);
                     std::snprintf(s1 + nbase, n - nbase, "_%s", suffix);
                     // printf("KSChan::setname change %s to %s\n", sp->name, s1);
-                    free(sp->name);
-                    sp->name = s1;
+                    hoc_rename_symbol(sp, s1);
+                    free(s1);
                     ++nrn_kschan_symbols_changed;
                 }
             }
@@ -1349,6 +1347,7 @@ void KSChan::setcond() {
         hoc_symbol_units(rlsym_->u.ppsym[1 + gmaxoffset_], "mV");
         hoc_symbol_units(rlsym_->u.ppsym[3 + gmaxoffset_], is_point() ? "nA" : "mA/cm2");
     }
+    ++hoc_symbols_renamed;  // the g or p their names start with
     if (is_point()) {
         ((KSPPIv*) iv_relation_)->ppoff_ = ppoff_;
     }
@@ -2036,6 +2035,7 @@ void KSChan::sname_install() {
             snew[i] = sold[i];
             if (i >= soffset_) {
                 snew[i]->name[0] = '\0';  // will be freed below
+                ++hoc_symbols_renamed;
             }
         } else {
             // if not enough make more with a name of ""
@@ -2063,8 +2063,7 @@ void KSChan::sname_install() {
             Sprintf(buf1, "%s%d", state_[i].string(), j++);
             nrn_assert(snprintf(buf, 100, "%s%s", buf1, unsuffix) < 100);
         }
-        free(snew[i + soffset_]->name);
-        snew[i + soffset_]->name = strdup(buf);
+        hoc_rename_symbol(snew[i + soffset_], buf);
         ++nrn_kschan_symbols_changed;
         if (strlen(buf1) > 0) {
             state_[i].name_ = buf1;

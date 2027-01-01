@@ -9,9 +9,14 @@
 #include "ocnotify.h"
 #include "parse.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 
 #if HAVE_MALLOC_H
 #include <malloc.h>
@@ -45,15 +50,58 @@ void print_symlist(const char* s, Symlist* tab) {
         }
 }
 
+std::size_t hoc_symbols_renamed{};
+
+void hoc_rename_symbol(Symbol* sp, const char* name) {
+    ++hoc_symbols_renamed;
+    free(std::exchange(sp->name, strdup(name)));
+}
+
+/// The symbols of a list by name. When a name is there twice, the first one, as in the list.
+struct SymbolIndex {
+    static constexpr std::size_t never = -1;
+    std::unordered_map<std::string_view, Symbol*> by_name;
+    std::atomic<std::size_t> made{never};  // hoc_symbols_renamed when by_name was made
+    std::atomic<int> searches{};           // of the list, since by_name went out of date
+};
+
+Symlist* hoc_new_symlist() {
+    return new Symlist{nullptr, nullptr, new SymbolIndex};
+}
+
+static Symbol* search_list(const char* s, Symlist* tab) {
+    for (Symbol* sp = tab->first; sp != nullptr; sp = sp->next) {
+        if (strcmp(sp->name, s) == 0) {
+            return sp;
+        }
+    }
+    return nullptr;
+}
+
 Symbol* hoc_table_lookup(const char* s, Symlist* tab) /* find s in specific table */
 {
-    if (tab)
-        for (Symbol* sp = tab->first; sp != nullptr; sp = sp->next) {
-            if (strcmp(sp->name, s) == 0) {
-                return sp;
-            }
+    if (!tab) {
+        return nullptr;
+    }
+    auto& index = *tab->index;
+    if (index.made != hoc_symbols_renamed) {
+        // Making the index costs about as much as this many searches.
+        if (++index.searches < 16) {
+            return search_list(s, tab);
         }
-    return nullptr;
+        static std::mutex making;  // mechanisms can look up names in several threads
+        std::lock_guard const lock{making};
+        if (index.made != hoc_symbols_renamed) {
+            index.by_name.clear();
+            for (Symbol* sp = tab->first; sp != nullptr; sp = sp->next) {
+                index.by_name.emplace(sp->name, sp);
+            }
+            index.searches = 0;
+            index.made = hoc_symbols_renamed;
+        }
+    }
+    auto const it = index.by_name.find(s);
+    return it == index.by_name.end() ? nullptr : it->second;
 }
 
 Symbol* hoc_lookup(const char* s) /* find s in symbol table */
@@ -90,8 +138,7 @@ Symbol* hoc_install(/* install s in the list symbol table */
     sp->arayinfo = nullptr;
     sp->extra = nullptr;
     if (!(*list)) {
-        *list = (Symlist*) emalloc(sizeof(Symlist));
-        (*list)->first = (*list)->last = nullptr;
+        *list = hoc_new_symlist();
     }
     hoc_link_symbol(sp, *list);
     switch (t) {
@@ -130,6 +177,7 @@ Symbol* hoc_install_var(const char* name, double* pval) {
 
 void hoc_unlink_symbol(Symbol* s, Symlist* list) {
     assert(list);
+    list->index->made = SymbolIndex::never;  // the next one of that name, if any, counts now
 
     if (list->first == s) {
         list->first = s->next;
@@ -161,6 +209,9 @@ void hoc_link_symbol(Symbol* sp, Symlist* list) {
     }
     list->last = sp;
     sp->next = nullptr;
+    if (list->index->made == hoc_symbols_renamed) {
+        list->index->by_name.emplace(sp->name, sp);
+    }
 }
 
 void hoc_free_symspace(Symbol* s1) { /* frees symbol space. Marks it UNDEF */
@@ -256,6 +307,7 @@ void hoc_free_list(Symlist** list) { /* free the space in a symbol table */
         return;
     }
 
+    delete (*list)->index;
     Symbol* s1 = (*list)->first;
     while (s1) {
         Symbol* s2 = s1->next;
@@ -266,7 +318,7 @@ void hoc_free_list(Symlist** list) { /* free the space in a symbol table */
         free((char*) s1);
         s1 = s2;
     }
-    free((char*) (*list));
+    delete *list;
     *list = nullptr;
 }
 
