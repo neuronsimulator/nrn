@@ -70,5 +70,20 @@ int main(void) {
     ok &= check(nrn_kschan_symbol_changes() == count, "iv_type switch not counted");
     ok &= check(nrn_symbol("pmax_kB") == gmax, "gmax is pmax_kB, the same symbol");
 
+    // Each switch is seen by lookups that use the index, made after 16 of them.
+    auto const named = [&](const char* name) {
+        for (int i = 0; i < 20; ++i) {
+            nrn_symbol("no such name");
+        }
+        return nrn_symbol(name) == gmax;
+    };
+    ok &= check(named("pmax_kB"), "pmax_kB in the index");
+    nrn_hoc_call("ks.iv_type(0)\n");
+    ok &= check(named("gmax_kB") && !named("pmax_kB"), "pmax is gmax_kB again");
+    nrn_hoc_call("ks.iv_type(2)\n");
+    ok &= check(named("pmax_kB") && !named("gmax_kB"), "gmax is pmax_kB again");
+    nrn_hoc_call("ks.ion(\"NonSpecific\")\n");
+    ok &= check(named("gmax_kB") && !named("pmax_kB"), "NonSpecific has gmax_kB");
+
     return ok ? 0 : 1;
 }

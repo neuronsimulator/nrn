@@ -16,6 +16,7 @@
 #include <mutex>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 #if HAVE_MALLOC_H
 #include <malloc.h>
@@ -53,8 +54,7 @@ std::size_t hoc_symbols_renamed{};
 
 void hoc_rename_symbol(Symbol* sp, const char* name) {
     ++hoc_symbols_renamed;
-    free(sp->name);
-    sp->name = strdup(name);
+    free(std::exchange(sp->name, strdup(name)));
 }
 
 /// The symbols of a list by name. When a name is there twice, the first one, as in the list.

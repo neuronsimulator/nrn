@@ -1320,7 +1320,6 @@ void KSChan::setcond() {
             }
             for (i = gmaxoffset_; i < 2 + gmaxoffset_; ++i) {
                 rlsym_->u.ppsym[i]->name[0] = 'p';
-                ++hoc_symbols_renamed;
                 hoc_symbol_units(rlsym_->u.ppsym[i], (is_point() ? "cm3/s" : "cm/s"));
             }
         } else {
@@ -1331,7 +1330,6 @@ void KSChan::setcond() {
             }
             for (i = gmaxoffset_; i < 2 + gmaxoffset_; ++i) {
                 rlsym_->u.ppsym[i]->name[0] = 'g';
-                ++hoc_symbols_renamed;
                 hoc_symbol_units(rlsym_->u.ppsym[i], is_point() ? "uS" : "S/cm2");
             }
         }
@@ -1344,12 +1342,12 @@ void KSChan::setcond() {
         }
         for (i = gmaxoffset_; i < 3 + gmaxoffset_; i += 2) {
             rlsym_->u.ppsym[i]->name[0] = 'g';
-            ++hoc_symbols_renamed;
             hoc_symbol_units(rlsym_->u.ppsym[i], is_point() ? "uS" : "S/cm2");
         }
         hoc_symbol_units(rlsym_->u.ppsym[1 + gmaxoffset_], "mV");
         hoc_symbol_units(rlsym_->u.ppsym[3 + gmaxoffset_], is_point() ? "nA" : "mA/cm2");
     }
+    ++hoc_symbols_renamed;  // the g or p their names start with
     if (is_point()) {
         ((KSPPIv*) iv_relation_)->ppoff_ = ppoff_;
     }
@@ -1687,7 +1685,7 @@ void KSChan::remove_transition(int it) {
 }
 
 //#undef assert
-// #define assert(arg) if (!(arg)) { abort(); }
+//#define assert(arg) if (!(arg)) { abort(); }
 
 void KSChan::check_struct() {
     int i;
