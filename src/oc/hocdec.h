@@ -73,9 +73,11 @@ struct Proc {
     int nobjauto;       /* the last of these are pointers to objects */
 };
 
+struct SymbolIndex;
 struct Symlist {
     Symbol* first;
     Symbol* last;
+    SymbolIndex* index;  // by name, for hoc_table_lookup
 };
 
 typedef char* Upoint;
