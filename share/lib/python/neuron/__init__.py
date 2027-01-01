@@ -918,12 +918,12 @@ def _pt3dadd_in_obj(obj, name, x, y, z, d):
     n.pt3dadd(x, y, z, d, sec=getattr(obj, array)[i])
 
 
-def numpy_from_pointer(cpointer, size, cls=None):
+def numpy_from_pointer(cpointer, size):
     buf_from_mem = ctypes.pythonapi.PyMemoryView_FromMemory
     buf_from_mem.restype = ctypes.py_object
     buf_from_mem.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_int)
     cbuffer = buf_from_mem(cpointer, size * numpy.dtype(float).itemsize, 0x200)
-    return (cls or numpy.ndarray)((size,), float, cbuffer, order="C")
+    return numpy.ndarray((size,), float, cbuffer, order="C")
 
 
 try:
@@ -932,22 +932,14 @@ try:
     import traceback
 
     vec_to_numpy_prototype = ctypes.CFUNCTYPE(
-        ctypes.py_object,
-        ctypes.py_object,
-        ctypes.c_int,
-        ctypes.POINTER(ctypes.c_double),
+        ctypes.py_object, ctypes.py_object, ctypes.c_int, ctypes.c_void_p
     )
-
-    class _VectorData(numpy.ndarray):
-        # The base of an array returned by Vector.as_numpy. Keeps the Vector alive.
-        # NumPy skips a base that is a plain array over another one, not a subclass.
-        pass
 
     def vec2numpy(vec, size, data):
         try:
-            base = numpy_from_pointer(data, size, _VectorData)
-            base.vec = vec
-            return base.view(numpy.ndarray)
+            buf = (ctypes.c_double * size).from_address(data or 0)
+            buf.vec = vec  # the array and its views keep buf, and so the Vector, alive
+            return numpy.frombuffer(buf)
         except:
             traceback.print_exc()
             return None

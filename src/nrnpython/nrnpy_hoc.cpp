@@ -2877,6 +2877,7 @@ static Object** gui_helper_(const char* name, Object* obj) {
 
 static Object** vec_as_numpy_helper(void* v) {
     if (vec_as_numpy) {
+        nb::gil_scoped_acquire lock{};
         Vect* vec = (Vect*) v;
         auto pyvec = nb::steal(nrnpy_ho2po(vec->obj_));
         auto po = nb::steal((*vec_as_numpy)(pyvec.ptr(), vec->size(), vec->data()));
