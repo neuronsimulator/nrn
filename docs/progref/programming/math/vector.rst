@@ -4466,8 +4466,10 @@ Vector
         Description:
         
             The numpyarray points into the data of the NEURON Vector, i.e. does not
-            copy the data. Do not
-            use the numpyarray if the Vector is destroyed.
+            copy the data. The Vector is not destroyed while the numpyarray, or a view
+            of it, exists. Do not use the numpyarray after the size of the Vector changed,
+            for example by :meth:`Vector.resize`, :meth:`Vector.append` or a new run that
+            records into it. Call ``as_numpy`` again instead.
 
 
         Example:
@@ -4492,8 +4494,10 @@ Vector
 
         Description:
             The numpyarray points into the data of the Hoc Vector, i.e. does not
-            copy the data. Do not
-            use the numpyarray if the Vector is destroyed.
+            copy the data. The Vector is not destroyed while the numpyarray, or a view
+            of it, exists. Do not use the numpyarray after the size of the Vector changed,
+            for example by :meth:`Vector.resize`, :meth:`Vector.append` or a new run that
+            records into it. Call ``as_numpy`` again instead.
 
 
 

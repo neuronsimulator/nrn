@@ -115,7 +115,7 @@ extern Object* hoc_thisobject;
 extern Symlist* hoc_top_level_symlist;
 NRN_DLLSYM IvocVect* (*nrnpy_vec_from_python_p_)(void*);
 NRN_DLLSYM Object** (*nrnpy_vec_to_python_p_)(void*);
-NRN_DLLSYM Object** (*nrnpy_vec_as_numpy_helper_)(int, double*);
+NRN_DLLSYM Object** (*nrnpy_vec_as_numpy_helper_)(void*);
 NRN_DLLSYM double (*nrnpy_call_func)(Object*, double);
 
 static int narg() {
@@ -3708,10 +3708,9 @@ Object** v_as_numpy(void* v) {
     if (!nrnpy_vec_as_numpy_helper_) {
         hoc_execerror("Python not available", 0);
     }
-    Vect* vec = (Vect*) v;
     // not a copy, shares the data! So do not change the size while
     // the python numpy array is in use.
-    return (*nrnpy_vec_as_numpy_helper_)(vec->size(), vec->data());
+    return (*nrnpy_vec_as_numpy_helper_)(v);
 }
 
 

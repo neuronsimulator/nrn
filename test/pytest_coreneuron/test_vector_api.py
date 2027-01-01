@@ -649,3 +649,36 @@ def test_vector_medfltr_windows():
     default = h.Vector(values)
     default.medfltr()
     assert default.to_python() == expected(3)
+
+
+def test_vector_as_numpy_lifetime():
+    """The array, and a view of it, keeps the Vector alive (#2551)."""
+    count = h.List("Vector").count
+    n = count()
+    array = h.Vector([1, 2, 3, 4]).as_numpy()
+    assert count() == n + 1
+    assert array.tolist() == [1, 2, 3, 4]
+    view = array[1:].reshape(3, 1)
+    del array
+    assert count() == n + 1
+    assert view.tolist() == [[2], [3], [4]]
+    del view
+    assert count() == n
+
+    # still a plain, writable array that shares the data
+    vec = h.Vector([1, 2, 3, 4])
+    array = vec.as_numpy()
+    assert type(array) is np.ndarray
+    vec[0] = 5
+    array[1] = 6
+    assert array.tolist() == vec.to_python() == [5, 6, 3, 4]
+    array.flags.writeable = False
+    array.flags.writeable = True
+    assert h.Vector().as_numpy().tolist() == []
+
+    # called from HOC
+    h("objref as_numpy_array_")
+    h("as_numpy_array_ = new Vector(3, 2)")
+    h("as_numpy_array_ = as_numpy_array_.as_numpy()")
+    assert h.as_numpy_array_.tolist() == [2, 2, 2]
+    h("objref as_numpy_array_")
