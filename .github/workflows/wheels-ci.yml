@@ -198,6 +198,9 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           WORKFLOW_LABEL: Wheels
-          WORKFLOW_RESULT: ${{ (needs.build-short.result == 'failure' || needs.foreign-short.result == 'failure' || needs.foreign-slow.result == 'failure') && 'failure' || 'success' }}
+          # A skipped job is not a failure. The short run skips the slow
+          # wheels and the slow foreign test. A failed slow build or a
+          # failed artifact merge is a failure.
+          WORKFLOW_RESULT: ${{ (needs.build-short.result == 'failure' || needs.build-slow.result == 'failure' || needs.foreign-short.result == 'failure' || needs.foreign-slow.result == 'failure' || needs.merge.result == 'failure') && 'failure' || 'success' }}
           WHEELS_URL: ${{ needs.merge.outputs.artifact-url }}
         run: bash ci/ci_duration_comment.sh
