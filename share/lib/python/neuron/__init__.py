@@ -937,9 +937,10 @@ try:
 
     def vec2numpy(vec, size, data):
         try:
-            buf = (ctypes.c_double * size).from_address(data or 0)
+            # ctypes makes a type for each length, so use only powers of 2
+            buf = (ctypes.c_double * (1 << size.bit_length())).from_address(data or 0)
             buf.vec = vec  # the array and its views keep buf, and so the Vector, alive
-            return numpy.frombuffer(buf)
+            return numpy.frombuffer(buf, count=size)
         except:
             traceback.print_exc()
             return None
