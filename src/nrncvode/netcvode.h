@@ -9,6 +9,7 @@
 #include "tqueue.hpp"
 
 #include <cmath>
+#include <memory>
 #include <vector>
 #include <unordered_map>
 
@@ -22,6 +23,7 @@ class SelfEvent;
 using SelfEventPool = MutexPool<SelfEvent>;
 struct hoc_Item;
 class PlayRecord;
+class PlayRecordEvent;
 class IvocVect;
 struct BAMechList;
 class HTList;
@@ -119,6 +121,7 @@ class NetCvode {
     PlayRecord* playrec_uses(void*);
     void playrec_add(PlayRecord*);
     void playrec_remove(PlayRecord*);
+    void playrec_event_remove(PlayRecordEvent*);
     int playrec_item(PlayRecord*);
     PlayRecord* playrec_item(int);
     std::vector<PlayRecord*>* playrec_list() {
@@ -236,6 +239,7 @@ class NetCvode {
     int pst_cnt_;
     int playrec_change_cnt_;
     std::vector<PlayRecord*>* prl_;
+    std::vector<std::unique_ptr<PlayRecordEvent>> removed_playrec_events_;
     IvocVect* vec_event_store_;
     HocDataPaths create_hdp(int style);
 

@@ -179,6 +179,7 @@ class Cvode {
     void record_continuous();
     void record_continuous_thread(NrnThread*);
     void play_add(PlayRecord*);
+    void playrec_remove(PlayRecord*);
     void play_continuous(double t);
     void play_continuous_thread(double t, NrnThread*);
     void do_ode(neuron::model_sorted_token const&, NrnThread&);

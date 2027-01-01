@@ -162,7 +162,7 @@ VecPlayStep::~VecPlayStep() {
     if (t_) {
         ObjObservable::Detach(t_->obj_, this);
     }
-    delete e_;
+    net_cvode_instance->playrec_event_remove(e_);
     if (si_) {
         delete si_;
     }
@@ -279,7 +279,7 @@ VecPlayContinuous::~VecPlayContinuous() {
     if (discon_indices_) {
         ObjObservable::Detach(discon_indices_->obj_, this);
     }
-    delete e_;
+    net_cvode_instance->playrec_event_remove(e_);
     if (si_) {
         delete si_;
     }
