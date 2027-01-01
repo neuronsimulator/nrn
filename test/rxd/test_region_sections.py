@@ -69,3 +69,27 @@ def test_FractionalVolume_zero_surface_fraction_1d(neuron_instance):
         rxd.set_solve_type(domain=[dend1], dimension=1)
         h.finitialize()
         assert len(w) == 1
+
+
+def test_region_secs_iterables(neuron_nosave_instance):
+    """Region accepts a single Section, h.allsec(), or any Section iterable."""
+    import pytest
+
+    h, rxd, _ = neuron_nosave_instance
+    s1 = h.Section(name="reg_s1")
+    s2 = h.Section(name="reg_s2")
+
+    r_single = rxd.Region(s1)
+    assert r_single.secs == [s1]
+
+    r_all = rxd.Region(h.allsec())
+    assert set(r_all.secs) == {s1, s2}
+
+    r_single.secs = h.allsec()
+    assert set(r_single.secs) == {s1, s2}
+
+    r_single.secs = s2
+    assert r_single.secs == [s2]
+
+    with pytest.raises(rxd.RxDException):
+        r_single.secs = 123

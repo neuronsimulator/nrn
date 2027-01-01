@@ -137,6 +137,7 @@ static PyObject* get_mech_object_ = nullptr;
 static PyObject* nrnpy_rvp_pyobj_callback = nullptr;
 
 PyTypeObject* hocobject_type;
+static PyTypeObject* hocobject_iter_type;
 
 static PyObject* hocobj_call(PyHocObject* self, PyObject* args, PyObject* kwrds);
 static PyObject* hocclass_getattro(PyObject* self, PyObject* pyname);
@@ -1822,13 +1823,45 @@ static int hocobj_nonzero(PyObject* self) {
     return b;
 }
 
+static PyHocObject* hocobjiter_new() {
+    auto* po = (PyHocObject*) nrnpy_tp_alloc(hocobject_iter_type, 0);
+    if (!po) {
+        return nullptr;
+    }
+    po->ho_ = nullptr;
+    po->u.x_ = 0.;
+    po->sym_ = nullptr;
+    po->indices_ = nullptr;
+    po->nindex_ = 0;
+    po->type_ = PyHoc::HocTopLevelInterpreter;
+    po->iteritem_ = nullptr;
+    return po;
+}
+
+static PyObject* hocobjiter_repr(PyObject* pself) {
+    auto* const self = reinterpret_cast<PyHocObject*>(pself);
+    if (self->type_ == PyHoc::HocForallSectionIterator) {
+        return PyUnicode_FromString("<all section iterator next>");
+    } else if (self->type_ == PyHoc::HocSectionListIterator) {
+        return PyUnicode_FromString("<SectionList iterator>");
+    } else if (self->sym_ && self->sym_->type == TEMPLATE) {
+        std::string cp = "<";
+        cp.append(self->sym_->name);
+        cp.append(" iterator>");
+        return PyUnicode_FromString(cp.c_str());
+    }
+    return PyUnicode_FromString("<HocObjectIterator>");
+}
+
 PyObject* nrnpy_forall(PyObject* self, PyObject* args) {
-    auto po = nb::steal(hocobj_new(hocobject_type, 0, 0));
-    PyHocObject* pho = (PyHocObject*) po.ptr();
+    PyHocObject* pho = hocobjiter_new();
+    if (!pho) {
+        return nullptr;
+    }
     pho->type_ = PyHoc::HocForallSectionIterator;
     pho->u.its_ = PyHoc::Begin;
     pho->iteritem_ = section_list;
-    return po.release().ptr();
+    return (PyObject*) pho;
 }
 
 PyObject* nrnpy_forall_safe(PyObject* self, PyObject* args) {
@@ -1841,32 +1874,33 @@ static PyObject* hocobj_iter(PyObject* raw_self) {
 
     nb::object self = nb::borrow(raw_self);
     PyHocObject* po = (PyHocObject*) self.ptr();
-    if (po->type_ == PyHoc::HocObject || po->type_ == PyHoc::HocSectionListIterator) {
+    if (po->type_ == PyHoc::HocObject) {
         if (po->ho_->ctemplate == hoc_vec_template_) {
             return PySeqIter_New(self.ptr());
         } else if (po->ho_->ctemplate == hoc_list_template_) {
             return PySeqIter_New(self.ptr());
         } else if (po->ho_->ctemplate == hoc_sectionlist_template_) {
-            // need a clone of self so nested loops do not share iteritem_
-            // The HocSectionListIter arm of the outer 'if' became necessary
-            // at Python-3.13.1 upon which the following body is executed
-            // twice. See https://github.com/python/cpython/issues/127682
-            auto po2 = nb::steal(nrnpy_ho2po(po->ho_));
-            PyHocObject* pho2 = (PyHocObject*) po2.ptr();
+            PyHocObject* pho2 = hocobjiter_new();
+            if (!pho2) {
+                return nullptr;
+            }
+            pho2->ho_ = po->ho_;
+            hoc_obj_ref(pho2->ho_);
             pho2->type_ = PyHoc::HocSectionListIterator;
             pho2->u.its_ = PyHoc::Begin;
             pho2->iteritem_ = ((hoc_Item*) po->ho_->u.this_pointer);
-            return po2.release().ptr();
+            return (PyObject*) pho2;
         }
-    } else if (po->type_ == PyHoc::HocForallSectionIterator) {
-        po->iteritem_ = section_list;
-        po->u.its_ = PyHoc::Begin;
-        return self.release().ptr();
     } else if (po->type_ == PyHoc::HocArray) {
         return PySeqIter_New(self.ptr());
     } else if (po->sym_ && po->sym_->type == TEMPLATE) {
-        po->iteritem_ = po->sym_->u.ctemplate->olist->next;
-        return self.release().ptr();
+        PyHocObject* pho2 = hocobjiter_new();
+        if (!pho2) {
+            return nullptr;
+        }
+        pho2->sym_ = po->sym_;
+        pho2->iteritem_ = po->sym_->u.ctemplate->olist->next;
+        return (PyObject*) pho2;
     }
     PyErr_SetString(PyExc_TypeError, "Not an iterable HocObject");
     return nullptr;
@@ -1993,9 +2027,9 @@ static PyObject* hocobj_iternext(PyObject* self) {
         return iternext_sl(po, ql);
     } else if (po->type_ == PyHoc::HocForallSectionIterator) {
         return iternext_sl(po, section_list);
-    } else if (po->sym_->type == TEMPLATE) {
+    } else if (po->sym_ && po->sym_->type == TEMPLATE) {
         hoc_Item* q = (hoc_Item*) po->iteritem_;
-        if (q != po->sym_->u.ctemplate->olist) {
+        if (q && q != po->sym_->u.ctemplate->olist) {
             po->iteritem_ = q->next;
             return nrnpy_ho2po(OBJ(q));
         }
@@ -3471,6 +3505,8 @@ extern "C" NRN_EXPORT PyObject* nrnpy_hoc() {
     Symbol* s = nullptr;
     spec = obj_spec_from_name("hoc.HocObject");
     hocobject_type = (PyTypeObject*) nrn_type_from_metaclass(&PyType_Type, m, &spec, nullptr);
+    hocobject_iter_type = (PyTypeObject*) PyType_FromSpec(&nrnpy_HocObjectIterType_spec);
+    assert(hocobject_iter_type);
     if (!hocobject_type) {
         return nullptr;
     }

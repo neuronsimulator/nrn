@@ -9,7 +9,6 @@ static PyType_Slot nrnpy_HocObjectType_slots[] = {
     {Py_tp_setattro, (void*) hocobj_setattro},
     {Py_tp_richcompare, (void*) hocobj_richcmp},
     {Py_tp_iter, (void*) &hocobj_iter},
-    {Py_tp_iternext, (void*) &hocobj_iternext},
     {Py_tp_methods, (void*) hocobj_methods},
     {Py_tp_init, (void*) hocobj_init},
     {Py_tp_new, (void*) hocobj_new},
@@ -27,6 +26,22 @@ static PyType_Slot nrnpy_HocObjectType_slots[] = {
     {Py_nb_absolute, (PyObject*) py_hocobj_uabs},
     {Py_nb_true_divide, (PyObject*) py_hocobj_div},
     {0, 0},
+};
+
+static PyType_Slot nrnpy_HocObjectIterType_slots[] = {
+    {Py_tp_dealloc, (void*) hocobj_dealloc},
+    {Py_tp_repr, (void*) hocobjiter_repr},
+    {Py_tp_iter, (void*) PyObject_SelfIter},
+    {Py_tp_iternext, (void*) &hocobj_iternext},
+    {0, 0},
+};
+
+static PyType_Spec nrnpy_HocObjectIterType_spec = {
+    "hoc.HocObjectIterator",
+    sizeof(PyHocObject),
+    0,
+    Py_TPFLAGS_DEFAULT,
+    nrnpy_HocObjectIterType_slots,
 };
 
 

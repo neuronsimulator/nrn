@@ -875,15 +875,18 @@ class Region(object):
         must be specified before the reaction-diffusion model is instantiated.
         """
         self._allow_setting = True
-        if hasattr(secs, "__len__"):
-            self._secs = secs
+        from nrn import Section
+
+        if isinstance(secs, Section):
+            self._secs = [secs]
+        elif hasattr(secs, "__iter__") and not isinstance(secs, (str, bytes)):
+            self._secs = list(secs)
         else:
             self._secs = [secs]
-        if not secs:
+        if not self._secs:
             warnings.warn(
                 "Warning: No sections. Region 'secs' should be a list of NEURON sections."
             )
-        from nrn import Section
 
         for sec in self._secs:
             if not isinstance(sec, Section):
@@ -995,12 +998,14 @@ class Region(object):
     @secs.setter
     def secs(self, value):
         if hasattr(self, "_allow_setting"):
-            if hasattr(value, "__len__"):
-                secs = value
+            from nrn import Section
+
+            if isinstance(value, Section):
+                secs = [value]
+            elif hasattr(value, "__iter__") and not isinstance(value, (str, bytes)):
+                secs = list(value)
             else:
                 secs = [value]
-
-            from nrn import Section
 
             for sec in secs:
                 if not isinstance(sec, Section):
