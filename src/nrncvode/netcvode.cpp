@@ -698,6 +698,9 @@ static double nc_event(void* v) {
     if (ifarg(2)) {
         double flag = *getarg(2);
         Point_process* pnt = d->target_;
+        if (!pnt->prop) {
+            hoc_execerr_ext("%s point process not located in a section", hoc_object_name(pnt->ob));
+        }
         int type = pnt->prop->_type;
         if (!nrn_is_artificial_[type]) {
             hoc_execerror("Can only send fake self-events to ARTIFICIAL_CELLs", 0);
@@ -2805,7 +2808,11 @@ void NetCvode::init_events() {
         Object* obj = OBJ(q);
         auto* d = static_cast<NetCon*>(obj->u.this_pointer);
         if (d->target_) {
-            int type = d->target_->prop->_type;  // somehow prop is non-deterministically-null here
+            if (!d->target_->prop) {  // its section was deleted
+                hoc_execerr_ext("%s point process not located in a section",
+                                hoc_object_name(d->target_->ob));
+            }
+            int type = d->target_->prop->_type;
             if (pnt_receive_init[type]) {
                 (*pnt_receive_init[type])(d->target_, d->weight_, 0);
             } else {
@@ -2962,6 +2969,11 @@ void NetCon::send(double tt, NetCvode* ns, NrnThread* nt) {
 
 void NetCon::deliver(double tt, NetCvode* ns, NrnThread* nt) {
     assert(target_);
+    // The target's section was deleted during the run. Not an error, because a
+    // worker thread cannot raise one.
+    if (!target_->prop) {
+        return;
+    }
     int type = target_->prop->_type;
     std::string ss("net-receive-");
     ss += memb_func[type].sym->name;
@@ -3005,6 +3017,9 @@ NrnThread* NetCon::thread() {
 
 void NetCon::pgvts_deliver(double tt, NetCvode* ns) {
     assert(target_);
+    if (!target_->prop) {
+        return;
+    }
     int type = target_->prop->_type;
     STATISTICS(netcon_deliver_);
     POINT_RECEIVE(type, target_, weight_, 0);
@@ -3255,6 +3270,10 @@ void SelfEvent::savestate_write(FILE* f) {
 }
 
 void SelfEvent::deliver(double tt, NetCvode* ns, NrnThread* nt) {
+    if (!target_->prop) {
+        call_net_receive(ns);
+        return;
+    }
     Cvode* cv = (Cvode*) target_->nvi_;
     int type = target_->prop->_type;
     assert(nt == PP2NT(target_));
@@ -3292,10 +3311,12 @@ void SelfEvent::pgvts_deliver(double tt, NetCvode* ns) {
 }
 void SelfEvent::call_net_receive(NetCvode* ns) {
     STATISTICS(selfevent_deliver_);
-    POINT_RECEIVE(target_->prop->_type, target_, weight_, flag_);
-    if (errno) {
-        if (nrn_errno_check(target_->prop->_type)) {
-            hoc_warning("errno set during SelfEvent deliver to NET_RECEIVE", (char*) 0);
+    if (target_->prop) {  // otherwise its section was deleted during the run
+        POINT_RECEIVE(target_->prop->_type, target_, weight_, flag_);
+        if (errno) {
+            if (nrn_errno_check(target_->prop->_type)) {
+                hoc_warning("errno set during SelfEvent deliver to NET_RECEIVE", (char*) 0);
+            }
         }
     }
     NetCvodeThreadData& nctd = ns->p[PP2NT(target_)->id];
@@ -4057,7 +4078,7 @@ void NetCvode::fornetcon_prepare() {
             const NetConPList& dil = ps->dil_;
             for (const auto& d1: dil) {
                 Point_process* pnt = d1->target_;
-                if (pnt && t2i[pnt->prop->_type] > -1) {
+                if (pnt && pnt->prop && t2i[pnt->prop->_type] > -1) {
                     auto* fnc = static_cast<ForNetConsInfo*>(
                         pnt->prop->dparam[t2i[pnt->prop->_type]].get<void*>());
                     assert(fnc);
@@ -4101,7 +4122,7 @@ void NetCvode::fornetcon_prepare() {
             const NetConPList& dil = ps->dil_;
             for (const auto& d1: dil) {
                 Point_process* pnt = d1->target_;
-                if (pnt && t2i[pnt->prop->_type] > -1) {
+                if (pnt && pnt->prop && t2i[pnt->prop->_type] > -1) {
                     auto* fnc = static_cast<ForNetConsInfo*>(
                         pnt->prop->dparam[t2i[pnt->prop->_type]].get<void*>());
                     fnc->argslist[fnc->size] = d1->weight_;
