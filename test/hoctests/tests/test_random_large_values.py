@@ -15,7 +15,9 @@ def test_discunif_range():
 
 
 def test_seed():
-    assert h.Random(5 * 10**9).uniform(0, 1) == h.Random(5 * 10**9 % 2**32).uniform(0, 1)
+    # only the low 32 bits of a seed are used
+    for seed in (5 * 10**9, 5 * 10**9 - 2**32):
+        assert h.Random(seed).uniform(0, 1) == 0.07246584280569436
 
 
 def test_mcellran4_seq():
