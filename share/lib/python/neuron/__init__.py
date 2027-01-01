@@ -932,12 +932,15 @@ try:
     import traceback
 
     vec_to_numpy_prototype = ctypes.CFUNCTYPE(
-        ctypes.py_object, ctypes.c_int, ctypes.POINTER(ctypes.c_double)
+        ctypes.py_object, ctypes.py_object, ctypes.c_int, ctypes.c_void_p
     )
 
-    def vec2numpy(size, data):
+    def vec2numpy(vec, size, data):
         try:
-            return numpy_from_pointer(data, size)
+            # ctypes makes a type for each length, so use only powers of 2
+            buf = (ctypes.c_double * (1 << size.bit_length())).from_address(data or 0)
+            buf.vec = vec  # the array and its views keep buf, and so the Vector, alive
+            return numpy.frombuffer(buf, count=size)
         except:
             traceback.print_exc()
             return None

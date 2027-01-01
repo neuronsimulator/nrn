@@ -78,7 +78,7 @@ static int nrnpy_call_obj_method_(Object*, const char*, Object*);
 static int nrnpy_call_obj_method_double_(Object*, const char*, double);
 extern NRN_DLLSYM IvocVect* (*nrnpy_vec_from_python_p_)(void*);
 extern NRN_DLLSYM Object** (*nrnpy_vec_to_python_p_)(void*);
-extern NRN_DLLSYM Object** (*nrnpy_vec_as_numpy_helper_)(int, double*);
+extern NRN_DLLSYM Object** (*nrnpy_vec_as_numpy_helper_)(void*);
 extern NRN_DLLSYM Object* (*nrnpy_rvp_rxd_to_callable)(Object*);
 extern Symbol* ivoc_alias_lookup(const char* name, Object* ob);
 class NetCon;
@@ -2691,8 +2691,8 @@ static IvocVect* nrnpy_vec_from_python(void* v) {
     return hv;
 }
 
-static PyObject* (*vec_as_numpy)(int, double*);
-extern "C" NRN_EXPORT int nrnpy_set_vec_as_numpy(PyObject* (*p)(int, double*) ) {
+static PyObject* (*vec_as_numpy)(PyObject*, int, double*);
+extern "C" NRN_EXPORT int nrnpy_set_vec_as_numpy(PyObject* (*p)(PyObject*, int, double*) ) {
     vec_as_numpy = p;
     return 0;
 }
@@ -2875,9 +2875,12 @@ static Object** gui_helper_(const char* name, Object* obj) {
     return gui_helper_3_(name, obj, 0);
 }
 
-static Object** vec_as_numpy_helper(int size, double* data) {
+static Object** vec_as_numpy_helper(void* v) {
     if (vec_as_numpy) {
-        auto po = nb::steal((*vec_as_numpy)(size, data));
+        nb::gil_scoped_acquire lock{};
+        Vect* vec = (Vect*) v;
+        auto pyvec = nb::steal(nrnpy_ho2po(vec->obj_));
+        auto po = nb::steal((*vec_as_numpy)(pyvec.ptr(), vec->size(), vec->data()));
         if (!po.is_none()) {
             Object* ho = nrnpy_po2ho(po.ptr());
             --ho->refcount;

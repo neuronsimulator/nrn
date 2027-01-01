@@ -94,7 +94,7 @@ extern NRN_DLLSYM int (*nrnpy_call_obj_method)(Object*, const char*, Object*);
 extern NRN_DLLSYM int (*nrnpy_call_obj_method_double)(Object*, const char*, double);
 extern NRN_DLLSYM IvocVect* (*nrnpy_vec_from_python_p_)(void*);
 extern NRN_DLLSYM Object** (*nrnpy_vec_to_python_p_)(void*);
-extern NRN_DLLSYM Object** (*nrnpy_vec_as_numpy_helper_)(int, double*);
+extern NRN_DLLSYM Object** (*nrnpy_vec_as_numpy_helper_)(void*);
 extern NRN_DLLSYM Object* (*nrnpy_rvp_rxd_to_callable)(Object*);
 extern NRN_DLLSYM int (*nrnpy_nrncore_enable_value_p_)();
 extern NRN_DLLSYM int (*nrnpy_nrncore_file_mode_value_p_)();
