@@ -2259,8 +2259,13 @@ class Species(_SpeciesMathable):
         root_id = 0
         missing = {}
         self._root_children = []
+        region_sec_map = {}
         for sec in self._secs:
-            root_id = sec._assign_parents(root_id, missing, self._root_children)
+            region_sec_map.setdefault((sec._region, sec._sec), sec)
+        for sec in self._secs:
+            root_id = sec._assign_parents(
+                root_id, missing, self._root_children, region_sec_map
+            )
         self._num_roots = root_id
         # TODO: this probably doesn't do the right thing if the morphology
         #       is changed after creation

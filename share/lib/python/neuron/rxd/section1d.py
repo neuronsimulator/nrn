@@ -404,13 +404,20 @@ class Section1D(rxdsection.RxDSection):
             for i in range(self.nseg):
                 states[i + self._offset] = 0
 
-    def _assign_parents(self, root_id, missing, root_children):
+    def _assign_parents(self, root_id, missing, root_children, region_sec_map=None):
         # assign parents and root nodes
         parent_seg = _parent(self._sec)
         parent_sec = parent_seg.sec if parent_seg else None
-        if parent_sec is None or not self._species()._has_region_section(
-            self._region, parent_sec
-        ):
+        if parent_sec is None:
+            parent_section = None
+        elif region_sec_map is not None:
+            parent_section = region_sec_map.get((self._region, parent_sec))
+        elif self._species()._has_region_section(self._region, parent_sec):
+            parent_section = self.species._region_section(self._region, parent_sec)
+        else:
+            parent_section = None
+
+        if parent_section is None:
             if parent_sec is None:
                 pt = (self._region, None)
             else:
@@ -425,9 +432,6 @@ class Section1D(rxdsection.RxDSection):
             self._parent = (self._species, local_root)
             root_children[local_root].append(self)
         else:
-            # TODO: this is inefficient since checking the list twice for _region, parent_sec combo
-            #       but doesn't matter much since only done at setup
-            parent_section = self.species._region_section(self._region, parent_sec)
             self._parent = (parent_section, int(parent_sec.nseg * parent_seg.x))
         # print 'parent:', self._parent
         return root_id
