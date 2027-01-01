@@ -1894,13 +1894,13 @@ class Species(_SpeciesMathable):
             # index = len(extracellular_nodes)
         self._extracellular_nodes = extracellular_nodes
 
-    def _do_init5(self):
+    def _do_init5(self, geo_cache=None):
         # final initialization
         for sec in self._secs:
             # NOTE: can only init_diffusion_rates after the roots (parents)
             #       have been assigned
             sec._init_diffusion_rates()
-        self._update_node_data()  # is this really nessesary
+        self._update_node_data(geo_cache=geo_cache)  # is this really nessesary
         self._update_region_indices()
 
     def _do_init6(self):
@@ -2046,10 +2046,10 @@ class Species(_SpeciesMathable):
                 return self._species_on_region[r]
         raise RxDException(f"{self!r} is not defined on region {r!r}")
 
-    def _update_node_data(self):
+    def _update_node_data(self, geo_cache=None):
         nsegs_changed = 0
         for sec in self._secs:
-            nsegs_changed += sec._update_node_data()
+            nsegs_changed += sec._update_node_data(geo_cache=geo_cache)
         # remove deleted sections
         self._secs = [sec for sec in self._secs if sec and sec._nseg > 0]
 

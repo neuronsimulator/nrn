@@ -47,10 +47,11 @@ def _do_init() -> None:
                     obj = obj()
                     if obj is not None:
                         obj._do_init4()
+                geo_cache = {}
                 for obj in species._all_species:
                     obj = obj()
                     if obj is not None:
-                        obj._do_init5()
+                        obj._do_init5(geo_cache=geo_cache)
                 for obj in rxd._all_reactions:
                     obj = obj()
                     if obj is not None:

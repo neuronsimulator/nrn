@@ -41,66 +41,62 @@ class RxDGeometry:
         return self
 
 
-def _volumes1d(sec: Union[nrn.Section, "rxdsection.RxDSection"]) -> numpy.ndarray:
+def _segment_frusta_pts_diams(
+    sec: Union[nrn.Section, "rxdsection.RxDSection"], diam_scale: float = 1.0
+):
     if not isinstance(sec, nrn.Section):
         sec = sec._sec
-    arc3d = [sec.arc3d(i) for i in range(sec.n3d())]
-    diam3d = [sec.diam3d(i) for i in range(sec.n3d())]
-    vols = numpy.zeros(sec.nseg)
-    dx = sec.L / sec.nseg
-    for iseg in range(sec.nseg):
-        # get a list of all pts in the segment, including end points
-        lo = iseg * dx
-        hi = (iseg + 1) * dx
-        pts = [lo] + [x for x in arc3d if lo < x < hi] + [hi]
+    n3d = sec.n3d()
+    arc3d = numpy.fromiter((sec.arc3d(i) for i in range(n3d)), dtype=float, count=n3d)
+    diam3d = numpy.fromiter((sec.diam3d(i) for i in range(n3d)), dtype=float, count=n3d)
+    if diam_scale != 1.0:
+        diam3d *= diam_scale
 
-        diams = numpy.interp(pts, arc3d, diam3d)
+    nseg = sec.nseg
+    dx = sec.L / nseg
+    bounds = numpy.arange(nseg + 1, dtype=float) * dx
 
-        # sum the volume of the constituent frusta
-        volume = 0
-        for i in range(len(pts) - 1):
-            diam0, diam1 = diams[i : i + 2]
-            pt0, pt1 = pts[i : i + 2]
-            volume += (
-                numpy.pi
-                * (pt1 - pt0)
-                / 12.0
-                * (diam0**2 + diam0 * diam1 + diam1**2)
-            )
-        vols[iseg] = volume
+    lo_idx = int(numpy.searchsorted(arc3d, 0.0, side="right"))
+    hi_idx = int(numpy.searchsorted(arc3d, bounds[-1], side="left"))
+    interior = arc3d[lo_idx:hi_idx]
 
-    return vols
+    if interior.size == 0:
+        pts = bounds
+        bound_idx = None
+    else:
+        ins = numpy.searchsorted(interior, bounds)
+        pts = numpy.insert(interior, ins, bounds)
+        bound_idx = ins + numpy.arange(nseg + 1)
+
+    diams = numpy.interp(pts, arc3d, diam3d)
+    return pts, diams, bound_idx
+
+
+def _volumes1d(sec: Union[nrn.Section, "rxdsection.RxDSection"]) -> numpy.ndarray:
+    pts, diams, bound_idx = _segment_frusta_pts_diams(sec)
+    pt0, pt1 = pts[:-1], pts[1:]
+    d0, d1 = diams[:-1], diams[1:]
+    frusta = numpy.pi * (pt1 - pt0) / 12.0 * (d0 * d0 + d0 * d1 + d1 * d1)
+    if bound_idx is None:
+        return frusta
+    return numpy.add.reduceat(frusta, bound_idx[:-1])
 
 
 def _make_surfacearea1d_function(scale: float, diam_scale: float = 1.0) -> Callable:
+    half_scale = 0.5 * scale
+
     def result(sec):
-        if not isinstance(sec, nrn.Section):
-            sec = sec._sec
-        arc3d = [sec.arc3d(i) for i in range(sec.n3d())]
-        diam3d = [sec.diam3d(i) * diam_scale for i in range(sec.n3d())]
-        sas = numpy.zeros(sec.nseg)
-        dx = sec.L / sec.nseg
-        for iseg in range(sec.nseg):
-            # get a list of all pts in the segment, including end points
-            lo = iseg * dx
-            hi = (iseg + 1) * dx
-            pts = [lo] + [x for x in arc3d if lo < x < hi] + [hi]
-
-            diams = numpy.interp(pts, arc3d, diam3d)
-
-            # sum the surface areas of the constituent frusta
-            sa = 0
-            for i in range(len(pts) - 1):
-                diam0, diam1 = diams[i : i + 2]
-                pt0, pt1 = pts[i : i + 2]
-                sa += (
-                    scale
-                    * 0.5
-                    * (diam0 + diam1)
-                    * numpy.sqrt(0.25 * (diam0 - diam1) ** 2 + (pt1 - pt0) ** 2)
-                )
-            sas[iseg] = sa
-        return sas
+        pts, diams, bound_idx = _segment_frusta_pts_diams(sec, diam_scale=diam_scale)
+        pt0, pt1 = pts[:-1], pts[1:]
+        d0, d1 = diams[:-1], diams[1:]
+        frusta = (
+            half_scale
+            * (d0 + d1)
+            * numpy.sqrt(0.25 * (d0 - d1) ** 2 + (pt1 - pt0) ** 2)
+        )
+        if bound_idx is None:
+            return frusta
+        return numpy.add.reduceat(frusta, bound_idx[:-1])
 
     return result
 
@@ -474,38 +470,7 @@ class Shell(RxDGeometry):
         return False
 
     def volumes1d(self, sec):
-        if not isinstance(sec, nrn.Section):
-            sec = sec._sec
-        arc3d = [sec.arc3d(i) for i in range(sec.n3d())]
-        diam3d = [sec.diam3d(i) for i in range(sec.n3d())]
-        vols = numpy.zeros(sec.nseg)
-        dx = sec.L / sec.nseg
-        for iseg in range(sec.nseg):
-            # get a list of all pts in the segment, including end points
-            lo = iseg * dx
-            hi = (iseg + 1) * dx
-            pts = [lo] + [x for x in arc3d if lo < x < hi] + [hi]
-
-            diams = numpy.interp(pts, arc3d, diam3d)
-
-            # sum the volume of the constituent frusta, hollowing out by the inside
-            volume = 0
-            for i in range(len(pts) - 1):
-                diam0h, diam1h = self._hi * diams[i : i + 2]
-                diam0l, diam1l = self._lo * diams[i : i + 2]
-                pt0, pt1 = pts[i : i + 2]
-                volume += (
-                    numpy.pi
-                    * (pt1 - pt0)
-                    / 12.0
-                    * (
-                        (diam0h**2 + diam0h * diam1h + diam1h**2)
-                        - (diam0l**2 + diam0l * diam1l + diam1l**2)
-                    )
-                )
-            vols[iseg] = volume
-
-        return vols
+        return (self._hi**2 - self._lo**2) * _volumes1d(sec)
 
 
 class MultipleGeometry(RxDGeometry):
