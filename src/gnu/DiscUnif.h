@@ -17,6 +17,8 @@ Foundation, 675 Mass Ave, Cambridge, MA 02139, USA.
 */
 #pragma once
 
+#include <cstdint>
+
 #include "Random.h"
 
 //
@@ -24,22 +26,22 @@ Foundation, 675 Mass Ave, Cambridge, MA 02139, USA.
 // 
 
 class DiscreteUniform: public Random {
-    long pLow;
-    long pHigh;
+    std::int64_t pLow;
+    std::int64_t pHigh;
     double delta;
 public:
-    DiscreteUniform(long low, long high, RNG *gen);
+    DiscreteUniform(std::int64_t low, std::int64_t high, RNG *gen);
 
-    long low();
-    long low(long x);
-    long high();
-    long high(long x);
+    std::int64_t low();
+    std::int64_t low(std::int64_t x);
+    std::int64_t high();
+    std::int64_t high(std::int64_t x);
 
     virtual double operator()();
 };
 
 
-inline DiscreteUniform::DiscreteUniform(long low, long high, RNG *gen)
+inline DiscreteUniform::DiscreteUniform(std::int64_t low, std::int64_t high, RNG *gen)
 : Random(gen)
 {
     pLow = (low < high) ? low : high;
@@ -47,19 +49,19 @@ inline DiscreteUniform::DiscreteUniform(long low, long high, RNG *gen)
     delta = (pHigh - pLow) + 1;
 }
 
-inline long DiscreteUniform::low() { return pLow; }
+inline std::int64_t DiscreteUniform::low() { return pLow; }
 
-inline long DiscreteUniform::low(long x) {
-  long tmp = pLow;
+inline std::int64_t DiscreteUniform::low(std::int64_t x) {
+  std::int64_t tmp = pLow;
   pLow = x;
   delta = (pHigh - pLow) + 1;
   return tmp;
 }
 
-inline long DiscreteUniform::high() { return pHigh; }
+inline std::int64_t DiscreteUniform::high() { return pHigh; }
 
-inline long DiscreteUniform::high(long x) {
-  long tmp = pHigh;
+inline std::int64_t DiscreteUniform::high(std::int64_t x) {
+  std::int64_t tmp = pHigh;
   pHigh = x;
   delta = (pHigh - pLow) + 1;
   return tmp;

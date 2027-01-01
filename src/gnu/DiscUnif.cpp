@@ -22,7 +22,7 @@ Foundation, 675 Mass Ave, Cambridge, MA 02139, USA.
 
 double DiscreteUniform::operator()()
 {
-    long tmp = long(floor(delta * pGenerator -> asDouble()));
+    auto const tmp = static_cast<std::int64_t>(floor(delta * pGenerator -> asDouble()));
     return( double(pLow + tmp) );
 }
 
