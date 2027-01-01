@@ -149,3 +149,53 @@ def test_new_builtin_instance_does_not_leak():
         leaked = tracemalloc.get_traced_memory()[0]
         tracemalloc.stop()
         assert leaked < 8 * n, f"{make}: {leaked / n:.0f} bytes left per instance"
+
+
+def test_section_cell_weakref():
+    """Exercise pysec2cell, pysec_cell, and pysec_cell_equals for live and dead weakrefs."""
+
+    class Cell:
+        pass
+
+    # Live weakrefs: pysec2cell, pysec_cell, pysec_cell_equals
+    c1 = Cell()
+    c2 = Cell()
+    s1 = h.Section(name="s1", cell=c1)
+    s2 = h.Section(name="s2", cell=c2)
+    syn1 = h.ExpSyn(s2(0.5))
+    nc1 = h.NetCon(s1(0.5)._ref_v, syn1, sec=s1)
+
+    assert s1.cell() is c1
+    assert s2.cell() is c2
+    assert nc1.precell() is c1
+    assert nc1.postcell() is c2
+    assert list(nc1.precelllist()) == [nc1]
+    assert list(nc1.postcelllist()) == [nc1]
+
+    # Dead weakrefs: drop strong references so the cell weakrefs expire
+    c3 = Cell()
+    c4 = Cell()
+    s3 = h.Section(name="s3", cell=c3)
+    s4 = h.Section(name="s4", cell=c4)
+    syn2 = h.ExpSyn(s4(0.5))
+    nc2 = h.NetCon(s3(0.5)._ref_v, syn2, sec=s3)
+
+    assert s3.cell() is c3
+    assert nc2.precell() is c3
+    assert nc2.postcell() is c4
+
+    del c3, c4
+    gc.collect()
+
+    assert s3.cell() is None
+    assert s4.cell() is None
+    assert nc2.precell() is None
+    assert nc2.postcell() is None
+    # nc2's own cells are gone, so there is nothing to search for
+    assert list(nc2.precelllist()) == []
+    assert list(nc2.postcelllist()) == []
+
+    # nc1's cells are still alive, so these scan every NetCon and pysec_cell_equals
+    # compares c1/c2 with the dead weakrefs of s3/s4. That must not crash or match nc2.
+    assert list(nc1.precelllist()) == [nc1]
+    assert list(nc1.postcelllist()) == [nc1]

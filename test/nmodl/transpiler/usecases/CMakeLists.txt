@@ -38,7 +38,7 @@ set(NMODL_USECASE_DIRS
     verbatim)
 
 foreach(usecase ${NMODL_USECASE_DIRS})
-  make_directory(${CMAKE_CURRENT_BINARY_DIR}/${usecase})
+  file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/${usecase})
   add_test(
     NAME usecase_${usecase}
     COMMAND

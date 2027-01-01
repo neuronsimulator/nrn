@@ -84,6 +84,33 @@ inline PyObject* nrnpy_type_mro(PyTypeObject* type) {
     return PyObject_GetAttrString(reinterpret_cast<PyObject*>(type), "__mro__");
 }
 
+// Dereference a weakref with PyWeakref_GetRef semantics:
+//   1: referent is alive; *pobj is set to a new strong reference
+//   0: referent is dead; *pobj is set to nullptr
+//  -1: error (exception set); *pobj is set to nullptr
+// Under Py_LIMITED_API=0x030C0000 (Python 3.12 Stable ABI), PyWeakref_GetRef
+// is unavailable (< 3.13) while PyWeakref_GetObject was removed in Python 3.15.
+// Calling the weakref object via PyObject_CallNoArgs works across 3.10+.
+inline int nrnpy_weakref_get_ref(PyObject* ref, PyObject** pobj) {
+#if (defined(Py_LIMITED_API) && Py_LIMITED_API >= 0x030D0000) || \
+    (!defined(Py_LIMITED_API) && PY_VERSION_HEX >= 0x030D0000)
+    return PyWeakref_GetRef(ref, pobj);
+#else
+    PyObject* obj = PyObject_CallNoArgs(ref);
+    if (!obj) {
+        *pobj = nullptr;
+        return -1;
+    }
+    if (obj == Py_None) {
+        Py_DECREF(obj);
+        *pobj = nullptr;
+        return 0;
+    }
+    *pobj = obj;
+    return 1;
+#endif
+}
+
 inline int nrnpy_run_simple_string(const char* command) {
     // PyRun_SimpleString prints and clears the error. SystemExit makes
     // PyErr_Print terminate the process with that status. A later call must

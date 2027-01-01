@@ -70,6 +70,12 @@ Sections
     in HOC (i.e., they do not occupy the HOC namespace). The returned Section pointer is used
     in subsequent operations to reference the Section.
 
+    Deleting the Section with HOC's ``delete_section`` releases the memory this function
+    allocated for it (its Symbol, name and item). It is not released for a Section created
+    while a template method is running, one unnamed with ``SectionRef.unname()`` (HOC then
+    refuses to delete it, and after ``SectionRef.rename()`` deletes it without releasing
+    this memory), or one removed any other way.
+
     :param name: Name of the new Section (must be unique within the model).
     :returns: Pointer to the newly created Section object.
 
@@ -491,6 +497,45 @@ Sections
     the check, not after. Reading it through the pointer takes no function call,
     which matters to a caller for whom each call is costly, such as Python's
     ``ctypes``.
+
+    Code that runs during an ``nseg`` change must not read or write the segments
+    of the Section being changed, or the ``x = 0`` end of a Section connected to
+    it, even though both Sections are active. Checking the count and whether the
+    Sections are active does not make access safe during the change. Defer the
+    access until the change returns.
+
+    This holds with the default ``keep_nseg_parm(1)`` too: the old nodes that
+    are not reused are freed during the change, and a connected Section's end
+    can still be one of them. With ``keep_nseg_parm(0)`` all the old nodes are
+    freed one by one while the Section keeps its old ``nseg``. This is a
+    limitation of NEURON, not of the count
+    (`#3989 <https://github.com/neuronsimulator/nrn/issues/3989>`_).
+
+    A destructor is the usual way such code gets to run. Here NEURON holds the
+    only reference to a Python callable:
+
+    .. code-block:: python
+
+        from neuron import n
+
+        class Recorder:
+            def __call__(self):
+                pass
+
+            def __del__(self):
+                # Runs in the middle of ``s.nseg = 1``: do not touch segments here.
+                print("freed")
+
+        s = n.Section("s")
+        s.nseg = 3
+        nc = n.NetCon(s(5 / 6)._ref_v, None, sec=s)
+        nc.record(Recorder())
+        s.nseg = 1  # prints "freed"
+
+    The ``nseg`` change frees the node at ``s(5 / 6)``. The NetCon was watching
+    that node's voltage, so its source is deleted. That drops the last reference
+    to the callable, and Python runs ``__del__`` at once, before the change is
+    finished.
 
     A caller that keeps a ``Section*`` to check again later must hold a
     reference to it (:c:func:`nrn_section_ref`) for as long as it keeps the
@@ -1390,6 +1435,19 @@ hooks. When no provider is registered, ordinary template lookup is unchanged.
 
     Used to determine if special array access methods are needed.
     For example, :class:`VClamp` objects have an array of ``amp`` values.
+
+.. c:function:: bool nrn_symbol_is_public(const Symbol* sym)
+
+    Check if a member of a class is public.
+
+    :param sym: Symbol of a member, from the class's :c:func:`nrn_symbol_table`
+        or from :c:func:`nrn_method_symbol`.
+    :returns: ``true`` for a name a HOC template declares ``public`` and for the
+        members of built-in classes. ``false`` for a template's other names,
+        including those it declares ``external``, and for ``NULL``.
+
+    Python's ``dir(obj)`` lists only public members. Top-level symbols are not
+    declared ``public``, so for them the result has no meaning.
 
 .. c:function:: void nrn_double_push(double val)
 
@@ -2451,7 +2509,8 @@ Miscellaneous
     opaque pointer returns NaN.
 
     On an object of a HOC template (``begintemplate``), any double member can
-    be read, public or not, as from Python. A name that is not a double member,
+    be read, public or not, as from Python. A name the template declares
+    ``external`` is the top-level variable. A name that is not a double member,
     or an out-of-range index, returns NaN; the setters then do nothing. The same
     holds for :c:func:`nrn_property_array_get`, :c:func:`nrn_property_set`,
     :c:func:`nrn_property_array_set`, :c:func:`nrn_property_push`,
@@ -2652,7 +2711,8 @@ Miscellaneous
 .. c:function:: Object* nrn_property_object_get(const Object* obj, const char* name)
 
     Get the object held by an ``objref`` member of a HOC template object,
-    public or not.
+    public or not. A name the template declares ``external`` is the top-level
+    ``objref``, here and in :c:func:`nrn_property_object_set`.
 
     :param obj: Object of a HOC template (``begintemplate``).
     :param name: Name of the ``objref`` member.
