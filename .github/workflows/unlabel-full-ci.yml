@@ -1,0 +1,44 @@
+name: Check full CI removed
+
+# Merge needs the Check full CI label. Removing it publishes Final CI and
+# Code Coverage as failure on this commit, which blocks the merge. Putting
+# the label back re-runs the slow jobs, and those jobs publish the checks
+# again from their results.
+#
+# neuronsimulator.nrn is Azure's check and is left as it is. A failed Final
+# CI or Code Coverage is enough to block the merge.
+#
+# A fork token cannot publish checks, and this job does not run for a fork.
+# It does not use pull_request_target.
+
+on:
+  pull_request:
+    types: [unlabeled]
+    branches:
+      - master
+      - release/**
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  fail-required:
+    if: github.event.label.name == 'Check full CI' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the publish script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Publish Final CI and Code Coverage as failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash ci/ci_publish_check.sh "Final CI" failure "Check full CI was removed" "The label Check full CI is not set, so this pull request cannot merge."
+          bash ci/ci_publish_check.sh "Code Coverage" failure "Check full CI was removed" "The label Check full CI is not set, so this pull request cannot merge."
+          exit 1
