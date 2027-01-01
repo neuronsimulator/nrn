@@ -698,6 +698,9 @@ static double nc_event(void* v) {
     if (ifarg(2)) {
         double flag = *getarg(2);
         Point_process* pnt = d->target_;
+        if (!pnt->prop) {
+            hoc_execerr_ext("%s point process not located in a section", hoc_object_name(pnt->ob));
+        }
         int type = pnt->prop->_type;
         if (!nrn_is_artificial_[type]) {
             hoc_execerror("Can only send fake self-events to ARTIFICIAL_CELLs", 0);
@@ -2806,8 +2809,8 @@ void NetCvode::init_events() {
         auto* d = static_cast<NetCon*>(obj->u.this_pointer);
         if (d->target_) {
             if (!d->target_->prop) {  // its section was deleted
-                hoc_execerror(hoc_object_name(d->target_->ob),
-                              "point process not located in a section");
+                hoc_execerr_ext("%s point process not located in a section",
+                                hoc_object_name(d->target_->ob));
             }
             int type = d->target_->prop->_type;
             if (pnt_receive_init[type]) {
@@ -4075,7 +4078,7 @@ void NetCvode::fornetcon_prepare() {
             const NetConPList& dil = ps->dil_;
             for (const auto& d1: dil) {
                 Point_process* pnt = d1->target_;
-                if (pnt && t2i[pnt->prop->_type] > -1) {
+                if (pnt && pnt->prop && t2i[pnt->prop->_type] > -1) {
                     auto* fnc = static_cast<ForNetConsInfo*>(
                         pnt->prop->dparam[t2i[pnt->prop->_type]].get<void*>());
                     assert(fnc);
@@ -4119,7 +4122,7 @@ void NetCvode::fornetcon_prepare() {
             const NetConPList& dil = ps->dil_;
             for (const auto& d1: dil) {
                 Point_process* pnt = d1->target_;
-                if (pnt && t2i[pnt->prop->_type] > -1) {
+                if (pnt && pnt->prop && t2i[pnt->prop->_type] > -1) {
                     auto* fnc = static_cast<ForNetConsInfo*>(
                         pnt->prop->dparam[t2i[pnt->prop->_type]].get<void*>());
                     fnc->argslist[fnc->size] = d1->weight_;

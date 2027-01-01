@@ -1,9 +1,9 @@
 # A point process without a section cannot receive events (#4048)
+import re
+
 import pytest
 
 from neuron import h
-
-message = "point process not located in a section"
 
 
 def delete(b):
@@ -19,7 +19,7 @@ def change_nseg(b):
 
 
 @pytest.mark.parametrize("unlocate", [delete, change_nseg])
-def test_finitialize(unlocate, capfd):
+def test_finitialize(unlocate):
     b = h.Section(name="b")
     b.nseg = 3
     syn = h.ExpSyn(b(0.9))
@@ -27,9 +27,11 @@ def test_finitialize(unlocate, capfd):
     h.finitialize(-65)
     unlocate(b)
     assert not syn.has_loc()
-    with pytest.raises(RuntimeError):
+    message = re.escape(f"{syn} point process not located in a section")
+    with pytest.raises(RuntimeError, match=message):
         h.finitialize(-65)
-    assert f"{syn} {message}" in capfd.readouterr().err
+    with pytest.raises(RuntimeError, match=message):
+        nc.event(0.1, 1)
 
     # the NetCon works again once its target has a section
     c = h.Section(name="c")
@@ -44,27 +46,27 @@ def test_finitialize(unlocate, capfd):
 
 @pytest.mark.parametrize("cvode, nthread", [(0, 1), (1, 1), (0, 3)])
 def test_during_run(cvode, nthread):
-    # an event to a point process whose section was deleted is dropped
+    # events to a point process whose section was deleted are dropped
     pc = h.ParallelContext()
     cv = h.CVode()
     a, b, c = (h.Section(name=name) for name in "abc")
     stim = h.NetStim()
     stim.start, stim.number, stim.interval, stim.noise = 1, 3, 1, 0
-    syns = [h.ExpSyn(sec(0.5)) for sec in (a, b, c)]
-    for syn in syns:
-        syn.tau = 1e9  # so g is the sum of the weights
+    syns = [h.NetRecSelf(sec(0.5)) for sec in (a, b, c)]
     ncs = [h.NetCon(stim, syn, 0, 1, 0.5) for syn in syns]
     pc.nthread(nthread)
     cv.active(cvode)
     h.dt = 0.025  # CVode changes it
     try:
         h.finitialize(-65)
-        while h.t < 1.5:  # the first event is on its way
+        while h.t < 2.1:  # the second event and the first self event are on their way
             h.fadvance()
         delete(c)
         while h.t < 5:
             h.fadvance()
-        assert [syn.g for syn in syns[:2]] == pytest.approx([1.5, 1.5])
+        assert [(syn.events, syn.selfevents, syn.weights) for syn in syns[:2]] == [
+            (3, 3, 0.5)
+        ] * 2
         del ncs[2]
         h.finitialize(-65)
         h.fadvance()
