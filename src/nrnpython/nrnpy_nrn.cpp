@@ -591,7 +591,7 @@ static int ob_is_seg(Object* o) {
 }
 
 static Section* o2sec(Object* o) {
-    if (o->ctemplate->sym != nrnpy_pyobj_sym_) {
+    if (!o || o->ctemplate->sym != nrnpy_pyobj_sym_) {
         hoc_execerror("not a Python nrn.Section", nullptr);
     }
     PyObject* po = nrnpy_hoc2pyobject(o);
@@ -603,7 +603,7 @@ static Section* o2sec(Object* o) {
 }
 
 static void o2loc(Object* o, Section** psec, double* px) {
-    if (o->ctemplate->sym != nrnpy_pyobj_sym_) {
+    if (!o || o->ctemplate->sym != nrnpy_pyobj_sym_) {
         hoc_execerror("not a Python nrn.Segment", nullptr);
     }
     PyObject* po = nrnpy_hoc2pyobject(o);
