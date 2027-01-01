@@ -1939,17 +1939,9 @@ class Species(_SpeciesMathable):
         if hasattr(self, "_secs") and self._secs:
             # remove the species root
             # TODO: will this work with post initialization morphology changes
-            self._secs.sort(key=lambda s: s._offset, reverse=True)
             for sec in self._secs[:]:
                 sec._delete()
             self._secs = []
-
-        # set the remaining species offsets
-        if initializer.is_initialized():
-            for sr in _all_species:
-                s = sr()
-                if s is not None:
-                    s._update_region_indices(True)
 
     def _ion_register(self):
         charge = self._charge

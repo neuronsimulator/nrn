@@ -2,6 +2,7 @@ import neuron
 from neuron import h, nrn, hoc, nrn_dll_sym
 from . import region, constants, species
 from . import rxdsection, rxdmath
+from bisect import bisect_right
 import numpy
 import weakref
 from .rxdException import RxDException
@@ -28,6 +29,8 @@ _diffs = numpy.array([])
 _states = numpy.array([])
 _node_fluxes = {"index": [], "type": [], "source": [], "scale": [], "region": []}
 _has_node_fluxes = False
+_pending_removals = []
+_compacted_needs_update = False
 
 _point_indices = {}
 
@@ -52,6 +55,8 @@ def _allocate(num: int) -> int:
     Note: no guarantee is made of preserving previous _ref
     """
     global _volumes, _surface_area, _diffs, _states
+    if _pending_removals:
+        _compact()
     start_index = len(_volumes)
     total = start_index + num
     _volumes.resize(total, refcheck=False)
@@ -62,33 +67,138 @@ def _allocate(num: int) -> int:
 
 
 def _remove(start: int, stop: int) -> None:
-    """delete old volumes, surface areas and diff values in from global arrays"""
+    """Queue removal of [start, stop) from global 1D node arrays.
+
+    Compaction is deferred to _compact() so deleting many sections or species
+    is O(N) instead of O(N^2) and incurs no rearrangement cost during teardown.
+    """
+    if start < stop:
+        _pending_removals.append((start, stop))
+
+
+def _compact() -> bool:
+    """Compact global 1D node arrays for all queued removals.
+
+    Returns True if any compaction occurred since the last update-node-data sync.
+    """
     global _volumes, _surface_area, _diffs, _states, _node_fluxes, _has_node_fluxes
-    # Remove entries that have to be recalculated
-    dels = list(range(start, stop))
-    _volumes = numpy.delete(_volumes, dels)
-    _surface_area = numpy.delete(_surface_area, dels)
-    _diffs = numpy.delete(_diffs, dels)
-    _states = numpy.delete(_states, dels)
+    global _compacted_needs_update
+    if not _pending_removals:
+        if _compacted_needs_update:
+            _compacted_needs_update = False
+            return True
+        return False
 
-    # remove _node_flux
-    newflux = {"index": [], "type": [], "source": [], "scale": [], "region": []}
-    for i, (idx, typ) in enumerate(zip(_node_fluxes["index"], _node_fluxes["type"])):
-        if typ != -1 or idx not in dels:
-            for key in _node_fluxes:
-                newflux[key].append(_node_fluxes[key][i])
-    newflux["index"] = [
-        idx - (stop - start) if typ == -1 and idx > start else idx
-        for idx, typ in zip(newflux["index"], newflux["type"])
-    ]
-    _node_fluxes = newflux
-    _has_node_fluxes = _node_fluxes["index"] != []
+    n = len(_volumes)
+    intervals = sorted(_pending_removals)
+    _pending_removals.clear()
 
-    # remove _node_flux
-    for i, idx in enumerate(_node_fluxes["index"]):
-        if idx in dels:
-            for lst in _node_fluxes.values():
-                del lst[i]
+    # Merge overlapping/adjacent removal intervals
+    unclamped = []
+    for s, e in intervals:
+        if s >= e:
+            continue
+        if unclamped and s <= unclamped[-1][1]:
+            if e > unclamped[-1][1]:
+                unclamped[-1] = (unclamped[-1][0], e)
+        else:
+            unclamped.append((s, e))
+
+    # Clamp to current array length [0, n]
+    merged = []
+    for s, e in unclamped:
+        cs = max(0, min(s, n))
+        ce = max(0, min(e, n))
+        if cs < ce:
+            merged.append((cs, ce))
+
+    if not merged:
+        if unclamped and _node_fluxes["index"]:
+            ustarts = [s for s, _ in unclamped]
+            newflux = {
+                "index": [],
+                "type": [],
+                "source": [],
+                "scale": [],
+                "region": [],
+            }
+            for i, (idx, typ) in enumerate(
+                zip(_node_fluxes["index"], _node_fluxes["type"])
+            ):
+                if typ == -1:
+                    k = bisect_right(ustarts, idx)
+                    if k > 0 and idx < unclamped[k - 1][1]:
+                        continue
+                newflux["index"].append(idx)
+                newflux["type"].append(typ)
+                newflux["source"].append(_node_fluxes["source"][i])
+                newflux["scale"].append(_node_fluxes["scale"][i])
+                newflux["region"].append(_node_fluxes["region"][i])
+            _node_fluxes = newflux
+            _has_node_fluxes = _node_fluxes["index"] != []
+        if _compacted_needs_update:
+            _compacted_needs_update = False
+            return True
+        return False
+
+    keep = numpy.ones(n, dtype=bool)
+    starts = []
+    cum_lengths = [0]
+    total_removed = 0
+    for s, e in merged:
+        keep[s:e] = False
+        starts.append(s)
+        total_removed += e - s
+        cum_lengths.append(total_removed)
+
+    _volumes = _volumes[keep]
+    _surface_area = _surface_area[keep]
+    _diffs = _diffs[keep]
+    _states = _states[keep]
+
+    from . import initializer, section1d
+
+    for secs in section1d._SectionLookup().values():
+        for sec in secs:
+            if sec._nseg >= 0:
+                k = bisect_right(starts, sec._offset)
+                if k:
+                    sec._offset -= cum_lengths[k]
+
+    if initializer.is_initialized():
+        for sr in species._all_species:
+            s = sr()
+            if s is not None:
+                s._update_region_indices(True)
+
+    if _node_fluxes["index"]:
+        newflux = {"index": [], "type": [], "source": [], "scale": [], "region": []}
+        for i, (idx, typ) in enumerate(
+            zip(_node_fluxes["index"], _node_fluxes["type"])
+        ):
+            if typ == -1:
+                if 0 <= idx < n and not keep[idx]:
+                    continue
+                k = bisect_right(starts, idx)
+                idx = idx - cum_lengths[k]
+            newflux["index"].append(idx)
+            newflux["type"].append(typ)
+            newflux["source"].append(_node_fluxes["source"][i])
+            newflux["scale"].append(_node_fluxes["scale"][i])
+            newflux["region"].append(_node_fluxes["region"][i])
+        _node_fluxes = newflux
+        _has_node_fluxes = _node_fluxes["index"] != []
+
+    _compacted_needs_update = True
+    return True
+
+
+def _consume_compacted_flag() -> bool:
+    """Compact any pending removals and return True if compaction occurred."""
+    global _compacted_needs_update
+    compacted = _compact()
+    _compacted_needs_update = False
+    return compacted
 
 
 def _replace(old_offset: int, old_nseg: int, new_offset: int, new_nseg: int) -> None:
