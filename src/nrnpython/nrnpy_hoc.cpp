@@ -934,11 +934,20 @@ static Arrayinfo* hocobj_aray(Symbol* sym, Object* ho) {
     }
 }
 
+// A name declared `external` in a HOC template links to the top-level symbol
+// (sym->u.sym) and has no storage in ho->u.dataspace.
+static bool is_external_data_sym(const Object* ho, const Symbol* sym) {
+    return ho && !(ho->ctemplate->sym->subtype & (CPLUSOBJECT | JAVAOBJECT)) && sym &&
+           sym->cpublic == 2 &&
+           (sym->type == VAR || sym->type == STRING || sym->type == OBJECTVAR ||
+            sym->type == SECTION);
+}
+
 // Returns a new reference.
 static PyHocObject* intermediate(PyHocObject* po, Symbol* sym, int ix) {
     auto ponew_guard = nb::steal(hocobj_new(hocobject_type, 0, 0));
     PyHocObject* ponew = (PyHocObject*) ponew_guard.ptr();
-    if (po->ho_) {
+    if (po && po->ho_) {
         ponew->ho_ = po->ho_;
         hoc_obj_ref(po->ho_);
     }
@@ -1204,6 +1213,9 @@ static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
                 Objectdata* od = hoc_objectdata_save();
                 if (self->type_ == PyHoc::HocTopLevelInterpreter) {
                     hoc_objectdata = hoc_top_level_data;
+                } else if (is_external_data_sym(self->ho_, sym)) {
+                    sym = sym->u.sym;
+                    hoc_objectdata = hoc_top_level_data;
                 } else if (self->type_ == PyHoc::HocObject && !self->ho_->ctemplate->constructor) {
                     hoc_objectdata = self->ho_->u.dataspace;
                 } else {
@@ -1311,7 +1323,11 @@ static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
         PyErr_SetString(PyExc_TypeError, "Missing array index");
         return nullptr;
     }
-    if (self->ho_) {  // use the component fork.
+    bool const external_data = is_external_data_sym(self->ho_, sym);
+    if (external_data) {
+        sym = sym->u.sym;
+    }
+    if (self->ho_ && !external_data) {  // use the component fork.
         // We use the convention that `ret_ho_` own the Python object,
         // and `po` is just a (casted) pointer/view.
         auto ret_ho_ = nb::steal(hocobj_new(hocobject_type, nullptr, nullptr));
@@ -1402,7 +1418,7 @@ static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
                 result = nb::cast(*hoc_pxpop());
             }
         } else {
-            result = nb::steal((PyObject*) intermediate(self, sym, -1));
+            result = nb::steal((PyObject*) intermediate(nullptr, sym, -1));
             if (isptr) {
                 ((PyHocObject*) result.ptr())->type_ = PyHoc::HocArrayIncomplete;
             } else {
@@ -1428,14 +1444,14 @@ static PyObject* hocobj_getattr(PyObject* subself, PyObject* pyname) {
             Object* ho = *hoc_objpop();
             result = nb::steal(nrnpy_ho2po(ho));
         } else {
-            result = nb::steal((PyObject*) intermediate(self, sym, -1));
+            result = nb::steal((PyObject*) intermediate(nullptr, sym, -1));
         }
         break;
     case SECTION:
         if (!is_array(*sym)) {
             result = nb::steal(hocobj_getsec(sym));
         } else {
-            result = nb::steal((PyObject*) intermediate(self, sym, -1));
+            result = nb::steal((PyObject*) intermediate(nullptr, sym, -1));
         }
         break;
     case PROCEDURE:
@@ -1589,7 +1605,11 @@ static int hocobj_setattro(PyObject* subself, PyObject* pyname, PyObject* value)
     if (!sym) {
         return -1;
     }
-    if (self->ho_) {  // use the component fork.
+    bool const external_data = is_external_data_sym(self->ho_, sym);
+    if (external_data) {
+        sym = sym->u.sym;
+    }
+    if (self->ho_ && !external_data) {  // use the component fork.
         // Convention: `result` owns the Python object, and `po` is
         // just a (casted) pointer/view.
         auto result = nb::steal(hocobj_new(hocobject_type, 0, 0));
