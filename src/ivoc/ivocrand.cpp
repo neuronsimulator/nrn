@@ -87,7 +87,7 @@ static void* r_cons(Object* obj) {
     int size = 55;
 
     if (ifarg(1))
-        seed = long(*getarg(1));
+        seed = static_cast<std::int64_t>(*getarg(1));
     if (ifarg(2))
         size = int(chkarg(2, 7, 98));
 
@@ -189,7 +189,7 @@ static double r_sequence(void* r) {
 
     MCellRan4* mcr = (MCellRan4*) x->gen;
     if (ifarg(1)) {
-        mcr->ihigh_ = (long) (*getarg(1));
+        mcr->ihigh_ = static_cast<std::int64_t>(*getarg(1));
     }
     return (double) mcr->ihigh_;
 }
@@ -258,8 +258,8 @@ static double r_uniform(void* r) {
 
 static double r_discunif(void* r) {
     Rand* x = (Rand*) r;
-    long a1 = long(*getarg(1));
-    long a2 = long(*getarg(2));
+    auto const a1 = static_cast<std::int64_t>(*getarg(1));
+    auto const a2 = static_cast<std::int64_t>(*getarg(2));
     delete x->rand;
     x->rand = new DiscreteUniform(a1, a2, x->gen);
     return (*(x->rand))();
