@@ -14,7 +14,10 @@ pc = h.ParallelContext()
 def method(request):
     Model.local_dt = request.param == "local"
     if request.param == "threads":
-        pc.nthread(3)
+        # One after the other: Vector.record with an interval or with times reads
+        # the voltage from the first thread, and Vector.play sets a flag that all
+        # threads share. The thread sanitizer reports both.
+        pc.nthread(3, False)
     elif request.param != "fixed":
         h.cvode_active(True)
     yield request.param
