@@ -35,7 +35,7 @@ class PlayRecordEvent: public DiscreteEvent {
     virtual int type() {
         return PlayRecordEventType;
     }
-    PlayRecord* plr_;
+    PlayRecord* plr_{};  // nullptr after the PlayRecord is destroyed
     static unsigned long playrecord_send_;
     static unsigned long playrecord_deliver_;
 

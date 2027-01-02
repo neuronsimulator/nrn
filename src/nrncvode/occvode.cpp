@@ -13,6 +13,7 @@
 #include "membfunc.h"
 #include "nonvintblock.h"
 #include "nrndigest.h"
+#include "utils/enumerate.h"
 
 #include <cerrno>
 #include <numeric>
@@ -1074,15 +1075,22 @@ void Cvode::acor(double* pd) {
     }
 }
 
+// A PlayRecord is in the list of one Cvode, its cvode_.
 void Cvode::delete_prl() {
     int i;
     for (i = 0; i < nctd_; ++i) {
         CvodeThreadData& z = ctd_[i];
         if (z.play_) {
+            for (auto& pr: *z.play_) {
+                pr->cvode_ = nullptr;
+            }
             delete z.play_;
         }
         z.play_ = nullptr;
         if (z.record_) {
+            for (auto& pr: *z.record_) {
+                pr->cvode_ = nullptr;
+            }
             delete z.record_;
         }
         z.record_ = nullptr;
@@ -1136,6 +1144,18 @@ void Cvode::play_add(PlayRecord* pr) {
         z.play_ = new std::vector<PlayRecord*>();
     }
     z.play_->push_back(pr);
+}
+
+void Cvode::playrec_remove(PlayRecord* pr) {
+    for (int i = 0; i < nctd_; ++i) {
+        CvodeThreadData& z = ctd_[i];
+        if (z.play_) {
+            erase_first(*z.play_, pr);
+        }
+        if (z.record_) {
+            erase_first(*z.record_, pr);
+        }
+    }
 }
 
 void Cvode::play_continuous(double tt) {

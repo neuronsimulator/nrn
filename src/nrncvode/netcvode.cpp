@@ -301,11 +301,17 @@ DiscreteEvent* PlayRecordEvent::savestate_save() {
     return pre;
 }
 void PlayRecordEvent::savestate_restore(double tt, NetCvode* nc) {
-    nc->event(tt, plr_->event(), nrn_threads + plr_->ith_);
+    if (plr_) {
+        nc->event(tt, plr_->event(), nrn_threads + plr_->ith_);
+    }
 }
 void PlayRecordEvent::savestate_write(FILE* f) {
     fprintf(f, "%d\n", PlayRecordEventType);
-    fprintf(f, "%d %d\n", plr_->type(), net_cvode_instance->playrec_item(plr_));
+    if (plr_) {
+        fprintf(f, "%d %d\n", plr_->type(), net_cvode_instance->playrec_item(plr_));
+    } else {
+        fprintf(f, "0 -1\n");
+    }
 }
 
 DiscreteEvent* PlayRecordEvent::savestate_read(FILE* f) {
@@ -313,6 +319,9 @@ DiscreteEvent* PlayRecordEvent::savestate_read(FILE* f) {
     int type, plr_index;
     nrn_assert(fgets(buf, 100, f));
     sscanf(buf, "%d %d\n", &type, &plr_index);
+    if (plr_index < 0) {
+        return new PlayRecordEvent();
+    }
     PlayRecord* plr = net_cvode_instance->playrec_item(plr_index);
     assert(plr && plr->type() == type);
     return plr->event()->savestate_save();
@@ -2735,6 +2744,7 @@ void NetCvode::clear_events() {
         d.tqe_->nshift_ = -1;
         d.tqe_->shift_bin(nt_t - 0.5 * nt_dt);
     }
+    removed_playrec_events_.clear();
     // I don't believe this is needed anymore since cvode not needed
     // til delivery.
     if (cvode_active_) {  // in case there is a net_send from INITIAL cvode
@@ -3309,10 +3319,15 @@ void SelfEvent::pr(const char* s, double tt, NetCvode* ns) {
 }
 
 void PlayRecordEvent::frecord_init(TQItem* q) {
-    plr_->frecord_init(q);
+    if (plr_) {
+        plr_->frecord_init(q);
+    }
 }
 
 void PlayRecordEvent::deliver(double tt, NetCvode* ns, NrnThread* nt) {
+    if (!plr_) {
+        return;
+    }
     if (plr_->cvode_ && plr_->cvode_->nth_) {
         assert(nt == plr_->cvode_->nth_);
         ns->local_retreat(tt, plr_->cvode_);
@@ -3322,12 +3337,16 @@ void PlayRecordEvent::deliver(double tt, NetCvode* ns, NrnThread* nt) {
 }
 
 NrnThread* PlayRecordEvent::thread() {
-    return nrn_threads + plr_->ith_;
+    return nrn_threads + (plr_ ? plr_->ith_ : 0);
 }
 
 void PlayRecordEvent::pr(const char* s, double tt, NetCvode* ns) {
     Printf("%s PlayRecordEvent %.15g ", s, tt);
-    plr_->pr();
+    if (plr_) {
+        plr_->pr();
+    } else {
+        Printf("removed\n");
+    }
 }
 
 using HocEventPool = MutexPool<HocEvent>;
@@ -6039,6 +6058,16 @@ void NetCvode::playrec_remove(PlayRecord* pr) {  // called by PlayRecord destruc
     erase_first(*prl_, pr);
     erase_first(*fixed_play_, pr);
     erase_first(*fixed_record_, pr);
+    if (pr->cvode_) {
+        pr->cvode_->playrec_remove(pr);
+    }
+}
+
+void NetCvode::playrec_event_remove(PlayRecordEvent* e) {
+    // The event may still be in a queue. Its delivery does nothing, and it is
+    // deleted when the queues are cleared.
+    e->plr_ = nullptr;
+    removed_playrec_events_.emplace_back(e);
 }
 
 int NetCvode::playrec_item(PlayRecord* pr) {
@@ -6191,7 +6220,7 @@ VecRecordDiscrete::~VecRecordDiscrete() {
     // printf("~VecRecordDiscrete\n");
     ObjObservable::Detach(y_->obj_, this);
     ObjObservable::Detach(t_->obj_, this);
-    delete e_;
+    net_cvode_instance->playrec_event_remove(e_);
 }
 
 PlayRecordSave* VecRecordDiscrete::savestate_save() {
@@ -6262,7 +6291,7 @@ VecRecordDt::VecRecordDt(neuron::container::data_handle<double> pd,
 VecRecordDt::~VecRecordDt() {
     // printf("~VecRecordDt\n");
     ObjObservable::Detach(y_->obj_, this);
-    delete e_;
+    net_cvode_instance->playrec_event_remove(e_);
 }
 
 PlayRecordSave* VecRecordDt::savestate_save() {
@@ -6391,7 +6420,7 @@ void NetCvode::playrec_setup() {
 bool Cvode::is_owner(neuron::container::data_handle<double> const& handle) {
     for (int it = 0; it < nrn_nthread; ++it) {
         CvodeThreadData& z = CTD(it);
-        NrnThread* nt_ = nrn_threads + it;
+        NrnThread* nt_ = nth_ ? nth_ : nrn_threads + it;
         // inelegant start but include root in single for loop
         for (int i = -1; i < z.vnode_end_index_; ++i) {
             int in = (i == -1) ? z.rootnode_begin_index_ : i;
