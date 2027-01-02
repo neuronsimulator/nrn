@@ -22,17 +22,17 @@ def run(nthread):
         v, t = h.Vector(), h.Vector()
         h.cvode.record(sec(0.5)._ref_v, v, t, sec=sec)
         vecs.append((t, v, amp))
-    pc.nthread(nthread)
     h.cvode_active(True)
     h.cvode.use_local_dt(True)
+    pc.nthread(nthread)
     try:
         h.finitialize(-65)
         h.continuerun(3)
         return [(t.to_python(), v.to_python()) for t, v, _ in vecs]
     finally:
+        pc.nthread(1)
         h.cvode.use_local_dt(False)
         h.cvode_active(False)
-        pc.nthread(1)
 
 
 @pytest.mark.parametrize("nthread", [2, 3, 4])
