@@ -1500,18 +1500,38 @@ class DensityMechanism:
     def name(self):
         return self.__name
 
+    @staticmethod
+    def _sections(secs, method):
+        if isinstance(secs, nrn.Section):
+            return [secs]
+        if isinstance(secs, (nrn.Segment, str, bytes)):
+            raise TypeError(
+                f"DensityMechanism.{method}() requires a Section or iterable of "
+                f"Sections, not {type(secs).__name__}"
+            )
+        try:
+            sec_list = list(secs)
+        except TypeError:
+            raise TypeError(
+                f"DensityMechanism.{method}() requires a Section or iterable of "
+                f"Sections, not {type(secs).__name__}"
+            ) from None
+        for sec in sec_list:
+            if not isinstance(sec, nrn.Section):
+                raise TypeError(
+                    f"DensityMechanism.{method}() requires a Section or iterable of "
+                    f"Sections, got element of type {type(sec).__name__}"
+                )
+        return sec_list
+
     def insert(self, secs):
         """insert this mechanism into a section or iterable of sections"""
-        if isinstance(secs, nrn.Section):
-            secs = [secs]
-        for sec in secs:
+        for sec in self._sections(secs, "insert"):
             sec.insert(self.__name)
 
     def uninsert(self, secs):
         """uninsert (remove) this mechanism from a section or iterable of sections"""
-        if isinstance(secs, nrn.Section):
-            secs = [secs]
-        for sec in secs:
+        for sec in self._sections(secs, "uninsert"):
             sec.uninsert(self.__name)
 
     @property
